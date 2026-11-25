@@ -416,7 +416,8 @@ function chartSection(D, redraw) {
     const pathOf = (f, ta, tb, n = 160) => { let d = ''; for (let k = 0; k <= n; k++) { const t = ta + (tb - ta) * k / n, v = f(t); if (v > 0) d += (d ? 'L' : 'M') + X(t).toFixed(1) + ',' + Y(v).toFixed(1); } return d; };
     if (st.on.has('rainbow')) {
       const n = 200, xs = [], bands = [];
-      for (let k = 0; k <= n; k++) { const t = t0 + (t1 - t0) * k / n; xs.push(t); const Lr = D.rb(t); const e = [Lr[0] * Math.sqrt(Lr[0] / Lr[1])]; for (let j = 0; j < Lr.length - 1; j++) e.push(Math.sqrt(Lr[j] * Lr[j + 1])); e.push(Lr[Lr.length - 1] * Math.sqrt(Lr[Lr.length - 1] / Lr[Lr.length - 2])); bands.push(e); }
+      const r0 = Math.max(t0, ms(D.rainbow.zero));            // Blockchaincenter's chart starts in 2012
+      for (let k = 0; k <= n; k++) { const t = r0 + (t1 - r0) * k / n; xs.push(t); const Lr = D.rb(t); const e = [Lr[0] * Math.sqrt(Lr[0] / Lr[1])]; for (let j = 0; j < Lr.length - 1; j++) e.push(Math.sqrt(Lr[j] * Lr[j + 1])); e.push(Lr[Lr.length - 1] * Math.sqrt(Lr[Lr.length - 1] / Lr[Lr.length - 2])); bands.push(e); }
       for (let j = 0; j < RAINBOW_C.length; j++) {
         let d = 'M'; xs.forEach((t, k) => { d += X(t).toFixed(1) + ',' + Y(bands[k][j]).toFixed(1) + 'L'; });
         for (let k = xs.length - 1; k >= 0; k--) d += X(xs[k]).toFixed(1) + ',' + Y(bands[k][j + 1]).toFixed(1) + (k ? 'L' : 'Z');
@@ -443,16 +444,20 @@ function chartSection(D, redraw) {
     for (const hd of [...D.halvings, D.now.halving]) {
       const t = ms(hd); if (t < t0 || t > t1) continue;
       body.append(sv('line', { class: 'hl', x1: X(t), x2: X(t), y1: T, y2: H - B }));
-      hls.push({ x: X(t), el: sv('text', { class: 'hlab', x: X(t) + 4, y: T + 11, text: hd === D.now.halving ? 'Halving (est.)' : 'Halving' }) });
+      const lt = hd === D.now.halving ? 'Halving (est.)' : 'Halving', wl = lt.length * 6.2, right = X(t) + 6 + wl > W - R;
+      const x0 = right ? X(t) - 4 - wl : X(t) + 4;
+      if (hls.length && x0 < hls[hls.length - 1] + 8) continue;           // no room beside the last label
+      hls.push(x0 + wl);
+      body.append(sv('text', { class: 'hlab', x: right ? X(t) - 4 : X(t) + 4, y: H - B - 7, 'text-anchor': right ? 'end' : 'start', text: lt }));
     }
-    thin(body, hls, 96);
     // crowd windows ahead
     const win = (dq, pq, label) => {
       if (!dq || !pq) return;
       const x0 = X(ms(dq.lo)), x1 = X(ms(dq.hi)), y0 = Y(pq.hi), y1 = Y(pq.lo);
       body.append(sv('rect', { class: 'win', x: x0, y: y0, width: Math.max(3, x1 - x0), height: Math.max(3, y1 - y0) }),
         sv('rect', { class: 'winb', x: x0, y: y0, width: Math.max(3, x1 - x0), height: Math.max(3, y1 - y0) }),
-        sv('text', { class: 'hlab', x: x1 + 5, y: (y0 + y1) / 2 + 3, text: label, fill: 'var(--cb-accent-hi)' }));
+        x1 + 8 + label.length * 6.2 > W - R ? sv('text', { class: 'hlab', x: x0 - 5, y: (y0 + y1) / 2 + 3, 'text-anchor': 'end', text: label, fill: 'var(--cb-accent-hi)' })
+          : sv('text', { class: 'hlab', x: x1 + 5, y: (y0 + y1) / 2 + 3, text: label, fill: 'var(--cb-accent-hi)' }));
     };
     if (!D.now.bottom_set) win(bd, bp, 'Crowd bottom');
     win(td, tp, 'Crowd top');
