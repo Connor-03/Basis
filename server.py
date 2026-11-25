@@ -22,7 +22,7 @@ sys.path.insert(0, HERE)
 from fin import paths  # noqa: E402
 
 paths.ensure()
-from fin import agent, analytics, dip, doom, estimate, euphoria, imports, intraday, m2, macro, market, moves, options, push, reconcile, snaptrade, stock, sync, update, valuation, warchest, wheel  # noqa: E402
+from fin import agent, analytics, congress, dip, doom, estimate, euphoria, imports, intraday, m2, macro, market, moves, options, push, reconcile, snaptrade, stock, sync, update, valuation, warchest, wheel  # noqa: E402
 from fin.db import DB  # noqa: E402
 
 DESKTOP = paths.MODE == 'desktop'
@@ -213,7 +213,7 @@ def stock_ctx(m=None):
             'voo': stock.Series(vd, vc, va, voo_now) if vd else None, 'spx': ([r[0] for r in spx], [r[1] for r in spx]),
             'm2': m2.M2(db), 'positions': {p['symbol']: p for p in m['positions']}, 'index_pe': index_pe,
             'rates': {r['symbol']: r['pct'] for r in mg.get('rows', []) if r.get('pct') is not None},
-            'base_rate': 0.25 * (mg.get('scale') or 1) if mg else None}
+            'base_rate': 0.25 * (mg.get('scale') or 1) if mg else None, 'follow': congress.followed(db)}
 
 
 def stock_quote(sym, ctx):
@@ -263,6 +263,25 @@ def stock_state(sym):
         recent = [sym] + [s for s in db.setting('stock_recent', []) or [] if s != sym]
         db.set_setting('stock_recent', recent[:12])
     a['in_watch'] = sym in doom_watch()
+    # what the option contracts members bought are worth now
+    today = date.today().isoformat()
+    sm = a.get('smart') or {}
+    occs = {congress.occ(t) for t in sm.get('trades') or [] if t.get('opt') and t['opt']['expiry'] >= today} - {None}
+    if occs:
+        try:
+            oq = sync.YH.quotes(sorted(occs))
+        except Exception as e:
+            log('congress options', e)
+            oq = {}
+        for t in sm.get('trades') or []:
+            q = oq.get(congress.occ(t) or '')
+            if q:
+                t['opt_now'] = q.get('regularMarketPrice')
+        for m in sm.get('members') or []:
+            for o in m['options']:
+                q = oq.get(congress.occ({'ticker': sym, 'opt': o}) or '')
+                if q:
+                    o['now'] = q.get('regularMarketPrice')
     a['grade_rules'] = [{'key': k, 'label': lb, 'rule': r} for k, lb, r, _, _ in stock.GRADES]
     STATE['stocks'] = None
     return a
@@ -294,6 +313,68 @@ def stocks_state():
          'grade_rules': [{'key': k, 'label': lb, 'rule': r} for k, lb, r, _, _ in stock.GRADES]}
     STATE['stocks'] = {'data_v': STATE['data_v'], 'at': time.time(), 'd': d}
     return d
+
+
+def congress_member(pid):
+    """Every trade one member of Congress reported, with the price now, the return since and VOO over the same days."""
+    if not pid or len(pid) > 12 or not pid.isalnum():
+        raise ValueError('member')
+    trades = congress.for_member(db, pid)
+    if not trades:
+        return {'error': 'No trades for that member.'}
+    today = date.today().isoformat()
+    ctx = stock_ctx()
+    q = dict(ctx['quotes'])
+    need = sorted({t['ticker'] for t in trades if t['ticker']} - set(q))
+    occs = sorted({congress.occ(t) for t in trades if t.get('opt') and t['opt']['expiry'] >= today} - {None})
+    for i in range(0, len(need + occs), 40):
+        try:
+            q.update(sync.YH.quotes((need + occs)[i:i + 40]))
+        except Exception as e:
+            log('congress quotes', e)
+    voo = ctx['voo']
+    for t in trades:
+        lq = q.get(t['ticker']) if t['ticker'] else None
+        now = analytics.live_price(lq, est=False)['live'] if lq else None
+        t['now'] = now
+        if t.get('opt'):
+            oq = q.get(congress.occ(t) or '')
+            t['opt_now'] = oq.get('regularMarketPrice') if oq else None
+        elif now and t.get('price') and t['kind'] in ('buy', 'sell'):
+            t['since'] = now / t['price'] - 1
+            t['voo'] = voo.ret(t['tx_date']) if voo else None
+            if t['kind'] == 'buy' and t.get('size'):
+                t['gain'] = t['size'] * (now - t['price'])
+    buys = [t for t in trades if t['kind'] == 'buy' and not t.get('opt') and t.get('since') is not None and t.get('dollars')]
+    w = sum(t['dollars'] for t in buys)
+    vb = [t for t in buys if t.get('voo') is not None]
+    vw = sum(t['dollars'] for t in vb)
+    first = trades[-1]
+    summary = {'count': len(trades), 'first': min(t['tx_date'] for t in trades if t['tx_date']), 'last': trades[0]['tx_date'],
+               'stocks': len({t['ticker'] for t in trades if t['ticker']}),
+               'bought': sum(t['dollars'] or 0 for t in trades if t['kind'] == 'buy'),
+               'sold': sum(t['dollars'] or 0 for t in trades if t['kind'] == 'sell'),
+               'buys': len(buys), 'wins': sum(1 for t in buys if t['since'] > 0),
+               'ret': sum(t['dollars'] * t['since'] for t in buys) / w if w else None,
+               'ret_same': sum(t['dollars'] * t['since'] for t in vb) / vw if vw else None,
+               'voo': sum(t['dollars'] * t['voo'] for t in vb) / vw if vw else None,
+               'gain': sum(t.get('gain') or 0 for t in buys)}
+    return {'member': {k: first[k] for k in ('pol_id', 'name', 'party', 'chamber', 'state')}, 'followed': pid in congress.followed(db),
+            'trades': trades, 'summary': summary, 'state': congress.state(db)}
+
+
+def congress_lately():
+    d = congress.lately(db, date.today().isoformat(), 90, congress.followed(db))
+    d['state'] = congress.state(db)
+    d['follow'] = congress.followed(db)
+    return d
+
+
+def start_congress_refresh():
+    def run():
+        if congress.refresh(db, log=log):
+            STATE['stocks'] = STATE['dip'] = None
+    threading.Thread(target=run, daemon=True).start()
 
 
 def start_stock_refresh(m):
@@ -407,6 +488,11 @@ def worker():
             if now - STATE.get('dip_at', 0) > 1800:
                 STATE['dip_at'] = now
                 start_dip_refresh(m)
+            # trades Congress reported (Capitol Trades): the full history once (resumed every 10 minutes until it is all
+            # in), then new reports every 6 hours
+            if now - STATE.get('congress_at', 0) > (6 * 3600 if congress.state(db)['full'] else 600):
+                STATE['congress_at'] = now
+                start_congress_refresh()
             # stock analysis: holdings, watch list and recent look-ups (each part only when it is stale) in its own thread
             if now - STATE.get('stock_at', 0) > 3600:
                 STATE['stock_at'] = now
@@ -520,6 +606,18 @@ def dip_state():
     spx = [(r['d'], r['value']) for r in db.q("SELECT d, value FROM macro_daily WHERE series='spx' AND d>=? ORDER BY d",
                                                ((date.today() - timedelta(days=400)).isoformat(),))]
     rows = dip.analyze(db, m, quotes_now(), watch, spx)
+    try:
+        ctx = stock_ctx(m)
+        for r in rows:
+            if stock.fetched(db, r['symbol']):
+                buy, sell = stock.smart_note(stock.smart(db, r['symbol'], stock._cached(db, r['symbol'], 'stock')[0] or {},
+                                                         ctx['today'], ctx['follow']))
+                if buy:
+                    r['reasons'].insert(0, buy)
+                if sell:
+                    r['flags'].append(sell)
+    except Exception as e:
+        log('dip smart money:', e)
     try:
         chest = warchest.summary(db, m, doom.compute(db), personal_series(m))
     except Exception as e:
@@ -960,6 +1058,10 @@ class H(BaseHTTPRequestHandler):
                 return self._send(200, stock_state(qs.get('s')))
             if p == '/api/stocks':
                 return self._send(200, stocks_state())
+            if p == '/api/congress':
+                return self._send(200, congress_lately())
+            if p == '/api/congress/member':
+                return self._send(200, congress_member(qs.get('id', '')))
             if p == '/api/moves':
                 return self._send(200, moves_state())
             if p == '/api/doom':
@@ -1319,6 +1421,14 @@ def post_action(p, b):
                 STATE['dip'] = None
             threading.Thread(target=fetch, daemon=True).start()
         return {'watch': w}
+    if p == '/api/congress/follow':
+        pid = str(b.get('id') or '')
+        if not pid or len(pid) > 12 or not pid.isalnum():
+            raise ValueError('member')
+        f = [x for x in congress.followed(db) if x != pid] + ([pid] if b.get('follow') else [])
+        db.set_setting('congress_follow', f)
+        STATE['stocks'] = STATE['dip'] = None
+        return {'follow': f}
     if p == '/api/margin-rate':
         acct = db.one('SELECT broker FROM accounts WHERE id=?', (int(b['account_id']),))
         if not acct:

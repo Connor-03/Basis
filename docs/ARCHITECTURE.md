@@ -36,6 +36,7 @@ data in the background.
 | `fin/dip.py` | The Doom dashboard's dip ranking per stock |
 | `fin/warchest.py` | The Doom dashboard's war chest and liquidation line, against past crashes back to 1987 |
 | `fin/stock.py` | Stock analysis: any symbol's Yahoo data, its performance against VOO and M2, its eras of doom and euphoria, doom-era value, euphoria target and grades |
+| `fin/congress.py` | Trades members of Congress report (from Capitol Trades), kept locally, by stock and by member |
 | `fin/euphoria.py` | The Euphoria score (the Doom score's mirror), its cycles, and your own highs against it |
 | `fin/valuation.py` | Index P/E and CAPE for the Market page |
 | `fin/m2.py` | M2 money supply from the Federal Reserve's H.6 release |

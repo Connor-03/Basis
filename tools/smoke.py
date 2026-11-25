@@ -182,9 +182,45 @@ def stocks():
     shutil.rmtree(tmp, ignore_errors=True)
 
 
+def congress_math():
+    """Congress trades, offline: a report is read into a trade (shares, option terms, kind), and a stock's members and
+    net buying come out of the trades."""
+    from fin import congress
+    t = {'_txId': 1, '_politicianId': 'X000001', 'txDate': '2026-07-24', 'pubDate': '2026-08-24T10:00:00Z', 'txType': 'buy',
+         'price': None, 'size': 100, 'sizeRangeLow': None, 'value': 3000000, 'owner': 'spouse', 'chamber': 'house',
+         'comment': 'Description: Purchased 100 call options with a strike price of $100 and an expiration date of 6/17/27.',
+         'asset': {'assetType': 'stock-options', 'assetTicker': None}, 'issuer': {'issuerTicker': 'ABC:US', 'issuerName': 'Abc Corp'},
+         'politician': {'firstName': 'Pat', 'lastName': 'Doe', 'party': 'democrat', '_stateId': 'ca'}}
+    r = congress._row(t)
+    opt = json.loads(r[20])
+    ok(r[6] == 'ABC' and r[10] == 'buy' and opt == {'contracts': 100, 'right': 'C', 'strike': 100.0, 'expiry': '2027-06-17'},
+       'a reported option trade is read (ticker, strike, expiry)')
+    ok(congress._kind({'txType': 'buy', 'comment': 'Exercised 50 call options purchased 1/14/25'}) == 'exercise'
+       and congress._kind({'txType': 'sell', 'comment': 'Contribution of 7,704 shares to a Donor-Advised Fund'}) == 'gift',
+       'exercised calls and gifts are not counted as buys and sales')
+    ok(congress.occ({'ticker': 'ABC', 'opt': opt}) == 'ABC270617C00100000' and congress.range_of(3000000) == (1000001, 5000000),
+       'its contract symbol and reported range are worked out')
+    mk = lambda i, who, kind, d, size, price, exact=True: congress._trade({
+        'tx_id': i, 'pol_id': who, 'name': who, 'party': 'democrat', 'chamber': 'house', 'state': 'CA', 'ticker': 'ABC', 'issuer': 'Abc',
+        'asset': 'stock', 'tx_type': kind, 'kind': kind, 'tx_date': d, 'pub_date': d, 'price': price, 'size': size, 'exact': exact,
+        'value': 8000, 'owner': 'spouse', 'comment': '', 'url': '', 'opt': None})
+    trades = [mk(1, 'A', 'buy', '2026-07-24', 10000, 184.89), mk(2, 'A', 'buy', '2026-07-28', 5000, 166.84),
+              mk(3, 'B', 'sell', '2026-09-01', 100, 200.0), mk(4, 'B', 'buy', '2025-01-01', 50, 50.0, False),
+              mk(5, 'C', 'sell', '2026-10-01', 50, 100.0, False)]
+    m = {x['id']: x for x in congress.members(trades)}
+    want = (10000 * 184.89 + 5000 * 166.84) / 15000
+    ok(abs(m['A']['avg_buy'] - want) < 1e-9 and m['A']['buy_shares'] == 15000 and m['B']['sell_n'] == 1,
+       f"a member's shares and average price are added up ({m['A']['avg_buy']:.2f})")
+    rc = congress.recent(trades, '2026-11-25', 180)
+    ok(rc['buyers'] == ['A'] and rc['sellers'] == ['B'] and abs(rc['net'] - (10000 * 184.89 + 5000 * 166.84 - 20000)) < 1e-6,
+       'net buying in the last 6 months counts the dollars each way, leaving out a member under $15,000')
+    ok(congress.recent(trades, '2026-11-25', 180, ['C'])['sellers'] == ['B', 'C'], 'unless you follow them')
+
+
 def main():
     estimates()
     stocks()
+    congress_math()
     stage = os.path.abspath(sys.argv[sys.argv.index('--stage') + 1]) if '--stage' in sys.argv else None
     if not stage:                                       # no built files handed over: build them now
         from tools import build_release
@@ -247,6 +283,7 @@ def main():
         ok('Bitcoin & Equivalents' in types and 'Crypto & Equivalents' in types, 'Bitcoin and crypto are grouped on their own')
         for p in ('/api/setup', '/api/snaptrade', '/api/agent', '/api/update', '/api/doom?brief=1', '/api/euphoria?brief=1', '/api/dip', '/api/activity', '/api/stocks'):
             ok(call(p, timeout=120)[0] == 200, f'{p} answers')
+        ok(call('/api/congress', timeout=60)[0] == 200, '/api/congress answers')
         code, st = call('/api/stock?s=VOO', timeout=120)
         ok(code == 200 and st.get('symbol') == 'VOO' and st.get('performance'), 'a stock analysis is pulled from Yahoo')
         wr = wait(lambda: call('/api/model', timeout=90)[1].get('wealth_rank'), 60, 'the wealth rank')

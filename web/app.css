@@ -966,6 +966,9 @@ h1 .qhelp { width: 19px; height: 19px; font-size: 11.5px; vertical-align: 5px; }
 .snews a { display: flex; justify-content: space-between; gap: 16px; padding: 8px 0; border-top: 1px solid var(--line-soft); text-decoration: none; color: var(--body); font-size: 14px; }
 .snews a:hover span:first-child { color: var(--link); }
 .snews a span:last-child { flex: none; font-size: 12px; }
+.nowrap { white-space: nowrap; }
+.strong { font-weight: 600; }
+.sheet.wide { width: min(1080px, 100vw); }
 .linkbtn { background: none; border: 0; padding: 0; cursor: pointer; font: inherit; }
 @media (max-width: 900px) {
   .shead { grid-template-columns: 1fr; gap: 12px; }

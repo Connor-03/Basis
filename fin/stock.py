@@ -35,14 +35,16 @@ it again weekly or after a split or dividend, since those change the adjusted cl
 """
 import bisect
 import math
+import re
 import time
 import urllib.parse
 from datetime import date, datetime, timedelta, timezone
 
+from . import congress
 from .dip import _cached, _put, _raw, init as _dip_init
 
 MODULES = ('price,summaryDetail,defaultKeyStatistics,financialData,earningsTrend,earningsHistory,recommendationTrend,'
-           'upgradeDowngradeHistory,calendarEvents,assetProfile,majorHoldersBreakdown,fundProfile')
+           'upgradeDowngradeHistory,calendarEvents,assetProfile,majorHoldersBreakdown,fundProfile,insiderTransactions')
 SERIES = ('TotalRevenue', 'GrossProfit', 'OperatingIncome', 'NetIncome', 'DilutedEPS', 'FreeCashFlow',
           'DilutedAverageShares', 'OrdinarySharesNumber', 'TotalDebt', 'CashAndCashEquivalents')
 HISTORY_FROM = '2009-06-01'
@@ -74,7 +76,13 @@ GRADES = [
      'positive): A 30% or more, B 15 to 30%, C 5 to 15%, D 0 to 5%, F shrinking.', [0.30, 0.15, 0.05, 0], False),
     ('analysts', 'Analysts', 'Mean analyst rating from 1 (strong buy) to 5 (sell), 3 or more analysts: A 1.5 or '
      'better, B to 2.0, C to 2.5, D to 3.0, F worse.', [1.5, 2.0, 2.5, 3.0], True),
+    ('smart', 'Congress and insiders', 'Trades members of Congress made in the last 6 months, on balance: +2 for buying '
+     'of $1M or more, by 3 or more members, or by a member you follow; +1 for less; -1 for selling, -2 for $1M or more, '
+     '3 or more members or one you follow. +1 more if the company\'s own insiders bought shares on the open market. '
+     'A at +2 or more, B +1, C 0, D -1, F -2 or less. A member trading under $15,000 net either way is left out unless you '
+     'follow them. Only graded when there is such a trade.', [2, 1, 0, -1], False),
 ]
+SMART_DAYS = 180
 POINTS = {'A': 4, 'B': 3, 'C': 2, 'D': 1, 'F': 0}
 
 
@@ -119,6 +127,16 @@ def _summary(yahoo, sym):
         if len(grades) < 8:
             grades.append({'d': datetime.fromtimestamp(when, timezone.utc).date().isoformat() if when else None, 'firm': u.get('firm'),
                            'action': u.get('action'), 'from': u.get('fromGrade'), 'to': u.get('toGrade')})
+    insiders = []
+    for t in (r.get('insiderTransactions') or {}).get('transactions') or []:
+        when, text = _raw(t.get('startDate')), t.get('transactionText') or ''
+        if not when:
+            continue
+        m = re.search(r'at price ([\d,.]+) per share', text)
+        insiders.append({'d': datetime.fromtimestamp(when, timezone.utc).date().isoformat(), 'name': (t.get('filerName') or '').title(),
+                         'role': t.get('filerRelation'), 'text': text[:120], 'shares': _raw(t.get('shares')), 'value': _raw(t.get('value')),
+                         'price': float(m.group(1).replace(',', '')) if m else None, 'own': t.get('ownership'),
+                         'kind': 'buy' if text.startswith(('Purchase', 'Buy')) else 'sell' if text.startswith('Sale') else 'other'})
     cal = (r.get('calendarEvents') or {})
     ed = [_raw(x) for x in (cal.get('earnings') or {}).get('earningsDate') or [] if _raw(x)]
     mh = r.get('majorHoldersBreakdown') or {}
@@ -147,7 +165,7 @@ def _summary(yahoo, sym):
         'current_ratio': g(fd, 'currentRatio'), 'roe': g(fd, 'returnOnEquity'), 'gross_margin': g(fd, 'grossMargins'),
         'op_margin': g(fd, 'operatingMargins'), 'net_margin': g(fd, 'profitMargins'), 'fcf': g(fd, 'freeCashflow'),
         'ocf': g(fd, 'operatingCashflow'), 'rev_growth': g(fd, 'revenueGrowth'), 'earn_growth': g(fd, 'earningsGrowth'),
-        'trend': trend, 'surprises': surprises, 'rec': rec, 'ups_90d': ups, 'downs_90d': downs, 'grades': grades,
+        'trend': trend, 'surprises': surprises, 'rec': rec, 'insider_trades': insiders[:60], 'ups_90d': ups, 'downs_90d': downs, 'grades': grades,
         'earnings_date': datetime.fromtimestamp(ed[0], timezone.utc).date().isoformat() if ed else None,
         'earnings_estimated': bool((cal.get('earnings') or {}).get('isEarningsDateEstimate')),
         'fiscal_year_end': g(ks, 'lastFiscalYearEnd'), 'last_split': ks.get('lastSplitFactor'),
@@ -222,7 +240,7 @@ def refresh(db, yahoo, sym, log=print, news=True):
         if kind == 'news' and not news:
             continue
         old, at = _cached(db, sym, kind)
-        if at and (now - datetime.fromisoformat(at)).total_seconds() < age:
+        if at and (now - datetime.fromisoformat(at)).total_seconds() < age and not (kind == 'stock' and old and 'insider_trades' not in old):
             continue
         try:
             data = _summary(yahoo, sym) if kind == 'stock' else _fin(yahoo, sym) if kind == 'fin' else _news(yahoo, sym)
@@ -646,6 +664,9 @@ def analyze(db, sym, ctx):
                        'eps_revision': nxt['eps'] / nxt['eps_90d'] - 1 if nxt.get('eps') and nxt.get('eps_90d') and nxt['eps_90d'] > 0 else None,
                        'surprises': summ.get('surprises') or []}
 
+    # -- Congress and insiders
+    out['smart'] = smart(db, sym, summ, today, ctx.get('follow') or [], ctx.get('voo'))
+
     # -- grades (a stock with no expected profit, or growth of 2% or less, gets an F without a number)
     rev_g = (tr.get('+1y') or {}).get('rev_growth')
     growth = g_next if g_next is not None else (rev_g if kind == 'stock' else None)
@@ -653,7 +674,7 @@ def analyze(db, sym, ctx):
     vals = {'vs_voo': span and span['vs_voo'], 'vs_m2': span and span['vs_m2'], 'fpe': fpe, 'peg': out['valuation']['peg'],
             'own': own and own.get('vs'), 'doom': out['range']['vs_doom'] if out['range']['doom_solid'] else None,
             'euphoria': out['range']['upside'] if out['range']['target_solid'] else None, 'growth': growth,
-            'analysts': summ.get('rec_mean') if (summ.get('analysts') or 0) >= 3 else None}
+            'analysts': summ.get('rec_mean') if (summ.get('analysts') or 0) >= 3 else None, 'smart': out['smart']['points']}
     fails = {'fpe': no_profit, 'peg': bool(fpe and g_next is not None and g_next <= 0.02)}
     grades = []
     for key, label, rule, cuts, lower in GRADES:
@@ -696,6 +717,55 @@ def _relevant(news, sym, summ):
     return out[:8]
 
 
+def smart(db, sym, summ, today, follow, voo=None):
+    """Congress's trades in this stock (fin/congress.py) and its insiders' open-market buying and selling, with the
+    points the grade gives them (None when there is nothing in the last six months)."""
+    trades = congress.for_symbol(db, sym)
+    since = (date.fromisoformat(today) - timedelta(days=SMART_DAYS)).isoformat()
+    rc = congress.recent(trades, today, SMART_DAYS, follow)
+    rows = congress.members(trades, follow)
+    by_id = {m['id']: m for m in rows}
+    for m in rows:                                       # VOO over the same days, weighted like their buys
+        w = [(t['dollars'], voo.ret(t['tx_date'])) for t in trades if t['pol_id'] == m['id'] and t['kind'] == 'buy' and not t['opt']
+             and t['dollars'] and voo] if voo else []
+        w = [(a, b) for a, b in w if b is not None]
+        m['voo'] = sum(a * b for a, b in w) / sum(a for a, _ in w) if w else None
+    ins = [x for x in summ.get('insider_trades') or [] if x['d'] >= (date.fromisoformat(today) - timedelta(days=400)).isoformat()]
+    six = [x for x in ins if x['d'] >= since]
+    ib, isl = [x for x in six if x['kind'] == 'buy'], [x for x in six if x['kind'] == 'sell']
+    net = rc['net']
+    fb, fs = any(k in follow for k in rc['buyers']), any(k in follow for k in rc['sellers'])
+    if net > 0:
+        pts = 2 if net >= 1e6 or len(rc['buyers']) >= 3 or fb else 1
+    elif net < 0:
+        pts = -2 if -net >= 1e6 or len(rc['sellers']) >= 3 or fs else -1
+    else:
+        pts = 0
+    pts += 1 if ib else 0
+    graded = bool(rc['buyers'] or rc['sellers'] or ib)
+    return {'points': pts if graded else None, 'recent': {**rc, 'buyer_names': [by_id[k]['name'] for k in rc['buyers'] if k in by_id],
+                                                          'seller_names': [by_id[k]['name'] for k in rc['sellers'] if k in by_id],
+                                                          'followed_buy': fb, 'followed_sell': fs},
+            'members': rows, 'trades': trades[:300], 'state': congress.state(db),
+            'insiders': {'rows': ins, 'buys': len(ib), 'buy_value': sum(x['value'] or 0 for x in ib), 'sells': len(isl),
+                         'sell_value': sum(x['value'] or 0 for x in isl), 'since': since}}
+
+
+def smart_note(sm):
+    """Lines for the Doom dashboard from smart(): who in Congress or among insiders bought, and who sold, lately."""
+    sm = sm or {}
+    rc, ins = sm.get('recent') or {}, sm.get('insiders') or {}
+    buy = sell = None
+    if rc.get('buyers'):
+        who = ', '.join(rc['buyer_names'][:2]) + (f" and {len(rc['buyer_names']) - 2} more" if len(rc['buyer_names']) > 2 else '')
+        buy = f"Congress buying in 6 months: {who}"
+    if ins.get('buys'):
+        buy = (buy + '; ' if buy else '') + f"insiders bought on the open market {ins['buys']} time{'s' if ins['buys'] > 1 else ''}"
+    if rc.get('sellers'):
+        sell = f"Congress selling in 6 months: {', '.join(rc['seller_names'][:2])}"
+    return buy, sell
+
+
 def brief(a):
     """One row of the graded list."""
     rg, val, span = a.get('range') or {}, a.get('valuation') or {}, a.get('graded_span') or {}
@@ -703,6 +773,8 @@ def brief(a):
             'gpa': (a.get('overall') or {}).get('gpa'), 'doom_value': rg.get('doom_value'), 'vs_doom': rg.get('vs_doom'),
             'target': rg.get('target'), 'upside': rg.get('upside'), 'fpe': val.get('fpe'), 'pe': val.get('pe'),
             'thin_doom': not rg.get('doom_solid'), 'thin_target': not rg.get('target_solid'),
+            'congress': {k: ((a.get('smart') or {}).get('recent') or {}).get(k) for k in ('net', 'buyer_names', 'seller_names', 'followed_buy')},
+            'insider_buys': ((a.get('smart') or {}).get('insiders') or {}).get('buys'),
             'vs_voo': span.get('vs_voo'), 'vs_m2': span.get('vs_m2'), 'span': span.get('key'),
             'grades': {g['key']: g['grade'] for g in a.get('grades') or []}, 'position': a.get('position'),
             'from_ath': (a.get('risk') or {}).get('from_ath')}

@@ -908,6 +908,12 @@
     'Stock health': ['Growth, margins, cash and debt from Yahoo’s latest figures. Shares outstanding over the last year shows dilution: new shares make each one a smaller piece of the company.'],
     'Stock analysts': ['Yahoo’s analyst consensus (1 strong buy to 5 sell), price targets, the share rating it a buy now and three months ago, rating changes in the last 90 days, how next year’s earnings estimate moved, and the last four quarters’ earnings against what was expected.'],
     'Stock risk': ['Beta is how much it moved for each 1% move of the S&P 500 over the last year of daily closes (Yahoo’s own beta uses five years of months). Volatility is the yearly spread of daily moves. Margin it needs is your broker’s rate where you entered one, else the estimate the Margin page uses.'],
+    'Congress and insiders': [
+      'Members of Congress must report each trade by them, their spouse or their children within 45 days. Basis keeps every trade they reported, from Capitol Trades, which reads the House and Senate filings and adds the price that day. A filing gives the amount as a range ($1M to $5M, say); when it also gives the shares, like Paul Pelosi’s do, the exact count is used.',
+      'For each member: what they bought and sold, their average price, the return from that price to today and VOO over the same days. That return holds whether or not they still own it. Click a member for every trade they reported, and Follow the ones you want to count double in the grade.',
+      'Insiders are the company’s officers, directors and largest owners, from their SEC Form 4 filings via Yahoo. Only trades on the open market are shown; grants and option exercises are left out.',
+      'The grade: +2 for Congress buying of $1M or more on balance in 6 months, by 3 or more members or by one you follow; +1 for less; the same down for selling; +1 more when insiders bought with their own money. A member whose trades in the stock come to less than $15,000 either way is left out (some family accounts trade a few thousand dollars of everything), unless you follow them.'],
+    'Congress lately': ['The stocks members of Congress bought most on balance in the last 90 days of reported trades: the ones a member you follow bought first, then by how many members bought (each $15,000 or more net) and the dollars. Beside it, the newest trades of the members you follow. Reports come up to 45 days after a trade.'],
     'Wealth rank': ['Where your account balance ranks among SnapTrade’s users, from SnapTrade’s own percentile figure. SnapTrade works it out once a month; Basis keeps each reading.'],
   };
   function helpIcon(key) {
@@ -4137,10 +4143,18 @@
           { label: 'vs VOO / yr', r: true, m: true, get: (r) => h('span', { class: tone(r.vs_voo), text: spct(r.vs_voo, 1) }) },
           { label: 'vs M2 / yr', r: true, m: true, get: (r) => h('span', { class: tone(r.vs_m2), text: spct(r.vs_m2, 1) }) },
           { label: 'From its high', r: true, m: true, get: (r) => pct(r.from_ath, 0) },
+          { label: 'Congress', m: true, sort: (r) => (r.congress && isNum(r.congress.net) ? r.congress.net : null), get: (r) => {
+            const c = r.congress || {}, b = c.buyer_names || [], sl = c.seller_names || [];
+            const t = b.length ? `${b.length === 1 ? b[0] : b.length + ' members'} buying` : sl.length ? `${sl.length === 1 ? sl[0] : sl.length + ' members'} selling` : r.insider_buys ? 'insiders buying' : '';
+            return h('span', { class: (b.length || r.insider_buys ? 'up' : sl.length ? 'down' : '') + (c.followed_buy ? ' strong' : ''), style: 'font-size:12.5px', text: t });
+          } },
           { label: 'Your value', r: true, m: true, sort: (r) => (r.position ? r.position.value : null), get: (r) => (r.position ? money(r.position.value, 0) : '') },
         ], rows, { onRow: (r) => go('/stock?s=' + encodeURIComponent(r.symbol)), id: 'stock:list', limit: 60, what: 'stocks' })
           : h('p', { class: 'dim', text: d.waiting.length ? 'The first ones are on their way.' : 'Nothing here yet. Look up any ticker above.' }),
-        h('p', { class: 'faint', style: 'font-size:12px;margin:10px 0 0', text: 'Return vs VOO and vs M2 are per year over the last 3 years, or since a stock listed. Thin means fewer than three eras are behind the number, so it is not graded. Click a row for the full analysis.' })));
+        h('p', { class: 'faint', style: 'font-size:12px;margin:10px 0 0', text: 'Return vs VOO and vs M2 are per year over the last 3 years, or since a stock listed. Thin means fewer than three eras are behind the number, so it is not graded. Congress is the last 6 months of reported trades. Click a row for the full analysis.' })));
+    const cl = h('div', { class: 'block' });
+    body.append(cl);
+    congressLately().then((el) => { if (cl.isConnected) fill(cl, el); });
     if (d.waiting.length || d.loading) setTimeout(() => { if (ST.page === 'stock' && !stockSym() && body.isConnected && sheet.hidden) stockList(body); }, 8000);
   }
 
@@ -4373,6 +4387,7 @@
       h('div', { class: 'block' }, doomCard), h('div', { class: 'block' }, euCard),
       yrCard ? h('div', { class: 'block' }, yrCard) : null,
       h('div', { class: 'block grid g2 stack' }, side),
+      d.kind === 'stock' ? h('div', { class: 'block' }, smartCard(d)) : null,
       aboutCard ? h('div', { class: 'block' }, aboutCard) : null,
       h('p', { class: 'faint', style: 'font-size:12px;margin:14px 0 0', text: 'From Yahoo and the Doom and Euphoria scores. These are yardsticks, not advice. Hover a grade for its rule.' }));
   }
@@ -4390,8 +4405,126 @@
       case 'euphoria': return v >= 0 ? `${spct(v, 0)} to its euphoria target of ${price(r.target)}` : `${pct(-v, 0)} over its euphoria target`;
       case 'growth': return `${spct(v, 0)} expected next year${g.sales ? ' (sales)' : ''}`;
       case 'analysts': return `${v.toFixed(2)} mean rating`;
+      case 'smart': {
+        const rc = (d.smart || {}).recent || {}, ins = (d.smart || {}).insiders || {}, bits = [];
+        if (rc.buyers && rc.buyers.length) bits.push(`${rc.buyer_names.slice(0, 2).join(', ')}${rc.buyers.length > 2 ? ` and ${rc.buyers.length - 2} more` : ''} bought`);
+        if (rc.sellers && rc.sellers.length) bits.push(`${rc.seller_names.slice(0, 2).join(', ')} sold`);
+        if (ins.buys) bits.push('insiders bought');
+        return `${v > 0 ? '+' : ''}${v} point${Math.abs(v) === 1 ? '' : 's'}${bits.length ? ': ' + bits.join('; ') : ''}`;
+      }
       default: return '';
     }
+  }
+
+  // ---- Congress and insiders (fin/congress.py, fin/stock.py smart) --------------------------------------------------
+  const kround = (v) => { const r = Math.round(v / 1000) * 1000; return r >= 1e6 ? `$⁠${+(r / 1e6).toFixed(1)}M` : `$⁠${+(r / 1e3).toFixed(0)}K`; };
+  const rangeText = (rg) => (!rg || !isNum(rg[0]) ? '-' : isNum(rg[1]) ? `${kround(rg[0])} to ${kround(rg[1])}` : `over ${kround(rg[0])}`);
+  const partyOf = (m) => `${{ democrat: 'D', republican: 'R' }[m.party] || 'I'}-${m.state || '?'}, ${m.chamber === 'senate' ? 'Senate' : 'House'}`;
+  const optText = (o) => `${o.contracts.toLocaleString('en-US')} ${o.right === 'C' ? 'call' : 'put'}${o.contracts === 1 ? '' : 's'}, $${o.strike} strike, ${longDate(o.expiry)}`;
+  const tradeWord = (t) => ({ buy: 'Bought', sell: 'Sold', exercise: 'Exercised calls', gift: 'Gave away', exchange: 'Exchanged' }[t.kind] || 'Other');
+  const tradeAmount = (t) => (t.exact && isNum(t.dollars) ? big$(t.dollars) : rangeText(t.range));
+  const tradeNote = (t) => (t.comment || '').replace(/^Description:\s*/i, '');
+  const optShort = (o) => `${o.contracts.toLocaleString('en-US')} ${o.right === 'C' ? 'call' : 'put'}${o.contracts === 1 ? '' : 's'}, $${o.strike}, ${shortDate(o.expiry)}`;
+  const OWNER = { spouse: 'spouse', child: 'child', joint: 'joint', self: 'self' };
+
+  function smartCard(d) {
+    const sm = d.smart || {}, rc = sm.recent || {}, ins = sm.insiders || {}, st = sm.state || {};
+    const names = (xs) => (xs.length <= 3 ? xs.join(', ') : `${xs.slice(0, 3).join(', ')} and ${xs.length - 3} more`);
+    const line = [];
+    if (rc.buyers && rc.buyers.length) line.push(`${rc.buyers.length} member${rc.buyers.length === 1 ? '' : 's'} of Congress bought on balance (${names(rc.buyer_names)}), about ${big$(Math.max(0, rc.net))} net`);
+    if (rc.sellers && rc.sellers.length) line.push(`${rc.sellers.length} sold on balance (${names(rc.seller_names)})`);
+    if (!line.length) line.push(rc.trades ? 'Members of Congress traded it, with no buying or selling on balance' : 'No member of Congress reported a trade in it');
+    const insLine = ins.buys || ins.sells ? `Its insiders bought on the open market ${ins.buys} time${ins.buys === 1 ? '' : 's'}${ins.buys ? ` (${big$(ins.buy_value)})` : ''} and sold ${ins.sells} time${ins.sells === 1 ? '' : 's'}${ins.sells ? ` (${big$(ins.sell_value)})` : ''}.` : 'Its insiders made no open-market trades.';
+    const two = (a, b) => h('div', {}, h('div', { class: 'mono', text: a }), h('div', { class: 'faint', style: 'font-size:12px', text: b }));
+    const mem = sm.members || [];
+    const memTable = mem.length ? table([
+      { label: 'Member', sort: (m) => m.name, get: (m) => h('div', {}, h('div', {}, h('b', { text: m.name }), m.followed ? h('span', { class: 'tag good', style: 'margin-left:8px', text: 'following' }) : null), h('div', { class: 'faint', style: 'font-size:12px', text: partyOf(m) })) },
+      { label: 'Bought', r: true, sort: (m) => m.buy_dollars, get: (m) => (m.buy_n ? h('div', {}, h('div', { class: 'mono', text: `${m.exact ? '' : 'about '}${Math.round(m.buy_shares).toLocaleString('en-US')} shares` }), h('div', { class: 'faint', style: 'font-size:12px', text: `${big$(m.buy_dollars)}, ${m.buy_n} trade${m.buy_n === 1 ? '' : 's'}` })) : '-') },
+      { label: 'Their price', r: true, sort: (m) => m.avg_buy, get: (m) => price(m.avg_buy) },
+      { label: 'Since', r: true, sort: (m) => (isNum(m.avg_buy) ? d.price / m.avg_buy - 1 : null), get: (m) => (isNum(m.avg_buy) ? h('span', { class: tone(d.price / m.avg_buy - 1), text: spct(d.price / m.avg_buy - 1, 1) }) : '-') },
+      { label: 'VOO, same days', r: true, m: true, get: (m) => spct(m.voo, 1) },
+      { label: 'Sold', r: true, sort: (m) => m.sell_dollars, get: (m) => (m.sell_n ? two(`${m.exact ? '' : 'about '}${Math.round(m.sell_shares).toLocaleString('en-US')} shares`, `${big$(m.sell_dollars)}, avg ${price(m.avg_sell)}`) : '-') },
+      { label: 'Options', m: true, sort: (m) => m.options.length, get: (m) => (m.options.length ? h('div', { style: 'font-size:12.5px' }, m.options.slice(0, 3).map((o) => h('div', { text: `${o.kind === 'sell' ? 'Sold' : 'Bought'} ${optText(o)}${isNum(o.now) ? `, $${o.now.toFixed(2)} now` : ''}` }))) : '') },
+      { label: 'Last trade', r: true, sort: (m) => m.last, get: (m) => shortDate(m.last) }], mem, { id: 'stock:congress', limit: 8, what: 'members', onRow: (m) => openMember(m.id, d.symbol) }) : null;
+    const insRows = (ins.rows || []).filter((x) => x.kind !== 'other');
+    return h('div', { class: 'card' }, ht('Congress and insiders', 'Congress and insiders'),
+      h('p', { style: 'font-size:14px;margin:0 0 4px', text: `Last 6 months: ${line.join('; ')}.` }),
+      h('p', { class: 'dim', style: 'font-size:13.5px;margin:0 0 12px', text: insLine + (ins.sells && !ins.buys ? ' Insiders sell for many reasons (taxes, plans set in advance); buying with their own money is the rarer signal.' : '') }),
+      memTable ? h('div', {}, h('div', { class: 'label', style: 'margin-bottom:4px', text: 'Members of Congress, every reported trade (click one for all their trades)' }), memTable) : null,
+      insRows.length ? h('div', { style: 'margin-top:16px' }, h('div', { class: 'label', style: 'margin-bottom:4px', text: 'Insiders on the open market, last 13 months' }), table([
+        { label: 'Date', sort: (x) => x.d, get: (x) => shortDate(x.d) },
+        { label: 'Insider', get: (x) => h('div', {}, h('div', { text: x.name }), h('div', { class: 'faint', style: 'font-size:12px', text: x.role || '' })) },
+        { label: 'Did', get: (x) => h('span', { class: x.kind === 'buy' ? 'up' : 'down', text: x.kind === 'buy' ? 'Bought' : 'Sold' }) },
+        { label: 'Shares', r: true, get: (x) => (isNum(x.shares) ? x.shares.toLocaleString('en-US') : '-') },
+        { label: 'Price', r: true, m: true, get: (x) => price(x.price) },
+        { label: 'Value', r: true, get: (x) => big$(x.value) }], insRows, { id: 'stock:insiders', limit: 6, what: 'trades' })) : null,
+      h('p', { class: 'faint', style: 'font-size:12px;margin:12px 0 0', text: `Congress: trades members reported (they have up to 45 days), from Capitol Trades${st.trades ? `, ${st.trades.toLocaleString('en-US')} kept, newest reported ${shortDate(st.last)}` : ''}${st.full === false ? '. The full history is still downloading' : ''}. Amounts are ranges unless the filing gives the shares. Insiders: their SEC Form 4 filings, from Yahoo.` }));
+  }
+
+  async function openMember(id, sym) {
+    openSheet(h('div', { class: 'loading', text: 'Loading their trades' }));
+    const d = await api('/api/congress/member?id=' + encodeURIComponent(id)).catch((e) => ({ error: e.message }));
+    if (d.error) { openSheet(h('div', { class: 'alert bad', text: d.error })); return; }
+    const mb = d.member, sm = d.summary;
+    let only = !!(sym && d.trades.some((t) => t.ticker === sym) && d.trades.some((t) => t.ticker !== sym));
+    const follow = h('button', { class: 'btn small', type: 'button', text: d.followed ? 'Following' : 'Follow',
+      onclick: async () => {
+        follow.disabled = true;
+        try { await api('/api/congress/follow', { json: { id, follow: !d.followed } }); d.followed = !d.followed; follow.textContent = d.followed ? 'Following' : 'Follow'; ST.dip = null; } catch (e) { follow.textContent = e.message; }
+        follow.disabled = false;
+      } });
+    const box = h('div', {});
+    const chips = only ? h('div', { class: 'chips', style: 'margin:14px 0 6px' }, [[true, `${sym} only`], [false, 'Everything']].map(([v, t]) => h('button', { class: 'chip' + (only === v ? ' on' : ''), text: t, onclick: () => { only = v; draw(); } }))) : null;
+    function draw() {
+      if (chips) chips.querySelectorAll('.chip').forEach((b, k) => b.classList.toggle('on', (k === 0) === only));
+      const rows = only ? d.trades.filter((t) => t.ticker === sym) : d.trades;
+      fill(box, table([
+        { label: 'Traded', sort: (t) => t.tx_date, get: (t) => h('div', { title: tradeNote(t) }, h('div', { text: shortDate(t.tx_date) }), h('div', { class: 'faint', style: 'font-size:12px', text: `reported ${shortDate(t.pub_date)}${OWNER[t.owner] ? ', ' + OWNER[t.owner] : ''}` })) },
+        { label: 'Stock', sort: (t) => t.ticker || t.issuer, get: (t) => h('div', {}, h('b', { text: t.ticker || '-' }), h('div', { class: 'faint ell', style: 'font-size:12px;max-width:130px', text: t.issuer || '' })) },
+        { label: 'Did', sort: (t) => t.kind, get: (t) => h('div', { title: tradeNote(t) }, h('div', { class: t.kind === 'buy' ? 'up' : t.kind === 'sell' ? 'down' : '', text: tradeWord(t) }), t.opt ? h('div', { class: 'faint nowrap', style: 'font-size:12px', text: optShort(t.opt) }) : null) },
+        { label: 'Shares', r: true, sort: (t) => t.size, get: (t) => (t.opt || !isNum(t.size) ? '-' : `${t.exact ? '' : '~'}${Math.round(t.size).toLocaleString('en-US')}`) },
+        { label: 'Then', r: true, get: (t) => (t.opt ? '-' : price(t.price)) },
+        { label: 'Now', r: true, get: (t) => (t.opt ? (isNum(t.opt_now) ? `$${t.opt_now.toFixed(2)}` : '-') : price(t.now)) },
+        { label: 'Since', r: true, sort: (t) => t.since, get: (t) => (isNum(t.since) ? h('div', {}, h('div', { class: tone(t.kind === 'sell' ? -t.since : t.since), text: spct(t.since, 1) }), isNum(t.voo) ? h('div', { class: 'faint', style: 'font-size:12px', text: `VOO ${spct(t.voo, 1)}` }) : null) : '-') },
+        { label: 'Gain', r: true, sort: (t) => (t.opt && isNum(t.opt_now) ? t.opt.contracts * 100 * t.opt_now : t.gain), get: (t) => (t.opt ? (isNum(t.opt_now) ? h('span', { class: 'faint', style: 'font-size:12.5px', text: `worth ${big$(t.opt.contracts * 100 * t.opt_now)}` }) : '') : isNum(t.gain) ? h('span', { class: tone(t.gain), text: (t.gain >= 0 ? '+' : '-') + big$(Math.abs(t.gain)) }) : '') },
+        { label: 'Amount', r: true, sort: (t) => t.dollars, get: (t) => tradeAmount(t) }],
+      rows, { id: 'member:trades', limit: 40, what: 'trades', onRow: (t) => { if (t.ticker) go('/stock?s=' + encodeURIComponent(t.ticker)); } }));
+    }
+    openSheet(
+      h('div', { class: 'shtop' }, h('h1', { text: mb.name }), follow),
+      h('p', { class: 'sub', text: `${{ democrat: 'Democrat', republican: 'Republican' }[mb.party] || 'Independent'}, ${mb.chamber === 'senate' ? 'Senate' : 'House'}, ${mb.state}. ${sm.count} reported trades in ${sm.stocks} stocks, ${longDate(sm.first)} to ${longDate(sm.last)}.` }),
+      h('div', { class: 'grid g4' },
+        tile('Bought', big$(sm.bought), '', `sold ${big$(sm.sold)}`),
+        tile('Their stock buys since', spct(sm.ret, 1), tone(sm.ret), `${sm.wins} of ${sm.buys} are up`),
+        tile('VOO, the same days', spct(sm.voo, 1), tone(sm.voo), isNum(sm.ret_same) && isNum(sm.voo) ? `${spct(sm.ret_same - sm.voo, 1)} for them` : ''),
+        tile('Gain on those buys', (sm.gain >= 0 ? '+' : '-') + big$(Math.abs(sm.gain)), tone(sm.gain), 'at today’s prices')),
+      h('p', { class: 'faint', style: 'font-size:12px;margin:10px 0 0', text: 'Each stock buy at the price that day against the price now, weighted by its dollars, whether or not they still hold it. Option trades are left out of these numbers: a filing gives their cost only as a range, so an option shows what it is worth now beside the range paid. Exercised calls are left out too, since their cost was paid when the calls were bought. Hover a trade for the filing’s own words.' }),
+      chips, box);
+    sheet.classList.add('wide');
+    draw();
+  }
+
+  async function congressLately() {
+    const d = await api('/api/congress').catch((e) => ({ error: e.message }));
+    if (d.error) return h('div', { class: 'alert bad', text: d.error });
+    const st = d.state || {};
+    if (!st.trades) return h('div', { class: 'card' }, ht('Congress lately', 'Congress lately'), h('p', { class: 'dim', text: 'The trades members of Congress reported are still downloading. This fills in within a few minutes.' }));
+    return h('div', { class: 'grid g2 stack' },
+      h('div', { class: 'card' }, ht('Most bought by Congress, last 90 days', 'Congress lately'),
+        table([
+          { label: 'Stock', sort: (s) => s.symbol, get: (s) => h('div', {}, h('b', { text: s.symbol }), s.followed ? h('span', { class: 'tag good', style: 'margin-left:8px', text: 'following' }) : null, h('div', { class: 'faint ell', style: 'font-size:12px', text: s.issuer || '' })) },
+          { label: 'Buying', r: true, get: (s) => h('div', {}, h('div', { class: 'mono', text: `${s.buyers} member${s.buyers === 1 ? '' : 's'}` }), h('div', { class: 'faint ell', style: 'font-size:12px', text: s.buyer_names.join(', ') })) },
+          { label: 'Net', r: true, sort: (s) => s.net, get: (s) => big$(s.net) },
+          { label: 'Last', r: true, m: true, sort: (s) => s.last, get: (s) => shortDate(s.last) }], d.top, { id: 'congress:top', limit: 10, what: 'stocks', onRow: (s) => go('/stock?s=' + encodeURIComponent(s.symbol)) })),
+      h('div', { class: 'card' }, ht('Members you follow'),
+        d.followed.length ? table([
+          { label: 'Traded', sort: (t) => t.tx_date, get: (t) => shortDate(t.tx_date) },
+          { label: 'Member', get: (t) => t.name },
+          { label: 'Stock', get: (t) => h('b', { text: t.ticker || '-' }) },
+          { label: 'Did', get: (t) => h('div', {}, h('div', { class: t.kind === 'buy' ? 'up' : t.kind === 'sell' ? 'down' : '', text: tradeWord(t) }), t.opt ? h('div', { class: 'faint', style: 'font-size:12px', text: optText(t.opt) }) : null) },
+          { label: 'Amount', r: true, get: (t) => tradeAmount(t) }], d.followed, { id: 'congress:follow', onRow: (t) => openMember(t.pol_id) })
+          : h('p', { class: 'dim', text: 'Nobody yet. Open a member from a stock’s Congress list and press Follow.' }),
+        h('p', { class: 'faint', style: 'font-size:12px;margin:10px 0 0', text: `${st.trades.toLocaleString('en-US')} reported trades kept, newest reported ${shortDate(st.last)}${st.full ? '' : '; the full history is still downloading'}. From Capitol Trades.` })));
   }
 
   // ---- symbol sheet -------------------------------------------------------------------------------------------
@@ -4400,6 +4533,7 @@
   back.addEventListener('click', closeSheet);
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeSheet(); });
   function openSheet(...kids) {
+    sheet.classList.remove('wide');
     fill(sheet, h('button', { class: 'btn small close', text: 'Close', onclick: closeSheet }), ...kids);
     sheet.hidden = false; back.hidden = false; sheet.scrollTop = 0;
   }
