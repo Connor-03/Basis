@@ -1,5 +1,9 @@
 # Changes
 
+## 1.0.7
+
+- **Sort any table.** Click a column heading to sort by it, highest first. Click again for lowest first, and once more to put it back. Every table, the Customize chat's included.
+
 ## 1.0.6
 
 - **Liquidation line.** On the Doom dashboard: how far the S&P 500 would have to fall before a margin call, and before the loan passes everything you hold, against every big crash since 1987.

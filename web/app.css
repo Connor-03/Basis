@@ -175,6 +175,8 @@ td.num, td.r { font-family: var(--mono); font-variant-numeric: tabular-nums; whi
 tr.click { cursor: pointer; }
 tr.click:hover td { background: var(--card-hi); }
 th.sort { cursor: pointer; user-select: none; }
+th.sort:hover { color: var(--text); }
+th.sort:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: 4px; }
 th.sort.on { color: var(--accent-hi); }
 .sym { font-weight: 600; font-family: var(--mono); }
 .name { color: var(--dim); font-size: 12.5px; max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -882,6 +884,10 @@ h1 .qhelp { width: 19px; height: 19px; font-size: 11.5px; vertical-align: 5px; }
 .wth, .wt > summary { display: grid; grid-template-columns: minmax(84px, 1fr) minmax(120px, 1.3fr) minmax(112px, 1.1fr) minmax(76px, 0.9fr) minmax(84px, 0.9fr) minmax(84px, 0.9fr) 14px; gap: 12px; align-items: center; padding: 11px 16px; }
 .wth { font-size: 12px; color: var(--dim); background: var(--card); border-bottom: 1px solid var(--line); }
 .wth .r, .wt > summary .r { text-align: right; }
+.wsort { cursor: pointer; user-select: none; white-space: nowrap; }
+.wsort:hover { color: var(--text); }
+.wsort.on { color: var(--accent-hi); }
+.wsort:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
 .wt + .wt { border-top: 1px solid var(--line-soft); }
 .wt > summary { cursor: pointer; list-style: none; font-size: 14px; }
 .wt > summary::-webkit-details-marker { display: none; }

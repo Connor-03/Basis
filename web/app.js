@@ -521,13 +521,58 @@
     }));
   }
 
+  // ---- tables ---------------------------------------------------------------------------------------------------
+  // Every table sorts by any column. Click a heading once for highest first (newest first for dates, A to Z for words),
+  // again for lowest first, and a third time for the table's own order. A column's sort(row) gives its value when the
+  // cell text would not (statuses, mixed cells); otherwise the value is read from the cell, worked out with amounts
+  // showing so hidden amounts still sort right. opts.pin(row) keeps section heads and totals where they are; the rows
+  // between them sort among themselves. opts.limit shows that many rows (after sorting) with a button for the rest.
+  // Positions and Glory Days keep their own sort in ST (opts.sortKey, opts.onSort).
+  const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+  function sortVal(v) {
+    if (v == null || v === '') return null;
+    if (typeof v === 'number') return Number.isNaN(v) ? null : v;
+    const t = (v.nodeType ? firstText(v) : String(v)).trim().replace(/−/g, '-');
+    if (!t || t === '-') return null;
+    let x = /^(\d{1,2})\/(\d{1,2})\/(\d{2}|\d{4})\b/.exec(t);
+    if (x) return Date.UTC(x[3].length === 2 ? 2000 + +x[3] : +x[3], x[1] - 1, +x[2]);
+    if (/^\d{4}-\d{2}-\d{2}T\d/.test(t)) return Date.parse(t);
+    if ((x = /^(\d{4})-(\d{2})(?:-(\d{2}))?/.exec(t))) return Date.UTC(+x[1], x[2] - 1, x[3] ? +x[3] : 1);
+    if ((x = /^([a-z]{3})[a-z]*\.? (?:(\d{1,2}), )?(\d{4})\b/i.exec(t)) && MONTHS.includes(x[1].toLowerCase())) return Date.UTC(+x[3], MONTHS.indexOf(x[1].toLowerCase()), x[2] ? +x[2] : 1);
+    if ((x = /^([+-])?\$?(\d[\d,]*(?:\.\d+)?|\.\d+)/.exec(t))) return (x[1] === '-' ? -1 : 1) * parseFloat(x[2].replace(/,/g, ''));
+    return t.toLowerCase();
+  }
+  // a cell that stacks two lines (a value over its date, a score over its day) sorts by its first line
+  function firstText(el) {
+    const sel = el.tagName === 'SELECT' ? el : el.querySelector ? el.querySelector('select') : null;
+    if (sel) return sel.selectedIndex >= 0 ? sel.options[sel.selectedIndex].text : '';
+    const walk = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    for (let n = walk.nextNode(); n; n = walk.nextNode()) if (n.nodeValue.trim()) return n.nodeValue;
+    return '';
+  }
+  // the sort values of one column: numbers when most cells are numbers, or when the rest are a few stand-in words
+  // ("unknown", "never", "not yet"), which then go last; else words
+  function sortKeys(vals) {
+    const nums = vals.filter((v) => typeof v === 'number').length, words = new Set(vals.filter((v) => typeof v === 'string'));
+    const asNums = nums && (nums >= vals.length - nums - vals.filter((v) => v == null).length || words.size <= 3);
+    return asNums ? vals.map((v) => (typeof v === 'number' ? v : null)) : vals.map((v) => (v == null ? null : String(v)));
+  }
+  function sortCmp(a, b, dir) {
+    if (a == null || b == null) return a == null ? (b == null ? 0 : 1) : -1;              // blanks last either way
+    return (typeof a === 'string' ? a.localeCompare(b, 'en', { numeric: true }) : a - b) * dir;
+  }
+  function sortHead(th, label, dir, onClick) {
+    th.classList.add('sort');
+    th.tabIndex = 0;
+    th.setAttribute('aria-sort', dir ? (dir < 0 ? 'descending' : 'ascending') : 'none');
+    th.textContent = label + (dir ? (dir < 0 ? ' ↓' : ' ↑') : '');
+    if (dir) th.classList.add('on');
+    th.addEventListener('click', onClick);
+    th.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onClick(); } });
+  }
   function table(cols, rows, opts = {}) {
-    const thead = h('tr', {}, cols.map((c) => {
-      const th = h('th', { class: [c.r ? 'r' : '', c.m ? 'hide-m' : '', opts.sortKey && c.key ? 'sort' : '', opts.sortKey && opts.sortKey === c.key ? 'on' : ''].join(' '), text: c.label + (opts.sortKey && opts.sortKey === c.key ? (opts.sortDir < 0 ? ' \u2193' : ' \u2191') : '') });
-      if (opts.onSort && c.key) th.addEventListener('click', () => opts.onSort(c.key));
-      return th;
-    }));
-    const tbody = h('tbody', {}, rows.map((r) => {
+    const own = !!opts.onSort, fixed = opts.sort === false, id = opts.id || ST.page + ':' + cols.map((c) => c.label).join('|');
+    const items = rows.map((r, i) => {
       const tr = h('tr', { class: opts.onRow ? 'click' : '' }, cols.map((c) => {
         const v = c.get(r);
         const td = h('td', { class: [c.r ? 'r' : '', c.m ? 'hide-m' : '', c.cls ? c.cls(r) : ''].join(' ') });
@@ -535,9 +580,93 @@
         return td;
       }));
       if (opts.onRow) tr.addEventListener('click', () => opts.onRow(r));
-      return tr;
-    }));
-    return h('div', { class: 'tablewrap' }, h('table', {}, h('thead', {}, thead), tbody));
+      return { r, i, tr };
+    });
+    const keys = {};
+    const keyOf = (k) => {
+      if (!keys[k]) {
+        const c = cols[k], was = CENSOR;
+        CENSOR = false;                                        // sort on the real amounts, even while they are hidden
+        try { keys[k] = sortKeys(rows.map((r) => sortVal(c.sort ? c.sort(r) : c.get(r)))); } finally { CENSOR = was; }
+      }
+      return keys[k];
+    };
+    const state = () => (own ? null : (ST.tsort || {})[id]);
+    const tbody = h('tbody'), thead = h('tr'), wrap = h('div', { class: 'tablewrap' }, h('table', {}, h('thead', {}, thead), tbody));
+    const opened = () => !opts.limit || !!(ST.tmore || {})[id];       // "Show all" stays open when the page refreshes
+    const more = opts.limit && rows.length > opts.limit ? h('button', { class: 'btn small morerows', onclick: () => { ST.tmore = { ...(ST.tmore || {}), [id]: !opened() }; place(); } }) : null;
+    function place() {
+      const s = state();
+      let list = items;
+      if (s && cols[s[0]]) {
+        const ks = keyOf(s[0]), cmp = (a, b) => sortCmp(ks[a.i], ks[b.i], s[1]);
+        list = [];
+        let seg = [];
+        for (const it of items) {
+          if (opts.pin && opts.pin(it.r)) { list.push(...seg.sort(cmp), it); seg = []; } else seg.push(it);
+        }
+        list.push(...seg.sort(cmp));
+      }
+      const all = opened();
+      fill(tbody, (all ? list : list.slice(0, opts.limit)).map((it) => it.tr));
+      if (more) more.textContent = all ? 'Show fewer' : `Show all ${rows.length}${opts.what ? ' ' + opts.what : ''}`;
+      fill(thead, cols.map((c, k) => {
+        const th = h('th', { class: [c.r ? 'r' : '', c.m ? 'hide-m' : ''].join(' ') });
+        if (own) {
+          if (!c.key) { th.textContent = c.label; return th; }
+          sortHead(th, c.label, opts.sortKey === c.key ? opts.sortDir : 0, () => opts.onSort(c.key));
+          return th;
+        }
+        if (fixed || !c.label || c.sort === false || rows.length < 2) { th.textContent = c.label; return th; }
+        sortHead(th, c.label, s && s[0] === k ? s[1] : 0, () => {
+          const ks = keyOf(k), first = ks.some((v) => typeof v === 'number') ? -1 : 1, cur = state();
+          ST.tsort = { ...(ST.tsort || {}), [id]: !cur || cur[0] !== k ? [k, first, first] : cur[1] === cur[2] ? [k, -first, first] : null };
+          place();
+          const again = thead.children[k];
+          if (again) again.focus({ preventScroll: true });
+        });
+        return th;
+      }));
+    }
+    place();
+    return more ? h('div', {}, wrap, more) : wrap;
+  }
+
+  // a table that came from Markdown (the Customize chat): sorted from the text in its cells
+  function sortableMd(tbl) {
+    const heads = [...tbl.querySelectorAll('thead th')], tbody = tbl.querySelector('tbody');
+    const trs = [...tbody.children];
+    if (trs.length < 2) return tbl;
+    let s = null;
+    const place = () => {
+      let list = trs;
+      if (s) {
+        const ks = sortKeys(trs.map((tr) => sortVal(tr.children[s[0]] || null)));
+        list = trs.map((tr, i) => [tr, ks[i]]).sort((a, b) => sortCmp(a[1], b[1], s[1])).map((x) => x[0]);
+      }
+      fill(tbody, list);
+      heads.forEach((th, k) => {
+        const dir = s && s[0] === k ? s[1] : 0, arrow = th.querySelector('.sarrow');
+        th.classList.toggle('on', !!dir);
+        th.setAttribute('aria-sort', dir ? (dir < 0 ? 'descending' : 'ascending') : 'none');
+        if (arrow) arrow.remove();
+        if (dir) th.append(h('span', { class: 'sarrow', text: dir < 0 ? ' ↓' : ' ↑' }));
+      });
+    };
+    heads.forEach((th, k) => {
+      th.classList.add('sort');
+      th.tabIndex = 0;
+      const go = () => {
+        const ks = sortKeys(trs.map((tr) => sortVal(tr.children[k] || null)));
+        const first = ks.some((v) => typeof v === 'number') ? -1 : 1;
+        s = !s || s[0] !== k ? [k, first, first] : s[1] === s[2] ? [k, -first, first] : null;
+        place();
+      };
+      th.addEventListener('click', go);
+      th.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go(); } });
+    });
+    place();
+    return tbl;
   }
 
   function rangeSlice(dates, key) {
@@ -1263,6 +1392,7 @@
 
   // ---- war chest and liquidation line (fin/warchest.py) -------------------------------------------------------------
   const ACCT_STATUS = { ok: ['Buffer left'], call: ['Margin call'], wiped: ['Loan over holdings'], past: ['Already this deep'] };
+  const ACCT_RANK = { past: 0, ok: 1, call: 2, wiped: 3 };               // how a status sorts: worse is higher
   const doomAt = (x) => (!x ? '-' : x.beyond ? `${x.max.toFixed(0)}+` : x.mid.toFixed(0));
   const doomAtText = (x) => (!x ? '' : x.beyond
     ? `that is deeper than any day since 2010 (the deepest was ${pct(x.deepest, 0)} under the high), so expect the Doom score at its highest readings (${x.max.toFixed(0)} so far)`
@@ -1285,13 +1415,13 @@
         ...(w.transit || []).map((t) => kv(`On the way${t.to ? ' to ' + t.to : ''}, not counted`, money(t.value, 0)))),
       h('div', { class: 'wc-safe' }, h('span', { class: 'faint', text: 'After buying, still able to take another S&P 500 fall of' }), chips));
     const sq = table([
-      { label: 'S&P 500 from here', get: (r) => (r.fall ? spct(-r.fall, 0) : 'Today') },
+      { label: 'S&P 500 from here', sort: (r) => -r.fall, get: (r) => (r.fall ? spct(-r.fall, 0) : 'Today') },
       { label: 'Under its high', r: true, m: true, get: (r) => pct(r.under_high, 1) },
       { label: 'Doom', r: true, get: (r) => doomAt(r.doom) },
       { label: 'Net worth', r: true, get: (r) => money(r.net_worth, 0) },
       { label: 'Margin buffer', r: true, cls: (r) => (sumBuf(r) < 0 ? 'down' : ''), get: (r) => money(sumBuf(r), 0) },
       { label: 'Ready to deploy', r: true, get: (r) => money(r.chest[f], 0) },
-      { label: 'Margin account', r: true, get: (r) => h('span', { class: 'st ' + r.status, text: ACCT_STATUS[r.status][0] }) }], w.scenarios);
+      { label: 'Margin account', r: true, sort: (r) => ACCT_RANK[r.status], get: (r) => h('span', { class: 'st ' + r.status, text: ACCT_STATUS[r.status][0] }) }], w.scenarios);
     return h('div', { class: 'card wc' + (active ? '' : ' lead') },
       h('div', { class: 'panel-head' }, ht('War chest'), h('span', { class: 'tag ' + (active ? 'bad' : ''), text: active ? 'Doom cycle on: this is what it is for' : 'Standby: build it up' })),
       h('div', { class: 'wc-grid' }, left, h('div', { class: 'wc-table' }, h('div', { class: 'label', text: 'How it shrinks as prices fall' }), sq)),
@@ -1357,18 +1487,18 @@
       stat('Your margin holdings move', `${l.beta.toFixed(2)}x the S&P 500`, '', 'Beta from the last year of daily prices'),
       stat('Average maintenance', pct(l.maint, 1), '', `On ${money(l.holdings, 0)} held, ${money(l.debt, 0)} borrowed`));
     const crashT = table([
-      { label: 'Crash', get: (r) => h('div', {}, h('div', { text: r.name }), h('div', { class: 'faint', style: 'font-size:12px', text: `${shortDate(r.top)} to ${shortDate(r.low)}` })) },
+      { label: 'Crash', sort: (r) => r.top, get: (r) => h('div', {}, h('div', { text: r.name }), h('div', { class: 'faint', style: 'font-size:12px', text: `${shortDate(r.top)} to ${shortDate(r.low)}` })) },
       { label: 'S&P 500', r: true, cls: () => 'down', get: (r) => spct(r.spx, 1) },
       { label: 'Nasdaq-100', r: true, m: true, cls: () => 'down', get: (r) => (isNum(r.ndx) ? spct(r.ndx, 1) : '-') },
       { label: 'Doom at the low', r: true, m: true, get: (r) => (isNum(r.doom) ? scoreChip(r.doom, doomColor) : h('span', { class: 'faint', text: 'before 2010' })) },
       { label: 'You then', r: true, m: true, get: (r) => (isNum(r.you) ? spct(r.you, 1) : '-') },
-      { label: 'From here', r: true, m: true, get: (r) => (isNum(r.further) ? spct(-r.further, 1) : 'already past') },
-      { label: 'Margin account', r: true, get: (r) => h('span', { class: 'st ' + r.status, text: ACCT_STATUS[r.status][0] }) },
+      { label: 'From here', r: true, m: true, sort: (r) => (isNum(r.further) ? -r.further : 0), get: (r) => (isNum(r.further) ? spct(-r.further, 1) : 'already past') },
+      { label: 'Margin account', r: true, sort: (r) => ACCT_RANK[r.status], get: (r) => h('span', { class: 'st ' + r.status, text: ACCT_STATUS[r.status][0] }) },
       { label: 'Net worth there', r: true, m: true, get: (r) => (isNum(r.net_worth) ? money(r.net_worth, 0) : '-') }], w.crashes);
     const takeT = table([
       { label: 'To take an S&P 500 fall of', get: (t) => `${pct(t.fall, 0)} from here` },
-      { label: 'Deposit', r: true, get: (t) => (t.ok ? 'nothing' : money(t.deposit, 0)) },
-      { label: 'Or sell', r: true, get: (t) => (t.ok ? 'nothing' : t.sell == null ? 'more than you hold' : money(t.sell, 0)) }], l.to_take);
+      { label: 'Deposit', r: true, sort: (t) => (t.ok ? 0 : t.deposit), get: (t) => (t.ok ? 'nothing' : money(t.deposit, 0)) },
+      { label: 'Or sell', r: true, sort: (t) => (t.ok ? 0 : t.sell == null ? 1e15 : t.sell), get: (t) => (t.ok ? 'nothing' : t.sell == null ? 'more than you hold' : money(t.sell, 0)) }], l.to_take);
     const topShare = Math.max(...l.weights.map((x) => x.share), 0.0001);
     const wts = h('div', {}, l.weights.map((x) => {
       const fl = h('div', { class: 'fill' }); fl.style.width = (x.share / topShare) * 100 + '%'; fl.style.background = 'var(--down)';
@@ -1674,7 +1804,7 @@
     page.append(holder);
     function renderTable() {
       const rows = m.positions.filter((p) => !ST.filter || p.symbol.includes(ST.filter) || (p.name || '').toUpperCase().includes(ST.filter));
-      const get = { symbol: (p) => p.symbol, value: (p) => p.value, day: (p) => p.day_change, gain: (p) => (isNum(p.gain_pct) ? p.gain_pct : -9), weight: (p) => p.weight, income: (p) => p.income, qty: (p) => p.qty, ath: (p) => (isNum(p.from_ath) ? p.from_ath : -9), m2: (p) => (isNum(p.vs_m2) ? p.vs_m2 : -9) }[key] || ((p) => p.value);
+      const get = { symbol: (p) => p.symbol, value: (p) => p.value, day: (p) => p.day_change, gain: (p) => (CENSOR ? (isNum(p.gain_pct) ? p.gain_pct : -9) : isNum(p.gain) ? p.gain : -1e12), weight: (p) => p.weight, income: (p) => p.income, qty: (p) => p.qty, ath: (p) => (isNum(p.from_ath) ? p.from_ath : -9), m2: (p) => (isNum(p.vs_m2) ? p.vs_m2 : -9), price: (p) => p.price || 0, avg: (p) => p.avg_cost || 0 }[key] || ((p) => p.value);
       const priceCell = (p) => {
         const d = h('div', {}, h('div', { text: price(p.price) }), h('div', { class: tone(p.change_pct) + ' faint', style: 'font-size:12px', text: spct((p.change_pct || 0) / 100, 2) }),
           isNum(p.ext_pct) && Math.abs(p.ext_pct) >= 0.01 ? h('div', { class: tone(p.ext_pct), style: 'font-size:11.5px', text: `${spct(p.ext_pct / 100, 2)} ${(m.extended || {}).session === 'pre' ? 'pre' : 'after'}` }) : null);
@@ -1688,22 +1818,22 @@
       const cols = [
         { label: 'Holding', key: 'symbol', get: (p) => h('div', {}, h('div', { class: 'sym', text: p.symbol }), h('div', { class: 'name', text: p.name })) },
         { label: 'Shares', key: 'qty', r: true, m: !!ST.showAth, get: (p) => qty(p.qty) },   // on a phone, From high takes its place
-        { label: 'Price', r: true, m: true, get: priceCell },
+        { label: 'Price', key: 'price', r: true, m: true, get: priceCell },
         ST.showAth ? { label: 'From high', key: 'ath', r: true, get: (p) => (isNum(p.from_ath) ? h('div', {}, h('div', { text: p.from_ath > -0.005 ? 'at high' : spct(p.from_ath, 1) }), h('div', { class: 'faint', style: 'font-size:12px', text: price(p.ath) })) : '') } : null,
         { label: 'Value', key: 'value', r: true, get: (p) => h('div', {}, h('div', { text: money(p.value, 0) }), CENSOR ? null : h('div', { class: tone(p.day_change), style: 'font-size:12px', text: smoney(p.day_change, 0) })) },
         { label: 'Weight', key: 'weight', r: true, m: true, get: (p) => pct(p.weight) },
-        { label: 'Avg cost', r: true, m: true, get: (p) => (p.avg_cost ? price(p.avg_cost) : h('span', { class: 'tag est', text: 'partial' })) },
+        { label: 'Avg cost', key: 'avg', r: true, m: true, get: (p) => (p.avg_cost ? price(p.avg_cost) : h('span', { class: 'tag est', text: 'partial' })) },
         { label: 'Total gain', key: 'gain', r: true, get: (p) => (isNum(p.gain) ? (CENSOR ? h('div', { class: tone(p.gain), text: spct(p.gain_pct) }) : h('div', {}, h('div', { class: tone(p.gain), text: smoney(p.gain, 0) }), h('div', { class: tone(p.gain), style: 'font-size:12px', text: spct(p.gain_pct) }))) : h('span', { class: 'faint', text: 'basis unknown' })) },
         m.m2 ? { label: 'vs M2', key: 'm2', r: true, m: true, get: (p) => (isNum(p.vs_m2) ? h('span', { class: tone(p.vs_m2), title: 'Value against what you paid, grown at the pace of M2 since each purchase', text: spct(p.vs_m2, 0) }) : '') } : null,
         { label: 'Income / yr', key: 'income', r: true, m: true, get: (p) => (p.income ? money(p.income, 0) : '') },
       ];
-      fill(holder, table(cols.filter(Boolean), rows, { sortKey: key, sortDir: dir, onSort: (k) => { ST.sort = [k, ST.sort[0] === k ? -ST.sort[1] : -1]; render(); }, onRow: (p) => openSymbol(p.symbol) }));
+      fill(holder, table(cols.filter(Boolean), rows, { sortKey: key, sortDir: dir, onSort: (k) => { ST.sort = [k, ST.sort[0] === k ? -ST.sort[1] : k === 'symbol' ? 1 : -1]; render(); }, onRow: (p) => openSymbol(p.symbol) }));
     }
     renderTable();
     const opts = (m.options || {}).open || [];
     if (opts.length) page.append(h('section', { class: 'block' }, card('Open options', table([
       { label: 'Contract', get: (o) => h('span', { class: 'mono', text: `${o.underlying} ${shortDate(o.expiry)} ${o.strike} ${o.right === 'C' ? 'call' : 'put'}` }) },
-      { label: 'Position', r: true, get: (o) => (o.qty < 0 ? `short ${-o.qty}` : `long ${o.qty}`) },
+      { label: 'Position', r: true, sort: (o) => o.qty, get: (o) => (o.qty < 0 ? `short ${-o.qty}` : `long ${o.qty}`) },
       { label: 'Opened for', r: true, get: (o) => money(-o.cost) },
       { label: 'Now', r: true, get: (o) => (o.status === 'open' ? (o.quoted ? money(o.value) : 'no quote') : o.status) },
       { label: 'P/L', r: true, cls: (o) => tone(o.pnl), get: (o) => smoney(o.pnl) },
@@ -1801,7 +1931,7 @@
       { label: 'Premium', r: true, get: (r) => h('div', {}, h('div', { text: price(r.premium) }), kindTag(r)) },
       { label: 'Per week', r: true, get: (r) => h('div', {}, h('div', { text: pct(r.week, 2) }), fsub(`${money(r.credit, 0)} on ${money(r.collateral * r.contracts, 0)}`)) },
       { label: 'Delta', r: true, m: true, get: (r) => (isNum(r.delta) ? r.delta.toFixed(2) : '-') },
-      { label: 'Why', cls: () => 'why', get: (r) => r.reason }];
+      { label: 'Why', cls: () => 'why', sort: false, get: (r) => r.reason }];
     const group = (title, hint, rows, tbl) => [h('div', { class: 'osub' }, h('h3', { text: title }), h('em', { text: hint })),
       rows.length ? h('div', { class: 'opt-table' }, tbl || table(cols, rows)) : h('p', { class: 'dim', style: 'margin:0;font-size:13.5px', text: 'Nothing passes your rules this week.' })];
     const longs = mn.long || [], longCalls = longs.filter((x) => x.strategy === 'call'), collars = longs.filter((x) => x.strategy === 'collar');
@@ -1820,7 +1950,7 @@
         { label: 'Sell call', r: true, get: (r) => `${price(r.call_strike)} @ ${price(r.call_premium)}` },
         { label: 'Buy put', r: true, get: (r) => `${price(r.put_strike)} @ ${price(r.put_premium)}` },
         { label: 'Net', r: true, cls: (r) => tone(r.credit), get: (r) => smoney(r.credit, 0) },
-        { label: 'Why', cls: () => 'why', get: (r) => r.reason }], collars)) : []),
+        { label: 'Why', cls: () => 'why', sort: false, get: (r) => r.reason }], collars)) : []),
       h('p', { class: 'note', style: 'margin-top:14px', text: `Built ${new Date(mn.generated).toLocaleString()}. "quote" is the bid/ask middle, "estimate" is Black-Scholes from the chain's IV, "last" is the last trade. Check your broker's mid before selling.` }));
     fill(skipBox, mn.skips.length ? moreList(mn.skips, 6, (rows) => h('div', { class: 'rows' }, rows.map((x) => h('div', { class: 'row skiprow' },
       h('div', { class: 'l' }, h('div', {}, h('b', { class: 'sym', text: x.symbol }), h('span', { class: 'faint', text: ` ${x.side}` })), fsub(x.reason))))), 'skips')
@@ -1840,8 +1970,28 @@
     if (!all.length) { fill(box, h('p', { class: 'dim', style: 'margin:0', text: 'No put has assigned you shares yet, and no block of 100 shares was bought to sell calls on. When one is, it shows up here as one trade, start to finish.' })); return; }
     const prem = c.options + o.options, shr = c.shares + o.shares;
     const multi = new Set(all.map((t) => t.account)).size > 1;
-    const head = () => h('div', { class: 'wth', 'aria-hidden': 'true' }, h('span', { text: 'Stock' }), h('span', { text: 'When' }), h('span', { class: 'r hide-m', text: 'Shares in' }),
-      h('span', { class: 'r hide-m', text: 'Premium' }), h('span', { class: 'r hide-m', text: 'Shares' }), h('span', { class: 'r', text: 'Net' }), h('span'));
+    // the headings sort the trades like a table: once for highest first (newest, A to Z), again for lowest, then back
+    const WCOLS = [['Stock', (t) => t.symbol, ''], ['When', (t) => t.start, ''], ['Shares in', (t) => t.shares_in, 'r hide-m'],
+      ['Premium', (t) => t.options, 'r hide-m'], ['Shares', (t) => t.shares, 'r hide-m'], ['Net', (t) => t.net, 'r']];
+    const list = h('div');
+    const head = () => h('div', { class: 'wth' }, WCOLS.map(([label, , cls], k) => {
+      const s = ST.wsort, dir = s && s[0] === k ? s[1] : 0;
+      const go = () => {
+        const first = k === 0 ? 1 : -1, cur = ST.wsort;
+        ST.wsort = !cur || cur[0] !== k ? [k, first, first] : cur[1] === cur[2] ? [k, -first, first] : null;
+        draw();
+        const again = list.querySelector(`.wth [data-k="${k}"]`);
+        if (again) again.focus({ preventScroll: true });
+      };
+      return h('span', { class: `wsort ${cls}${dir ? ' on' : ''}`, role: 'button', tabindex: '0', 'data-k': k, text: label + (dir ? (dir < 0 ? ' \u2193' : ' \u2191') : ''),
+        onclick: go, onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go(); } } });
+    }), h('span'));
+    const draw = () => {
+      const s = ST.wsort, col = s && WCOLS[s[0]];
+      const rows = col ? [...all].sort((a, b) => sortCmp(sortVal(col[1](a)), sortVal(col[1](b)), s[1])) : all;
+      fill(list, moreList(rows, all.filter((t) => !t.end).length + 5, (rs) => h('div', { class: 'wtl' }, head(), rs.map((t) => wheelRow(t, multi))), 'trades'));
+    };
+    draw();
     fill(box,
       h('p', { class: 'dim wintro', text: 'A broker books an assigned put’s premium as profit and shows the shares on their own. Each row here is one whole trade, from the put that handed you the shares to their sale, with the calls sold on them in between. Open trades count the shares at today’s price. Click a trade for every step.' }),
       h('div', { class: 'mstrip' },
@@ -1849,7 +1999,7 @@
         mcell('Open trades, so far', smoney(o.net, 0), tone(o.net), o.n ? `${o.n} open, shares worth ${money(o.value, 0)}` : 'none open'),
         mcell('Premium in them', smoney(prem, 0), tone(prem), 'what the contracts alone show'),
         mcell('What the shares did', smoney(shr, 0), tone(shr), w.under > 0 ? `${money(w.under, 0)} under water when assigned` : 'bought at or under the market')),
-      moreList(all, all.filter((t) => !t.end).length + 5, (rows) => h('div', { class: 'wtl' }, head(), rows.map((t) => wheelRow(t, multi))), 'trades'));
+      list);
   }
   function wheelRow(t, multi) {
     const open = !t.end;
@@ -1931,12 +2081,12 @@
       ended: n(k.calls) + n(k.puts) ? card('How sold contracts ended', row('Expired worthless', oc.expired), row('Bought back', oc['bought back']), row('Assigned', oc.assigned),
         h('p', { class: 'note', text: m.sells_options ? 'Assigned counts the premium only. Wheel trades follows the shares it moved to the end.' : 'Assigned counts the premium only, not what the shares did after.' })) : null,
       kind: card('By kind', row('Calls sold', k.calls), row('Puts sold', k.puts), row('Bought', k.bought)),
-      byStock: card('Options by stock', moreList(o.by_underlying || [], 10, (rows) => table([
+      byStock: card('Options by stock', table([
         { label: 'Stock', get: (x) => h('span', { class: 'sym', text: x.symbol }) },
         { label: 'Contracts', r: true, m: true, get: (x) => qty(x.n) },
         { label: 'Selling', r: true, cls: (x) => tone(x.sold), get: (x) => (x.sold ? smoney(x.sold, 0) : '') },
         { label: 'Buying', r: true, cls: (x) => tone(x.bought), get: (x) => (x.bought ? smoney(x.bought, 0) : '') },
-        { label: 'Net', r: true, cls: (x) => tone(x.pnl), get: (x) => smoney(x.pnl, 0) }], rows, { onRow: (x) => openSymbol(x.symbol) }), 'stocks')) };
+        { label: 'Net', r: true, cls: (x) => tone(x.pnl), get: (x) => smoney(x.pnl, 0) }], o.by_underlying || [], { limit: 10, what: 'stocks', onRow: (x) => openSymbol(x.symbol) })) };
   }
 
   function income(page, m) {
@@ -1988,19 +2138,19 @@
         { label: 'Holding', get: (u) => h('span', { class: 'sym', text: u.symbol }) },
         { label: 'Ex-date', r: true, m: true, get: (u) => shortDate(u.ex) },
         { label: 'Amount', r: true, get: (u) => money(u.amount) },
-        { label: '', get: (u) => h('span', { class: 'tag ' + (u.declared ? 'good' : 'est'), text: u.declared ? 'declared' : 'estimate' }) }], up.slice(0, 25)) : h('p', { class: 'dim', text: 'No payments in the next two months.' })),
+        { label: '', get: (u) => h('span', { class: 'tag ' + (u.declared ? 'good' : 'est'), text: u.declared ? 'declared' : 'estimate' }) }], up, { limit: 25, what: 'payments' }) : h('p', { class: 'dim', text: 'No payments in the next two months.' })),
       card('By holding', table([
         { label: 'Holding', get: (x) => h('span', { class: 'sym', text: x.symbol }) },
         { label: 'Per year', r: true, get: (x) => money(x.annual) },
         { label: 'Yield', r: true, get: (x) => pct(x.yield, 2) },
-        { label: 'Pays', r: true, m: true, get: (x) => ({ 1: 'yearly', 2: 'twice a year', 4: 'quarterly', 12: 'monthly', 52: 'weekly' }[Math.round(x.payments_per_year)] || `${x.payments_per_year}x a year`) },
+        { label: 'Pays', r: true, m: true, sort: (x) => x.payments_per_year, get: (x) => ({ 1: 'yearly', 2: 'twice a year', 4: 'quarterly', 12: 'monthly', 52: 'weekly' }[Math.round(x.payments_per_year)] || `${x.payments_per_year}x a year`) },
         { label: 'Last', r: true, m: true, get: (x) => (x.last_amount ? `${price(x.last_amount, 4)} ${shortDate(x.last_ex)}` : '') }], bySym, { onRow: (x) => openSymbol(x.symbol) }))));
     page.append(h('section', { class: 'block' }, card('Income received (statement)', table([
       { label: 'Date', get: (r) => shortDate(r.date) },
       { label: 'Holding', get: (r) => r.symbol || '' },
       { label: 'Type', get: (r) => ({ dividend: 'Dividend', dividend_in_lieu: 'Paid while lent out', return_of_capital: 'Return of capital', interest: 'Interest', bonus: 'Bonus', stock_lending: 'Stock lending', cash_in_lieu: 'Cash in lieu' }[r.sub] || r.sub) },
       { label: 'Shares', r: true, m: true, get: (r) => (r.shares ? qty(r.shares) : '') },
-      { label: 'Amount', r: true, get: (r) => money(r.amount) }], inc.received_rows.slice(0, 80)))));
+      { label: 'Amount', r: true, get: (r) => money(r.amount) }], inc.received_rows, { limit: 80, what: 'payments' }))));
   }
 
   function analysis(page, m) {
@@ -2110,7 +2260,7 @@
       } }))];
     const cmpCard = h('div', { class: 'card' }, ht('Every reading, today against past bottoms'),
       h('p', { class: 'dim', style: 'margin:0 0 10px;font-size:13.5px', text: 'Each cell is the reading and its 0 to 100 fear score. P/E rows show the estimated P/E and how far it sits from its own 10-year median.' }),
-      (() => { const t = table(cols, rows); t.classList.add('dtable'); return t; })());
+      (() => { const t = table(cols, rows, { pin: (r) => r.kind !== 'comp' }); t.classList.add('dtable'); return t; })());
     // 4. what happened after readings like today's
     const b = d.base, eps = d.episodes || [];
     const epCard = h('div', { class: 'card' }, ht(`After the score first reached ${Math.round(now.score)}`, 'After the score first reached'),
@@ -2120,7 +2270,7 @@
         { label: 'What it was', get: (e) => h('span', { class: 'dim', text: e.name || '' }) },
         { label: 'Score then', r: true, get: (e) => e.score.toFixed(0) },
         { label: 'Highest in 6 months', r: true, get: (e) => `${e.peak_score.toFixed(0)} on ${shortDate(e.peak_date)}` },
-        { label: 'S&P 500 fell further', r: true, cls: (e) => (e.further_drop < -0.0005 ? 'down' : ''), get: (e) => (e.further_drop < -0.0005 ? spct(e.further_drop, 1) : 'none') },
+        { label: 'S&P 500 fell further', r: true, sort: (e) => Math.min(e.further_drop, 0), cls: (e) => (e.further_drop < -0.0005 ? 'down' : ''), get: (e) => (e.further_drop < -0.0005 ? spct(e.further_drop, 1) : 'none') },
         { label: 'Days to low', r: true, m: true, get: (e) => String(e.days_to_low) },
         { label: '3 months later', r: true, cls: (e) => tone(e.fwd['63']), get: (e) => (isNum(e.fwd['63']) ? spct(e.fwd['63'], 1) : '-') },
         { label: '1 year later', r: true, cls: (e) => tone(e.fwd['252']), get: (e) => (isNum(e.fwd['252']) ? spct(e.fwd['252'], 1) : '-') }], [...eps].reverse()));
@@ -2220,7 +2370,7 @@
       { label: `Worth at ${day} price`, key: 'worth', r: true, get: (r) => (isNum(r.worth) ? money(r.worth, 0) : '') },
       { label: 'Adds on the way back', key: 'upside', r: true, m: true, get: (r) => (isNum(r.upside) ? smoney(r.upside, 0) : ''), cls: (r) => (isNum(r.upside) ? tone(r.upside) : '') }];
     const holdCard = h('div', { class: 'card panel' }, h('div', { class: 'panel-head' }, ht(`Your holdings at ${day} prices`, 'Glory holdings'), h('span', { class: 'faint', style: 'font-size:12.5px', text: `${g.rows.filter((r) => r.qty > 1e-9).length} held, ${g.rows.filter((r) => r.qty <= 1e-9).length} sold since` })),
-      table(cols, shown, { sortKey: sortKey[0], sortDir: sortKey[1], onSort: (key) => { ST.gsort = [key, sortKey[0] === key ? -sortKey[1] : -1]; render(); }, onRow: (r) => openSymbol(r.symbol) }),
+      table(cols, shown, { sortKey: sortKey[0], sortDir: sortKey[1], onSort: (key) => { ST.gsort = [key, sortKey[0] === key ? -sortKey[1] : key === 'symbol' ? 1 : -1]; render(); }, onRow: (r) => openSymbol(r.symbol) }),
       sorted.length > 25 ? h('div', { style: 'margin-top:10px' }, h('button', { class: 'btn small', text: ST.gall ? 'Show the top 25' : `Show all ${sorted.length}`, onclick: () => { ST.gall = !ST.gall; render(); } })) : null);
     page.append(h('div', { class: 'adash' }, glory, assetsCard(m, { page: true })), h('div', { style: 'margin-top:14px' }, holdCard));
   }
@@ -2319,8 +2469,8 @@
         const acell = (tag, c, k) => { const el = cell(tag, c); if (align[k]) el.style.textAlign = align[k]; return el; };
         i += 2;
         while (i < lines.length && lines[i].trim() && lines[i].includes('|')) body.push(cells(lines[i++]));
-        out.push(h('div', { class: 'mdt-wrap' }, h('table', { class: 'mdt' }, h('thead', {}, h('tr', {}, head.map((c, k) => acell('th', c, k)))),
-          h('tbody', {}, body.map((r) => h('tr', {}, head.map((_, k) => acell('td', r[k] || '', k))))))));
+        out.push(h('div', { class: 'mdt-wrap' }, sortableMd(h('table', { class: 'mdt' }, h('thead', {}, h('tr', {}, head.map((c, k) => acell('th', c, k)))),
+          h('tbody', {}, body.map((r) => h('tr', {}, head.map((_, k) => acell('td', r[k] || '', k)))))))));
       } else if (LI.test(line)) out.push(list(LI.exec(line)[1].replace(/\t/g, '    ').length));
       else {
         const p = h('p');
@@ -3036,20 +3186,19 @@
       h('div', { class: 'legend' }, series.map((sr) => h('span', {}, mkKey(sr.color), sr.name))), pathBox);
     // 4. eras table
     const allEras = [...eras].reverse();
-    const eraRows = [...(cur ? [{ ...cur, name: 'This cycle', current: true }] : []), ...(ST.allEras ? allEras : allEras.slice(0, 6))];
+    const eraRows = [...(cur ? [{ ...cur, name: 'This cycle', current: true }] : []), ...allEras];
     const scares = cyc.scares || [];
     const eraCard = h('div', { class: 'card' }, ht(`Eras of doom since 2010 (peak ${rules.era} or higher)`, 'Eras of doom'),
       table([
-        { label: 'Era', get: (e) => h('div', {}, h('div', { style: e.current ? 'font-weight:600;color:var(--text)' : '', text: e.name || 'Unnamed' }), h('div', { class: 'faint', style: 'font-size:12px', text: `${shortDate(e.start)} to ${e.end ? shortDate(e.end) : 'now'}` })) },
+        { label: 'Era', sort: (e) => e.start, get: (e) => h('div', {}, h('div', { style: e.current ? 'font-weight:600;color:var(--text)' : '', text: e.name || 'Unnamed' }), h('div', { class: 'faint', style: 'font-size:12px', text: `${shortDate(e.start)} to ${e.end ? shortDate(e.end) : 'now'}` })) },
         { label: 'Peak', r: true, get: (e) => h('div', {}, h('div', { class: 'mono', text: e.peak.toFixed(0) }), h('div', { class: 'faint', style: 'font-size:12px', text: shortDate(e.peak_date) })) },
         { label: 'Days to peak', r: true, m: true, get: (e) => String(e.days_to_peak) },
         { label: 'Length', r: true, m: true, get: (e) => `${e.length} days` },
         { label: 'S&P 500 fell', r: true, cls: () => 'down', get: (e) => spct(e.spx_drop, 1) },
-        { label: 'S&P low vs doom peak', r: true, m: true, get: (e) => (e.low_vs_peak_days === 0 ? 'same day' : `${Math.abs(e.low_vs_peak_days)} days ${e.low_vs_peak_days > 0 ? 'after' : 'before'}`) },
+        { label: 'S&P low vs doom peak', r: true, m: true, sort: (e) => e.low_vs_peak_days, get: (e) => (e.low_vs_peak_days === 0 ? 'same day' : `${Math.abs(e.low_vs_peak_days)} days ${e.low_vs_peak_days > 0 ? 'after' : 'before'}`) },
         { label: '3 months after peak', r: true, cls: (e) => tone(e.spx_from_peak['63']), get: (e) => (isNum(e.spx_from_peak['63']) ? spct(e.spx_from_peak['63'], 1) : '-') },
-        { label: '1 year after peak', r: true, cls: (e) => tone(e.spx_from_peak['252']), get: (e) => (isNum(e.spx_from_peak['252']) ? spct(e.spx_from_peak['252'], 1) : '-') }], eraRows),
-      h('div', { class: 'line', style: 'display:flex;gap:12px;align-items:center;margin-top:10px;flex-wrap:wrap' },
-        allEras.length > 6 ? h('button', { class: 'btn', text: ST.allEras ? 'Show the last six' : `Show all ${allEras.length}`, onclick: () => { ST.allEras = !ST.allEras; render(); } }) : null,
+        { label: '1 year after peak', r: true, cls: (e) => tone(e.spx_from_peak['252']), get: (e) => (isNum(e.spx_from_peak['252']) ? spct(e.spx_from_peak['252'], 1) : '-') }], eraRows, { limit: 6 + (cur ? 1 : 0), what: 'eras' }),
+      h('div', { class: 'line', style: 'margin-top:10px' },
         h('span', { class: 'faint', style: 'font-size:12.5px', text: `Plus ${scares.length} smaller cycles that peaked between ${rules.start} and ${rules.era - 1}.` })));
     // the war chest leads while no cycle is on (build it); in a cycle it follows the cycle (use it)
     const w = d.warchest, liq = w ? liquidationCard(w) : null, chest = w ? warChestCard(w, !!cur) : marginCard2;
@@ -3150,22 +3299,21 @@
         { label: 'Then you fell', r: true, get: (t) => h('div', { class: 'stackr' }, h('span', { class: 'down', text: spct(t.fall, 1) }), h('div', { class: 'faint', style: 'font-size:11.5px', text: `by ${shortDate(t.low_date)}` })) },
         { label: 'S&P 500 same days', r: true, m: true, cls: (t) => tone(t.spx_same), get: (t) => spct(t.spx_same, 1) },
         { label: 'Doom in the fall', r: true, m: true, get: (t) => scoreChip(t.doom_peak, doomColor) },
-        { label: 'Back above it', r: true, get: (t) => (t.back ? shortDate(t.back) : `not yet (${spct(t.now_vs_high, 0)})`) }], [...tops].reverse()),
+        { label: 'Back above it', r: true, sort: (t) => t.back || '9999-12-31', get: (t) => (t.back ? shortDate(t.back) : `not yet (${spct(t.now_vs_high, 0)})`) }], [...tops].reverse()),
       h('p', { class: 'faint', style: 'font-size:12px;margin:10px 0 0', text: 'Euphoria shows the reading on the day, and under it the highest in the month before when that was higher. What ran hottest is the three readings with the highest scores that day. Leverage is everything held over your own money across all accounts.' }));
     // 5. every cycle and the panic after it
     const past = [...(cyc.past || [])].reverse();
-    const cycRows = [...(cur ? [{ ...cur, name: 'This cycle', current: true }] : []), ...(ST.allEu ? past : past.slice(0, 8))];
+    const cycRows = [...(cur ? [{ ...cur, name: 'This cycle', current: true }] : []), ...past];
     const cycTable = h('div', { class: 'card' }, ht('Every euphoria cycle since 2010, and the panic after it'),
       h('p', { class: 'dim', style: 'margin:0 0 10px;font-size:13.5px', text: `Each cycle (from ${rules.start} until it cools), its peak, and the Doom peak that came after it: the S&P 500 on one peak against the other, and its fall from its top to its low.` }),
       table([
-        { label: 'Cycle', get: (e) => h('div', {}, h('div', { style: e.current ? 'font-weight:600;color:var(--text)' : '', text: e.name || 'Unnamed' }), h('div', { class: 'faint', style: 'font-size:12px', text: `${shortDate(e.start)} to ${e.end ? shortDate(e.end) : 'now'}, ${e.length} days` })) },
+        { label: 'Cycle', sort: (e) => e.start, get: (e) => h('div', {}, h('div', { style: e.current ? 'font-weight:600;color:var(--text)' : '', text: e.name || 'Unnamed' }), h('div', { class: 'faint', style: 'font-size:12px', text: `${shortDate(e.start)} to ${e.end ? shortDate(e.end) : 'now'}, ${e.length} days` })) },
         { label: 'Peak', r: true, get: (e) => h('div', { class: 'stackr' }, scoreChip(e.peak), h('div', { class: 'faint', style: 'font-size:11.5px', text: shortDate(e.peak_date) })) },
         { label: 'Hottest at the peak', m: true, get: (e) => h('span', { class: 'dim', style: 'font-size:12.5px', text: euHot(d, e.hot) }) },
         { label: 'Next Doom peak', r: true, get: (e) => (e.next_doom ? h('div', { class: 'stackr' }, scoreChip(e.next_doom.peak, doomColor), h('div', { class: 'faint', style: 'font-size:11.5px;font-family:var(--sans)', text: shortDate(e.next_doom.peak_date) + (e.next_doom.name ? `, ${e.next_doom.name}` : '') })) : 'not yet') },
         { label: 'S&P 500, peak to peak', r: true, cls: (e) => (e.next_doom ? tone(e.next_doom.spx_peak_to_peak) : ''), get: (e) => (e.next_doom ? spct(e.next_doom.spx_peak_to_peak, 1) : '-') },
         { label: 'Top to low', r: true, m: true, cls: () => 'down', get: (e) => (e.next_doom ? spct(e.next_doom.spx_top_to_low, 1) : '-') },
-        { label: 'Days between', r: true, m: true, get: (e) => (e.next_doom ? String(e.next_doom.days_after) : '-') }], cycRows),
-      past.length > 8 ? h('button', { class: 'btn', style: 'margin-top:10px', text: ST.allEu ? 'Show the last eight' : `Show all ${past.length}`, onclick: () => { ST.allEu = !ST.allEu; render(); } }) : null);
+        { label: 'Days between', r: true, m: true, get: (e) => (e.next_doom ? String(e.next_doom.days_after) : '-') }], cycRows, { limit: 8 + (cur ? 1 : 0), what: 'cycles' }));
     // 6. what followed each level
     const lvCard = h('div', { class: 'card' }, ht('What followed each level'),
       h('p', { class: 'dim', style: 'margin:0 0 10px;font-size:13.5px', text: 'The first day the score reached each level after 40 trading days below it, and the S&P 500 in the six months and the year after. High readings rarely end the run at once; they make the dips that do come more likely. Past results only, not a forecast.' }),
@@ -3198,7 +3346,7 @@
       } }))];
     const cmpCard = h('div', { class: 'card' }, ht('Every reading, today against past tops'),
       h('p', { class: 'dim', style: 'margin:0 0 10px;font-size:13.5px', text: 'Each cell is the reading and its 0 to 100 greed score. P/E rows show the estimated P/E and how far it sits from its own 10-year median.' }),
-      (() => { const t = table(cols, rows); t.classList.add('dtable'); return t; })());
+      (() => { const t = table(cols, rows, { pin: (r) => r.kind !== 'comp' }); t.classList.add('dtable'); return t; })());
     const how = h('div', { class: 'card' }, h('h2', { text: 'How the score works' }),
       h('p', { class: 'dim', style: 'font-size:13.5px;margin:0 0 8px', text: 'Thirteen readings, each turned into 0 to 100 where 100 is the most greed. CNN Fear & Greed and Crypto Fear & Greed are already 0 to 100. Every other reading is ranked against every trading day since 2010: a VIX lower than on 89% of those days scores 89. Readings are averaged inside their group, and the groups are weighted Greed 40%, Price heat 30%, Valuation 15%, Crypto 15%, as in the Doom score.' }),
       h('p', { class: 'dim', style: 'font-size:13.5px;margin:0 0 8px', text: 'Greed: CNN Fear & Greed, the VIX, the VIX against the 3-month VIX, the put/call ratio and the junk bond spread (low readings mean calm, few hedges and easy credit). Price heat: the S&P 500 and Nasdaq-100 against their 200-day averages, the S&P 500 one-year return, and how many of the last 21 trading days closed at a new 52-week high. Valuation: S&P 500 and Nasdaq-100 P/E against their 10-year medians. Crypto: Crypto Fear & Greed and Bitcoin against its 200-day average.' }),
@@ -3392,7 +3540,7 @@
     const best = sel.length > 1 ? sel.reduce((a, b) => ((b.score || -1) > (a.score || -1) ? b : a)) : null;
     const cmpCard = h('div', { class: 'card' }, ht('Compare'), chips, cmsg,
       sel.length ? table([{ label: '', get: (mt) => h('span', { class: 'dim', text: mt.label }) },
-        ...sel.map((r) => ({ label: r.symbol + (best && best.symbol === r.symbol ? ' (higher score)' : ''), r: true, cls: (mt) => (mt.cls ? mt.cls(r) : ''), get: (mt) => mt.f(r) }))], metrics) : h('p', { class: 'faint', text: 'Pick up to four.' }),
+        ...sel.map((r) => ({ label: r.symbol + (best && best.symbol === r.symbol ? ' (higher score)' : ''), r: true, cls: (mt) => (mt.cls ? mt.cls(r) : ''), get: (mt) => mt.f(r) }))], metrics, { sort: false }) : h('p', { class: 'faint', text: 'Pick up to four.' }),
       best && sel.length > 1 ? h('p', { class: 'dim', style: 'font-size:13.5px;margin:10px 0 0', text: `${best.symbol} scores higher: ${best.reasons.slice(0, 3).join('; ')}.` + (best.flags.length ? ` Watch: ${best.flags.join('; ')}.` : '') }) : null);
     // full ranking
     const filt = ST.dipFilter || 'all';
@@ -3401,14 +3549,14 @@
     const rankCard = h('div', { class: 'card' }, h('div', { class: 'head' }, ht('Every stock, ranked', null, { style: 'margin:0' }), fchips),
       table([
         { label: 'Stock', get: (r) => h('div', {}, h('div', { class: 'sym', text: r.symbol + (r.source === 'watch' ? ' · watch' : '') }), h('div', { class: 'name', text: r.name })) },
-        { label: 'Dip score', get: (r) => (r.fund ? h('span', { class: 'faint', text: 'fund' }) : scoreBar(r.score)) },
+        { label: 'Dip score', sort: (r) => (r.fund ? null : r.score), get: (r) => (r.fund ? h('span', { class: 'faint', text: 'fund' }) : scoreBar(r.score)) },
         { label: 'Price', r: true, get: (r) => h('div', {}, h('div', { text: price(r.price) }), h('div', { class: tone(r.from_52w) + ' faint', style: 'font-size:12px', text: spct(r.from_52w, 0) + ' 52w' })) },
         { label: 'P/E paid → now', r: true, m: true, get: (r) => (isNum(r.pe_paid) || isNum(r.pe_now) ? `${fmtPE(r.pe_paid)} → ${fmtPE(r.pe_now)}` : '-') },
         { label: 'Forward P/E', r: true, m: true, get: (r) => fmtPE(r.fpe) },
         { label: 'Growth next yr', r: true, m: true, get: (r) => (isNum(r.growth_next_year) ? spct(r.growth_next_year, 0) : '-') },
         { label: 'Target', r: true, m: true, get: (r) => (isNum(r.target_upside) && r.analysts >= 3 ? spct(r.target_upside, 0) : '-') },
         { label: 'Crowd', r: true, m: true, get: (r) => (isNum(r.crowd_bull) ? pct(r.crowd_bull, 0) + ' bull' : '-') },
-        { label: 'Watch for', m: true, get: (r) => h('span', { class: 'warn', style: 'font-size:12.5px', text: r.flags.join('; ') }) }], list, { onRow: (r) => openSymbol(r.symbol) }));
+        { label: 'Watch for', m: true, sort: (r) => r.flags.length, get: (r) => h('span', { class: 'warn', style: 'font-size:12.5px', text: r.flags.join('; ') }) }], list, { onRow: (r) => openSymbol(r.symbol) }));
     // weakest of what you hold
     const weak = stocks.filter((r) => r.source === 'held' && (r.value || 0) >= 100).slice(-6).reverse();
     const weakCard = h('div', { class: 'card' }, ht('Weakest of what you hold'),
@@ -3417,7 +3565,7 @@
         { label: 'Stock', get: (r) => h('span', { class: 'sym', text: r.symbol }) },
         { label: 'Score', r: true, get: (r) => r.score.toFixed(0) },
         { label: 'Value', r: true, get: (r) => money(r.value, 0) },
-        { label: 'Why', get: (r) => h('span', { class: 'dim', style: 'font-size:12.5px', text: [...r.flags, ...r.reasons.slice(0, 2)].join('; ') }) }], weak, { onRow: (r) => openSymbol(r.symbol) }));
+        { label: 'Why', sort: false, get: (r) => h('span', { class: 'dim', style: 'font-size:12.5px', text: [...r.flags, ...r.reasons.slice(0, 2)].join('; ') }) }], weak, { onRow: (r) => openSymbol(r.symbol) }));
     return [ht('Where to buy the dip', null, { class: 'section-title' }),
       h('p', { class: 'sub', text: `The top of ${stocks.length} stocks you hold or watch, ranked against each other (100 is the best of the group). Leaves out positions over 10% of your holdings and companies with no positive earnings.` }),
       pickCards, h('div', { class: 'block' }, cmpCard), h('div', { class: 'block' }, rankCard), h('div', { class: 'block' }, weakCard)];
@@ -3558,7 +3706,7 @@
         { label: 'Value', r: true, get: (r) => money(r.value, 0) },
         { label: 'Rate', r: true, get: (r) => (isNum(r.pct) ? pct(r.pct, 0) : '-') },
         { label: 'Needs', r: true, get: (r) => money(r.req, 0) },
-        { label: 'Alone, a call after', r: true, m: true, get: (r) => (isNum(r.solo_drop) ? (r.solo_drop > 1 ? 'never' : pct(r.solo_drop, 0) + ' drop') : '-') },
+        { label: 'Alone, a call after', r: true, m: true, sort: (r) => r.solo_drop, get: (r) => (isNum(r.solo_drop) ? (r.solo_drop > 1 ? 'never' : pct(r.solo_drop, 0) + ' drop') : '-') },
         { label: 'Rate from', m: true, get: (r) => r.why }], mg.rows))));
     }
   }
@@ -3599,13 +3747,6 @@
     const acctOpts = (sel) => sd.accounts.map((a) => h('option', { value: a.id, text: a.name, selected: a.id === sel }));
     const refresh = async () => { ST.menu = null; await load(true); render(); };
     // a long list shows its first rows until opened
-    const capped = (rows, n, make, what) => {
-      const box = h('div', {});
-      const show = (all) => fill(box, make(all ? rows : rows.slice(0, n)), rows.length > n
-        ? h('button', { class: 'btn small morerows', text: all ? 'Show fewer' : `Show all ${rows.length} ${what}`, onclick: () => show(!all) }) : null);
-      show(false);
-      return box;
-    };
 
     // upload
     const acctSel = h('select', {}, acctOpts(sd.accounts[0] && sd.accounts[0].id));
@@ -3631,21 +3772,21 @@
     drop.addEventListener('drop', (e) => { e.preventDefault(); drop.classList.remove('over'); send(e.dataTransfer.files[0]); });
     const up = card('Upload a statement', h('div', { class: 'form' }, h('label', { class: 'f' }, 'Account', acctSel), drop, file, result),
       h('h3', { text: 'Uploads', style: 'margin-top:18px' }),
-      files.length ? capped(files, 6, (rows) => table([{ label: 'When', get: (i) => shortDate((i.created || '').slice(0, 10)) }, { label: 'File', get: (i) => h('span', { class: 'dim', text: i.filename }) },
-        { label: 'Covers', m: true, get: (i) => `${shortDate(i.first_date)} to ${shortDate(i.last_date)}` }, { label: 'Added', r: true, get: (i) => (i.undone ? 'undone' : `${i.rows_added} of ${i.rows_total}`) },
-        { label: '', r: true, get: (i) => (i.undone ? '' : h('button', { class: 'btn small danger', text: 'Undo', onclick: async () => { if (confirm(`Remove the ${i.rows_added} rows this upload added?`)) { await api('/api/import/undo', { json: { id: i.id } }); await refresh(); } } })) }], rows), 'uploads')
+      files.length ? table([{ label: 'When', get: (i) => shortDate((i.created || '').slice(0, 10)) }, { label: 'File', get: (i) => h('span', { class: 'dim', text: i.filename }) },
+        { label: 'Covers', m: true, get: (i) => `${shortDate(i.first_date)} to ${shortDate(i.last_date)}` }, { label: 'Added', r: true, sort: (i) => (i.undone ? -1 : i.rows_added), get: (i) => (i.undone ? 'undone' : `${i.rows_added} of ${i.rows_total}`) },
+        { label: '', r: true, get: (i) => (i.undone ? '' : h('button', { class: 'btn small danger', text: 'Undo', onclick: async () => { if (confirm(`Remove the ${i.rows_added} rows this upload added?`)) { await api('/api/import/undo', { json: { id: i.id } }); await refresh(); } } })) }], files, { limit: 6, what: 'uploads' })
         : h('p', { class: 'faint', style: 'font-size:13px;margin:0', text: 'No files uploaded yet.' }),
       syncs ? h('p', { class: 'note', text: `Linked brokerages sync on their own (${syncs.toLocaleString('en-US')} times so far); those are not listed here.` }) : null);
 
     // data checks
     const gaps = m.gaps || [];
     const opening = sd.opening;
-    const openTable = capped(opening, 8, (rows) => table([
+    const openTable = table([
       { label: 'Holding', get: (o) => h('span', { class: 'sym', text: o.symbol }) },
       { label: 'Shares', r: true, get: (o) => qty(o.qty) },
       { label: 'Cost', r: true, get: (o) => (isNum(o.cost) ? money(o.cost, 0) : h('span', { class: 'faint', text: 'unknown' })) },
       { label: 'Why', m: true, get: (o) => h('span', { class: 'dim', style: 'font-size:12.5px', text: o.note }) },
-      { label: '', r: true, get: (o) => h('button', { class: 'btn small', text: 'Edit', onclick: () => editOpening(o) }) }], rows), 'holdings');
+      { label: '', r: true, get: (o) => h('button', { class: 'btn small', text: 'Edit', onclick: () => editOpening(o) }) }], opening, { limit: 8, what: 'holdings' });
     function editOpening(o) {
       const q = prompt(`Shares of ${o.symbol} held before ${shortDate(o.as_of)} (0 to remove)`, o.qty); if (q === null) return;
       if (+q === 0) { api('/api/opening/delete', { json: { id: o.id } }).then(refresh); return; }
@@ -3687,7 +3828,7 @@
       h('p', { class: 'dim', style: 'font-size:13.5px;margin-top:0', text: 'Switch an account off to leave it out of Basis entirely: net worth, charts, holdings, margin, income and the dashboards all work as if it did not exist. It keeps syncing, so switching it back on brings it back up to date.' }),
       offCount ? h('p', { class: 'acoff', text: `${offCount} account${offCount === 1 ? ' is' : 's are'} switched off and not counted anywhere.` }) : null,
       table([
-      { label: 'Counted', get: (a) => acctSwitch(a) },
+      { label: 'Counted', sort: (a) => (a.hidden ? 0 : 1), get: (a) => acctSwitch(a) },
       { label: 'Name', cls: (a) => (a.hidden ? 'faint' : ''), get: (a) => a.name }, { label: 'Broker', m: true, get: (a) => a.broker }, { label: 'Type', m: true, get: (a) => a.kind },
       { label: 'Margin', get: (a) => (a.margin ? 'yes' : 'no') },
       { label: '', r: true, get: (a) => h('button', { class: 'btn small', text: 'Edit', onclick: () => {
