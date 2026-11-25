@@ -147,8 +147,44 @@ def estimates():
     estimate.CURRENT.update(quotes={}, meta=None)
 
 
+def stocks():
+    """The stock analysis's math, offline: a made-up stock that fell 40% in one era of doom and peaked 30% over its old
+    high in the euphoria after it gets the doom-era value and euphoria target those imply."""
+    from datetime import date, timedelta
+    from fin import db as dbm, stock
+    tmp = tempfile.mkdtemp(prefix='basis-stock-')
+    db = dbm.DB(os.path.join(tmp, 'finance.db'))
+    stock.init(db)
+    path = [('2015-01-01', 100), ('2020-02-20', 100), ('2020-03-16', 60), ('2020-06-30', 100), ('2021-02-10', 130),
+            ('2021-06-30', 110), ('2026-10-20', 110), ('2026-11-20', 88), ('2026-11-24', 88)]
+    pts = [(date.fromisoformat(d), v) for d, v in path]
+    rows, d = [], pts[0][0]
+    while d <= pts[-1][0]:
+        if d.weekday() < 5:
+            i = max(k for k in range(len(pts)) if pts[k][0] <= d)
+            (a, va), (b, vb) = pts[i], pts[min(i + 1, len(pts) - 1)]
+            v = va if b == a else va + (vb - va) * (d - a).days / (b - a).days
+            rows += [('TST', d.isoformat(), v, v), ('VOO', d.isoformat(), 100 * 1.0004 ** len(rows), 100 * 1.0004 ** len(rows))]
+        d += timedelta(days=1)
+    db.many('INSERT INTO stock_daily(symbol, d, close, adj) VALUES(?,?,?,?)', rows)
+    vd, vc, va = stock.daily(db, 'VOO')
+    doom = {'cycle': {'eras': [{'start': '2020-02-24', 'peak_date': '2020-03-16', 'end': '2020-08-07', 'peak': 94, 'name': 'COVID crash'}],
+                      'current': {'start': '2026-11-02', 'peak_date': '2026-11-20', 'peak': 81, 'end': None}}}
+    eu = {'cycle': {'past': [{'start': '2020-11-27', 'peak_date': '2021-02-10', 'end': '2021-04-16', 'peak': 80, 'era': True, 'name': 'Vaccine rally'}]}}
+    a = stock.analyze(db, 'TST', {'today': '2026-11-24', 'price': 88.0, 'doom': doom, 'euphoria': eu, 'voo': stock.Series(vd, vc, va)})
+    era, now = a['doom_eras'][0], a['doom_eras'][-1]
+    ok(abs(era['fall'] + 0.40) < 1e-9 and abs(era['over'] - 0.30) < 1e-9, f"an era's fall and the euphoria peak after it are read ({era['fall']:.2f}, {era['over']:.2f})")
+    ok(now['open'] and abs(now['fall'] + 0.20) < 1e-9, 'the doom cycle that is on is measured the same way')
+    r = a['range']
+    ok(abs(r['doom_value'] - 66) < 1e-6 and abs(r['target'] - 143) < 1e-6 and not r['doom_solid'],
+       f"doom-era value and euphoria target follow from them ({r['doom_value']:.2f}, {r['target']:.2f}; one era is thin)")
+    ok(stock._usable([20, 400, 30, 25], 300) == [20, 30, 25] and stock._usable([20, 400, 30], 300) == [], 'extreme P/Es are left out, and so is a reading that is often extreme')
+    shutil.rmtree(tmp, ignore_errors=True)
+
+
 def main():
     estimates()
+    stocks()
     stage = os.path.abspath(sys.argv[sys.argv.index('--stage') + 1]) if '--stage' in sys.argv else None
     if not stage:                                       # no built files handed over: build them now
         from tools import build_release
@@ -209,8 +245,10 @@ def main():
         ok(all(not a['gaps']['shares'] for a in m['accounts']), 'share counts match the broker')
         types = {p.get('type') for p in m['positions']}
         ok('Bitcoin & Equivalents' in types and 'Crypto & Equivalents' in types, 'Bitcoin and crypto are grouped on their own')
-        for p in ('/api/setup', '/api/snaptrade', '/api/agent', '/api/update', '/api/doom?brief=1', '/api/euphoria?brief=1', '/api/dip', '/api/activity'):
+        for p in ('/api/setup', '/api/snaptrade', '/api/agent', '/api/update', '/api/doom?brief=1', '/api/euphoria?brief=1', '/api/dip', '/api/activity', '/api/stocks'):
             ok(call(p, timeout=120)[0] == 200, f'{p} answers')
+        code, st = call('/api/stock?s=VOO', timeout=120)
+        ok(code == 200 and st.get('symbol') == 'VOO' and st.get('performance'), 'a stock analysis is pulled from Yahoo')
         wr = wait(lambda: call('/api/model', timeout=90)[1].get('wealth_rank'), 60, 'the wealth rank')
         ok(bool(wr) and wr['readings'][-1]['percentile'] == 62, 'the wealth rank is read from SnapTrade')
         # an account switched off is left out of everything, and comes back whole when switched on

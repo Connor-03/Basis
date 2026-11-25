@@ -63,6 +63,9 @@ folder yourself.
 - Analysis: Sharpe, drawdown, diversification, and letter grades.
 - Market: S&P 500 and Nasdaq-100 valuation, M2, the Doom score and its history.
 - The Doom dashboard with your war chest and liquidation line, the Euphoria dashboard, and the Assets dashboard.
+- Stock analysis: any stock, fund or coin from Yahoo, graded A to F against VOO, M2, its own past and every era of
+  doom and euphoria since 2010, with a doom-era value (what it would cost if it fell the way it has in eras of doom)
+  and a euphoria target (what it would cost in the next euphoric market). Your holdings are graded in the background.
 - Wealth rank: where your balance ranks among SnapTrade members, from SnapTrade's own monthly figure.
 - Overnight estimates: while stock prices are paused (8 PM to 4 AM Eastern, weekends, holidays), each holding is
   estimated from S&P 500, Nasdaq-100 and Russell 2000 futures, Bitcoin and Ether, the way it has moved with them over

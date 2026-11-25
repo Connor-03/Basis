@@ -22,7 +22,7 @@ sys.path.insert(0, HERE)
 from fin import paths  # noqa: E402
 
 paths.ensure()
-from fin import agent, analytics, dip, doom, estimate, euphoria, imports, intraday, m2, macro, market, moves, options, push, reconcile, snaptrade, sync, update, valuation, warchest, wheel  # noqa: E402
+from fin import agent, analytics, dip, doom, estimate, euphoria, imports, intraday, m2, macro, market, moves, options, push, reconcile, snaptrade, stock, sync, update, valuation, warchest, wheel  # noqa: E402
 from fin.db import DB  # noqa: E402
 
 DESKTOP = paths.MODE == 'desktop'
@@ -171,6 +171,155 @@ def start_dip_refresh(m, kinds=None):
     threading.Thread(target=run, daemon=True).start()
 
 
+# ---- stock analysis (fin/stock.py) --------------------------------------------------------------------------------
+SYM_OK = lambda s: bool(s) and len(s) <= 12 and all(ch.isalnum() or ch in '.-^=' for ch in s)
+
+
+def stock_symbols(m):
+    """The stocks the graded list covers: your holdings, the Doom watch list and the ones you looked up lately."""
+    out = {}
+    for p in m['positions']:
+        if SYM_OK(p['symbol']):
+            out.setdefault(p['symbol'], 'held')
+    for s in doom_watch():
+        out.setdefault(s, 'watch')
+    for s in db.setting('stock_recent', []) or []:
+        out.setdefault(s, 'recent')
+    return list(out.items())
+
+
+def stock_ctx(m=None):
+    """What every analysis shares: the Doom and Euphoria cycles, VOO, the S&P 500, M2, quotes and your positions."""
+    m = m or model()
+    if not STATE.get('doom'):
+        try:
+            build_doom()
+        except Exception as e:
+            log('doom summary:', e)
+    q = quotes_now()
+    vd, vc, va = stock.daily(db, 'VOO')
+    voo_now = analytics.live_price(q['VOO'], est=False)['live'] if q.get('VOO') else None
+    spx = db.tuples("SELECT d, value FROM macro_daily WHERE series='spx' ORDER BY d")
+    mg = (m.get('margin') or [None])[0] or {}
+    index_pe = {}
+    try:
+        for key in ('sp500_pe', 'ndx_pe'):
+            r = db.one('SELECT d, value FROM valuation WHERE series=? ORDER BY d DESC LIMIT 1', (key,))
+            if r:
+                index_pe[key] = r['value']
+    except Exception:
+        pass                                             # no valuation table yet
+    return {'today': date.today().isoformat(), 'doom': STATE.get('doom'), 'euphoria': STATE.get('euphoria'), 'quotes': q,
+            'voo': stock.Series(vd, vc, va, voo_now) if vd else None, 'spx': ([r[0] for r in spx], [r[1] for r in spx]),
+            'm2': m2.M2(db), 'positions': {p['symbol']: p for p in m['positions']}, 'index_pe': index_pe,
+            'rates': {r['symbol']: r['pct'] for r in mg.get('rows', []) if r.get('pct') is not None},
+            'base_rate': 0.25 * (mg.get('scale') or 1) if mg else None}
+
+
+def stock_quote(sym, ctx):
+    q = ctx['quotes'].get(sym)
+    if q:
+        return q
+    at, q = STATE.setdefault('stock_q', {}).get(sym, (0, None))
+    if time.time() - at > 60:
+        try:
+            q = sync.YH.quotes([sym]).get(sym)
+        except Exception as e:
+            log('stock quote', sym, e)
+        STATE['stock_q'][sym] = (time.time(), q)
+    return q
+
+
+def stock_one(sym, ctx, quote=True):
+    q = stock_quote(sym, ctx) if quote else ctx['quotes'].get(sym)
+    price = analytics.live_price(q, est=False)['live'] if q else None
+    p = ctx['positions'].get(sym)
+    pos = {k: p.get(k) for k in ('qty', 'value', 'avg_cost', 'gain', 'gain_pct', 'weight', 'vs_m2', 'class')} if p else None
+    rate = None
+    if ctx.get('base_rate') is not None:
+        mine = ctx['rates'].get(sym)
+        rate = {'rate': mine if mine is not None else (1.0 if (price or 0) < 3 else min(1.0, ctx['base_rate'])), 'yours': mine is not None}
+    return stock.analyze(db, sym, {**ctx, 'price': price, 'quote': q, 'position': pos, 'margin_rate': rate})
+
+
+def stock_state(sym):
+    """One symbol's full analysis, fetching from Yahoo whatever is stale first."""
+    sym = (sym or '').strip().upper()
+    if not SYM_OK(sym):
+        raise ValueError('symbol')
+    tries = [sym] + ([sym + '-USD'] if '-' not in sym and '^' not in sym and len(sym) <= 5 else [])
+    for cand in tries:
+        stock.refresh(db, sync.YH, cand, log=log)
+        if db.one('SELECT d FROM stock_daily WHERE symbol=? LIMIT 1', (cand,)):
+            sym = cand
+            break
+    else:
+        return {'error': f'Yahoo has no prices for {sym}. Check the ticker.'}
+    stock.refresh(db, sync.YH, 'VOO', log=log, news=False)
+    a = stock_one(sym, stock_ctx())
+    if a.get('empty'):
+        return {'error': f'Yahoo has no current price for {sym}.'}
+    if sym not in {p['symbol'] for p in model()['positions']}:
+        recent = [sym] + [s for s in db.setting('stock_recent', []) or [] if s != sym]
+        db.set_setting('stock_recent', recent[:12])
+    a['in_watch'] = sym in doom_watch()
+    a['grade_rules'] = [{'key': k, 'label': lb, 'rule': r} for k, lb, r, _, _ in stock.GRADES]
+    STATE['stocks'] = None
+    return a
+
+
+def stocks_state():
+    """Every stock in the graded list, from what is already fetched (the rest is fetched in the background)."""
+    m = model()
+    c = STATE.get('stocks')
+    if c and c['data_v'] == STATE['data_v'] and time.time() - c['at'] < 120:
+        return c['d']
+    syms = stock_symbols(m)
+    if not STATE.get('stock_running'):
+        start_stock_refresh(m)
+    ctx = stock_ctx(m)
+    rows, waiting = [], []
+    for sym, src in syms:
+        if not stock.fetched(db, sym):
+            waiting.append(sym)
+            continue
+        try:
+            a = stock_one(sym, ctx, quote=False)
+        except Exception as e:
+            log('stock', sym, e)
+            continue
+        if not a.get('empty'):
+            rows.append({**stock.brief(a), 'source': src})
+    d = {'rows': rows, 'waiting': waiting, 'loading': bool(STATE.get('stock_running')),
+         'grade_rules': [{'key': k, 'label': lb, 'rule': r} for k, lb, r, _, _ in stock.GRADES]}
+    STATE['stocks'] = {'data_v': STATE['data_v'], 'at': time.time(), 'd': d}
+    return d
+
+
+def start_stock_refresh(m):
+    syms = ['VOO'] + [s for s, _ in stock_symbols(m)]
+    if STATE.get('stock_running'):
+        return
+    STATE['stock_running'] = True
+
+    def run():
+        try:
+            n = 0
+            for s in syms:
+                try:
+                    if stock.refresh(db, sync.YH, s, log=log, news=False):
+                        n += 1
+                        if n % 10 == 0:
+                            STATE['stocks'] = None       # the list fills in as it goes
+                except Exception as e:
+                    log('stock', s, e)
+            if n:
+                STATE['stocks'] = None
+        finally:
+            STATE['stock_running'] = False
+    threading.Thread(target=run, daemon=True).start()
+
+
 def worker():
     last_hist = last_prof = last_div = last_q = 0
     last_backup = None
@@ -258,6 +407,10 @@ def worker():
             if now - STATE.get('dip_at', 0) > 1800:
                 STATE['dip_at'] = now
                 start_dip_refresh(m)
+            # stock analysis: holdings, watch list and recent look-ups (each part only when it is stale) in its own thread
+            if now - STATE.get('stock_at', 0) > 3600:
+                STATE['stock_at'] = now
+                start_stock_refresh(m)
             # doom score: every 10 minutes in the session (CNN and the indexes move), every 3 hours otherwise; each
             # refresh also keeps the day's highest and lowest reading
             if now - STATE.get('doom_at', 0) > (600 if session == 'regular' else 3 * 3600):
@@ -723,7 +876,7 @@ class H(BaseHTTPRequestHandler):
         if p != '/api/status':
             STATE['seen'] = time.time()                 # the launcher reads this to tell an open window from a closed one
         try:
-            if p == '/' or p in ('/positions', '/income', '/analysis', '/risk', '/options', '/activity', '/settings', '/market', '/doom', '/euphoria', '/assets', '/customize'):
+            if p == '/' or p in ('/positions', '/income', '/analysis', '/risk', '/options', '/activity', '/settings', '/market', '/doom', '/euphoria', '/assets', '/customize', '/stock'):
                 return self._file('index.html')
             if p == '/recover':
                 return self._file('recover.html')
@@ -803,6 +956,10 @@ class H(BaseHTTPRequestHandler):
                 return self._send(200, STATE['market'])
             if p == '/api/dip':
                 return self._send(200, dip_state())
+            if p == '/api/stock':
+                return self._send(200, stock_state(qs.get('s')))
+            if p == '/api/stocks':
+                return self._send(200, stocks_state())
             if p == '/api/moves':
                 return self._send(200, moves_state())
             if p == '/api/doom':

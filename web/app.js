@@ -90,12 +90,12 @@
   const ST = { model: null, page: 'home', range: 'All', mode: 'value', sort: ['value', -1], filter: '', acct: null,
                actFilter: { kind: '', symbol: '', account: '' }, menu: null, setup: null };
   const PAGES = { '/': 'home', '/positions': 'positions', '/options': 'options', '/income': 'income', '/analysis': 'analysis',
-                  '/risk': 'risk', '/activity': 'activity', '/settings': 'settings', '/market': 'market', '/doom': 'doom', '/euphoria': 'euphoria', '/assets': 'assets', '/customize': 'customize' };
+                  '/risk': 'risk', '/activity': 'activity', '/settings': 'settings', '/market': 'market', '/doom': 'doom', '/euphoria': 'euphoria', '/assets': 'assets', '/customize': 'customize', '/stock': 'stock' };
   const main = $('#main');
 
   function go(path, push = true) {
-    if (push && location.pathname !== path) history.pushState({}, '', path);
-    ST.page = PAGES[path] || 'home';
+    if (push && location.pathname + location.search !== path) history.pushState({}, '', path);
+    ST.page = PAGES[path.split('?')[0]] || 'home';
     document.querySelectorAll('[data-page]').forEach((a) => a.classList.toggle('on', a.dataset.page === ST.page));
     closeSheet();
     render();
@@ -105,7 +105,7 @@
     const a = e.target.closest('a[href^="/"]');
     if (a && !e.metaKey && !e.ctrlKey && PAGES[a.getAttribute('href').split('?')[0]] !== undefined) { e.preventDefault(); go(a.getAttribute('href')); }
   });
-  window.addEventListener('popstate', () => go(location.pathname, false));
+  window.addEventListener('popstate', () => go(location.pathname + location.search, false));
   $('#moreBtn').addEventListener('click', openMore);
 
   async function load(force) {
@@ -157,7 +157,7 @@
     if (!q || !/^[A-Z0-9.^=-]{1,12}$/.test(q)) return;
     const held = ST.model && ST.model.positions.find((p) => p.symbol === q || p.symbol === q + '-USD');
     box.value = ''; box.blur();
-    openSymbol(held ? held.symbol : q);
+    if (held) openSymbol(held.symbol); else go('/stock?s=' + encodeURIComponent(q));
   });
   const censorBtn = $('#censorBtn');
   const showCensor = () => { censorBtn.classList.toggle('on', CENSOR); censorBtn.setAttribute('aria-pressed', String(CENSOR)); censorBtn.title = CENSOR ? 'Show dollar amounts' : 'Hide dollar amounts'; };
@@ -185,7 +185,7 @@
         : loadingView('Opening Basis', 'Working through your history. The first load after a start takes the longest; after that pages open at once.'));
       return;
     }
-    const fn = { home, positions, options, income, analysis, risk, activity, settings, market, doom: doomPage, euphoria: euphoriaPage, assets: assetsPage, customize: customizePage }[ST.page] || home;
+    const fn = { home, positions, options, income, analysis, risk, activity, settings, market, doom: doomPage, euphoria: euphoriaPage, assets: assetsPage, customize: customizePage, stock: stockPage }[ST.page] || home;
     const page = h('div', { class: 'page' + (['market', 'analysis', 'income', 'options'].includes(ST.page) ? ' mid-w' : '') });
     fill(main, page);
     desktopHooks();
@@ -887,6 +887,27 @@
       'What you could put to work in the next crash: cash, plus what the margin account could still borrow at each depth of a fall and keep room for a further fall after buying (the safety margin you pick). Cash stays cash in a crash; margin room does not, because the same loan becomes a bigger share of what you hold as prices fall.',
       'Each holding moves by its own beta to the S&P 500 (a year of daily returns). Doom at each depth is the score past selloffs reached that far under the S&P 500’s high. Outside a doom cycle this is the main card: the war chest gets built before the panic, not during it.'],
     'Liquidation line': ['How far the S&P 500 would have to fall from today, with your holdings moving by their betas, before the margin buffer is gone and the broker can sell without asking, and where the loan would pass everything you hold. Each depth is set against past crashes, from light ones to 2008 and the dot-com bust, with the doom score those depths came with.'],
+    'Stock analysis': [
+      'Type any ticker Yahoo knows: a stock, a fund, or a coin like BTC-USD. Basis pulls its prices since 2009, its financials, analyst estimates and news, and reads it with the same yardsticks as the rest of the app: VOO, the M2 money supply, and the Doom and Euphoria cycles.',
+      'Your holdings, your Doom watch list and the tickers you looked up lately are graded in the background and listed here. These are yardsticks, not advice; every number shows how it was worked out.'],
+    'Graded stocks': ['Each stock’s overall grade (the average of its grades, as a GPA from 0 to 4), its doom-era value and euphoria target, forward P/E, and its yearly return against VOO and M2. Click a column to sort; click a row for the full analysis.'],
+    'Basis grade': [
+      'Nine grades, A to F, each with a fixed rule (hover a grade to see it): return vs VOO and vs M2, forward P/E, growth for the price (PEG), value against its own past, price against its doom-era value, room to its euphoria target, expected growth, and the analysts.',
+      'A grade only counts when Yahoo has the data for it: a fund has no forward P/E, a coin has no analysts. The overall grade is their average, the way the Analysis page grades your portfolio.'],
+    'Doom to euphoria': [
+      'Its recent high is measured the way each era is: its highest close since three months before the doom cycle that is on began (the last three months when none is on).',
+      'Doom-era value: what it would cost if it fell the way it has in past eras of doom (doom cycles that peaked at 80 or higher). The average of two readings: its recent high less its median fall in those eras, and its median P/E at those lows times its earnings now (price/sales and its sales now when it has no earnings).',
+      'Euphoria target: what it would cost in the next euphoric market. The average of its recent high moved by where it usually peaked in the euphoria after an era (against its high before that era), and its median P/E at its highs in euphoria cycles times its earnings now. Both use earnings now: the old P/Es are on reported earnings, so they are not put on analysts’ forward estimates.',
+      'Yahoo keeps about four years of earnings, so the P/E readings only reach recent eras; the price readings go back to 2010. A P/E over 300 or a price/sales over 100 is left out, and that reading is not used at all when a third or more of its values are that high (a company valued on something else). A number that rests on fewer than three eras (two for a P/E) is shown but not graded.'],
+    'Stock price and eras': ['Daily closes with every doom cycle (orange) and euphoria cycle (green, darker for an era) shaded, and the doom-era value and euphoria target as dashed lines when they fit the chart. vs VOO and M2 shows the growth of the same money in the stock with dividends, in VOO with dividends, and in the M2 money supply.'],
+    'Stock against VOO and M2': ['Return with dividends over each period against VOO and against the growth of the M2 money supply over the same days. Three years and longer are per year. Beating M2 keeps you ahead of new money; under it you lose ground even when the return is positive.'],
+    'Stock valuation': ['Forward P/E is the price over next fiscal year’s expected earnings (the analysts’ average). PEG divides it by next year’s expected growth in percent. Against its last 3 years compares the P/E now with its median at each month end, on the twelve-month earnings of that time. All from Yahoo.'],
+    'Stock in eras of doom': ['Each era of doom since 2010, and the cycle on now: how far it fell from its high before the era (its highest close in the three months before the cycle began, up to the doom peak) to its lowest close before the cycle ended; the S&P 500 measured the same way; its P/E (or price/sales) at that low on the earnings of the time; where it was a year later; and its highest close in the euphoria cycles before the next era, against its old high and against the low.'],
+    'Stock in euphoria cycles': ['Each euphoria cycle since 2010 (score 70 or higher): its highest close in the cycle, its P/E (or price/sales) there, how far it fell from that high by the end of the next era of doom, and the price now against that high.'],
+    'Stock by year': ['Yahoo’s reported fiscal years, plus the latest four quarters added up. Margins are each line over revenue; shares are the diluted average for the period.'],
+    'Stock health': ['Growth, margins, cash and debt from Yahoo’s latest figures. Shares outstanding over the last year shows dilution: new shares make each one a smaller piece of the company.'],
+    'Stock analysts': ['Yahoo’s analyst consensus (1 strong buy to 5 sell), price targets, the share rating it a buy now and three months ago, rating changes in the last 90 days, how next year’s earnings estimate moved, and the last four quarters’ earnings against what was expected.'],
+    'Stock risk': ['Beta is how much it moved for each 1% move of the S&P 500 over the last year of daily closes (Yahoo’s own beta uses five years of months). Volatility is the yearly spread of daily moves. Margin it needs is your broker’s rate where you entered one, else the estimate the Margin page uses.'],
     'Wealth rank': ['Where your account balance ranks among SnapTrade’s users, from SnapTrade’s own percentile figure. SnapTrade works it out once a month; Basis keeps each reading.'],
   };
   function helpIcon(key) {
@@ -4058,6 +4079,321 @@
       d.macro.length ? h('p', { class: 'note', text: 'Coming Fed meetings (the menu warns that week): ' + d.macro.filter((x) => x.label === 'FOMC decision').map((x) => shortDate(x.d)).join(', ') + '. CPI and jobs days go in the rules box.' }) : null);
   }
 
+  // ---- stock analysis (fin/stock.py): any symbol from Yahoo, graded against VOO, M2 and the Doom and Euphoria eras --
+  // company figures are public, so they stay visible with the amounts hidden (the word joiner keeps scrubText off them)
+  const big$ = (v) => {
+    if (!isNum(v)) return '-';
+    const a = Math.abs(v), sign = v < 0 ? '-' : '';
+    const [d, u] = a >= 1e12 ? [1e12, 'T'] : a >= 1e9 ? [1e9, 'B'] : a >= 1e6 ? [1e6, 'M'] : a >= 1e3 ? [1e3, 'K'] : [1, ''];
+    return `${sign}$⁠${(a / d).toFixed(a / d >= 100 ? 0 : a / d >= 10 ? 1 : 2)}${u}`;
+  };
+  const mult = (v, dp = 1) => (isNum(v) ? v.toFixed(Math.abs(v) >= 100 ? 0 : dp) : '-');
+  const cycName = (c) => (c.open ? 'This cycle' : c.name && c.name !== 'Unnamed' ? c.name : monthYear(c.peak_date.slice(0, 7)));
+  const stockSym = () => (new URLSearchParams(location.search).get('s') || '').toUpperCase();
+  const SRC = { held: 'Held', watch: 'Watch list', recent: 'Looked up' };
+
+  async function stockPage(page) {
+    page.classList.add('wide');
+    const sym = stockSym();
+    const box = h('input', { type: 'text', placeholder: 'Any ticker: AAPL, VOO, BTC-USD', 'aria-label': 'Ticker to analyze', autocomplete: 'off', autocapitalize: 'characters', spellcheck: 'false', value: sym });
+    const form = h('form', { class: 'sform', onsubmit: (e) => { e.preventDefault(); const q = box.value.trim().toUpperCase(); if (/^[A-Z0-9.^=-]{1,12}$/.test(q)) go('/stock?s=' + encodeURIComponent(q)); } },
+      box, h('button', { class: 'btn primary', type: 'submit', text: 'Analyze' }));
+    page.append(h('div', { class: 'head' }, h('div', {}, h('h1', {}, 'Stock analysis', helpIcon('Stock analysis')),
+      h('p', { class: 'sub', text: 'Any stock, fund or coin from Yahoo, graded against VOO, the M2 money supply, its own past, and every era of doom and euphoria since 2010.' })),
+      sym ? h('a', { class: 'more', href: '/stock', text: 'All graded stocks' }) : null), form);
+    const body = h('div', {}, loadingView(sym ? `Pulling ${sym} from Yahoo` : 'Grading your stocks', sym ? 'The first look at a ticker fetches its whole history since 2009. After that it opens at once.' : null));
+    page.append(body);
+    if (!sym) return stockList(body);
+    const d = await api('/api/stock?s=' + encodeURIComponent(sym)).catch((e) => ({ error: e.message }));
+    if (ST.page !== 'stock' || !body.isConnected || stockSym() !== sym) return;
+    if (d.error) { fill(body, h('div', { class: 'alert bad', text: d.error })); return; }
+    if (d.symbol !== sym) history.replaceState({}, '', '/stock?s=' + encodeURIComponent(d.symbol));
+    stockDetail(body, d);
+  }
+
+  async function stockList(body) {
+    const d = await api('/api/stocks').catch((e) => ({ error: e.message }));
+    if (ST.page !== 'stock' || !body.isConnected || stockSym()) return;
+    if (d.error) { fill(body, h('div', { class: 'alert bad', text: d.error })); return; }
+    const f = ST.stockFilter || 'all';
+    const rows = d.rows.filter((r) => f === 'all' || r.source === f);
+    const chips = h('div', { class: 'chips' }, [['all', 'All'], ['held', 'Held'], ['watch', 'Watch list'], ['recent', 'Looked up']]
+      .filter(([k]) => k === 'all' || d.rows.some((r) => r.source === k))
+      .map(([k, t]) => h('button', { class: 'chip' + (f === k ? ' on' : ''), text: t, onclick: () => { ST.stockFilter = k; render(); } })));
+    const grades = ['A', 'B', 'C', 'D', 'F'].map((g) => [g, d.rows.filter((r) => r.grade === g).length]);
+    const two = (a, b, cls) => h('div', {}, h('div', { class: 'mono ' + (cls || ''), text: a }), b ? h('div', { class: 'faint', style: 'font-size:12px', text: b }) : null);
+    fill(body,
+      d.waiting.length ? h('div', { class: 'alert', style: 'margin-bottom:14px', text: `Fetching ${d.waiting.length} more from Yahoo in the background (${d.rows.length} done). This page fills in as they arrive.` }) : null,
+      h('div', { class: 'card' },
+        h('div', { class: 'panel-head ahead' }, ht('Your stocks, graded', 'Graded stocks'), chips),
+        h('div', { class: 'gcount' }, grades.map(([g, n]) => h('span', {}, h('b', { class: 'g-' + g, text: g }), ` ${n}`))),
+        rows.length ? table([
+          { label: 'Stock', sort: (r) => r.symbol, get: (r) => h('div', {}, h('div', {}, h('b', { text: r.symbol }), r.source !== 'held' ? h('span', { class: 'tag', style: 'margin-left:8px', text: SRC[r.source] }) : null), h('div', { class: 'faint ell', style: 'font-size:12px', text: r.name })) },
+          { label: 'Grade', sort: (r) => r.gpa, get: (r) => h('div', {}, h('span', { class: 'letter s g-' + (r.grade || ''), style: 'font-size:20px', text: r.grade || '-' }), isNum(r.gpa) ? h('span', { class: 'faint', style: 'font-size:12px;margin-left:6px', text: r.gpa.toFixed(1) }) : null) },
+          { label: 'Price', r: true, m: true, get: (r) => price(r.price) },
+          { label: 'Doom-era value', r: true, sort: (r) => r.vs_doom, get: (r) => two(price(r.doom_value), isNum(r.vs_doom) ? (r.vs_doom <= 0 ? `${pct(-r.vs_doom, 0)} under it` : `${pct(r.vs_doom, 0)} over`) + (r.thin_doom ? ', thin' : '') : '', isNum(r.vs_doom) && r.vs_doom <= 0 && !r.thin_doom ? 'up' : '') },
+          { label: 'Euphoria target', r: true, sort: (r) => r.upside, get: (r) => two(price(r.target), isNum(r.upside) ? `${spct(r.upside, 0)} to it` + (r.thin_target ? ', thin' : '') : '') },
+          { label: 'Forward P/E', r: true, m: true, get: (r) => mult(r.fpe) },
+          { label: 'vs VOO / yr', r: true, m: true, get: (r) => h('span', { class: tone(r.vs_voo), text: spct(r.vs_voo, 1) }) },
+          { label: 'vs M2 / yr', r: true, m: true, get: (r) => h('span', { class: tone(r.vs_m2), text: spct(r.vs_m2, 1) }) },
+          { label: 'From its high', r: true, m: true, get: (r) => pct(r.from_ath, 0) },
+          { label: 'Your value', r: true, m: true, sort: (r) => (r.position ? r.position.value : null), get: (r) => (r.position ? money(r.position.value, 0) : '') },
+        ], rows, { onRow: (r) => go('/stock?s=' + encodeURIComponent(r.symbol)), id: 'stock:list', limit: 60, what: 'stocks' })
+          : h('p', { class: 'dim', text: d.waiting.length ? 'The first ones are on their way.' : 'Nothing here yet. Look up any ticker above.' }),
+        h('p', { class: 'faint', style: 'font-size:12px;margin:10px 0 0', text: 'Return vs VOO and vs M2 are per year over the last 3 years, or since a stock listed. Thin means fewer than three eras are behind the number, so it is not graded. Click a row for the full analysis.' })));
+    if (d.waiting.length || d.loading) setTimeout(() => { if (ST.page === 'stock' && !stockSym() && body.isConnected && sheet.hidden) stockList(body); }, 8000);
+  }
+
+  // where the price sits between its doom-era value and its euphoria target (log scale)
+  function stockRange(d) {
+    const r = d.range || {}, p = d.price, an = d.analysts || {};
+    if (!isNum(r.doom_value) && !isNum(r.target)) return h('p', { class: 'dim', text: 'Not enough history in eras of doom and euphoria for this one yet.' });
+    const marks = [['Now', p, 'now'], ['Doom-era value', r.doom_value, 'doom'], ['Euphoria target', r.target, 'eu'], ['Recent high', r.recent_high, 'tick'],
+      ['Last euphoria high', r.last_euphoria_high && r.last_euphoria_high.value, 'tick'], ['Analysts’ target', an.target, 'tick']].filter((x) => isNum(x[1]) && x[1] > 0);
+    const vals = marks.map((x) => x[1]), lo = Math.log(Math.min(...vals) / 1.12), hi = Math.log(Math.max(...vals) * 1.12);
+    const at = (v) => ((Math.log(v) - lo) / (hi - lo)) * 100;
+    const bar = h('div', { class: 'srange' }, h('div', { class: 'strack' }));
+    if (isNum(r.doom_value) && isNum(r.target)) {
+      const zone = h('div', { class: 'szone' });
+      zone.style.left = at(r.doom_value) + '%'; zone.style.width = Math.max(0.5, at(r.target) - at(r.doom_value)) + '%';
+      bar.append(zone);
+    }
+    for (const [label, v, cls] of marks) {
+      const x = at(v), m = h('div', { class: 'smark ' + cls + (x < 12 ? ' l' : x > 88 ? ' r' : ''), title: `${label}: ${price(v)}` }, cls === 'now' ? h('span', { text: `Now ${price(v)}` }) : null);
+      m.style.left = x + '%';
+      bar.append(m);
+    }
+    const ratio = isNum(r.upside) && isNum(r.downside) && r.downside < 0 ? r.upside / -r.downside : null;
+    const eras = (n) => `${n} past era${n === 1 ? '' : 's'} of doom`;
+    const where = (eu, n) => (eu ? `at its highs in ${n} euphoria cycle${n === 1 ? '' : 's'}` : `at ${n} doom-era low${n === 1 ? '' : 's'}`);
+    const how = { fall: (m) => `Its recent high of ${price(m.base)} less its median fall of ${pct(-m.median, 0)} in ${eras(m.n)}`,
+      over: (m) => `Its recent high of ${price(m.base)} moved by its median euphoria peak of ${spct(m.median, 0)} against its high before each era (${eras(m.n)})`,
+      pe: (m, eu) => `Its median P/E of ${mult(m.median)} ${where(eu, m.n)}, times its earnings now of ${price(m.base)} a share`,
+      ps: (m, eu) => `Its median price/sales of ${mult(m.median)} ${where(eu, m.n)}, times its sales now of ${price(m.base)} a share` };
+    const method = (m, eu) => h('div', { class: 'kv' }, h('span', { class: 'dim', style: 'font-size:13px', text: how[m.how](m, eu) }), h('span', { text: price(m.value) }));
+    return h('div', {},
+      h('div', { class: 'srow' },
+        h('div', {}, h('div', { class: 'label', text: 'Doom-era value' }), h('div', { class: 'mid', style: 'color:var(--s-doom)', text: price(r.doom_value) }),
+          h('div', { class: 'small dim', text: isNum(r.vs_doom) ? (r.vs_doom <= 0 ? `Price is ${pct(-r.vs_doom, 1)} under it` : `${pct(-r.downside, 1)} down to it`) : '' })),
+        h('div', { style: 'text-align:right' }, h('div', { class: 'label', text: 'Euphoria target' }), h('div', { class: 'mid', style: 'color:var(--s-euph)', text: price(r.target) }),
+          h('div', { class: 'small dim', text: isNum(r.upside) ? (r.upside >= 0 ? `${spct(r.upside, 1)} up to it` : `Price is ${pct(-r.upside, 1)} over it`) : '' }))),
+      bar,
+      h('div', { class: 'legend', style: 'margin-top:26px' }, marks.filter((x) => x[2] === 'tick').map(([label, v]) => h('span', {}, h('i', { class: 'box tickkey' }), `${label} ${price(v)}`))),
+      isNum(ratio) ? h('p', { class: 'dim', style: 'font-size:13.5px;margin:4px 0 10px', text: `${ratio.toFixed(1)} of upside to the euphoria target for each 1 of downside to the doom-era value.` }) : null,
+      (r.doom_methods || []).length ? h('div', { class: 'smeth' }, h('div', { class: 'label', text: 'Doom-era value, the average of' }), r.doom_methods.map((m) => method(m, false))) : null,
+      (r.target_methods || []).length ? h('div', { class: 'smeth' }, h('div', { class: 'label', text: 'Euphoria target, the average of' }), r.target_methods.map((m) => method(m, true))) : null,
+      !r.doom_solid || !r.target_solid ? h('p', { class: 'faint', style: 'font-size:12px;margin:8px 0 0', text: 'Thin history: fewer than 3 eras (or 2 for a P/E) are behind ' + (!r.doom_solid && !r.target_solid ? 'both numbers' : !r.doom_solid ? 'the doom-era value' : 'the euphoria target') + ', so it is not graded.' }) : null);
+  }
+
+  function stockChart(d) {
+    const c = d.chart, r = d.range || {};
+    const mode = ST.stockMode || 'price', rng = ST.stockRange || '5Y';
+    const box = h('div', { class: 'chart' });
+    const chips = h('div', { class: 'ahead-chips' },
+      h('div', { class: 'chips' }, [['price', 'Price'], ['growth', 'vs VOO and M2']].map(([k, t]) => h('button', { class: 'chip' + (mode === k ? ' on' : ''), text: t, onclick: () => { ST.stockMode = k; draw(); } }))),
+      h('div', { class: 'chips' }, ['1Y', '3Y', '5Y', '10Y', 'Max'].map((k) => h('button', { class: 'chip' + (rng === k ? ' on' : ''), text: k, onclick: () => { ST.stockRange = k; draw(); } }))));
+    const legend = h('div', { class: 'legend' });
+    const card = h('div', { class: 'card' }, h('div', { class: 'panel-head ahead' }, ht('Price and eras', 'Stock price and eras'), chips), legend, box);
+    function draw() {
+      const mode2 = ST.stockMode || 'price', rng2 = ST.stockRange || '5Y';
+      chips.querySelectorAll('.chip').forEach((b) => b.classList.toggle('on', b.textContent === (mode2 === 'price' ? 'Price' : 'vs VOO and M2') || b.textContent === rng2));
+      const back = { '1Y': 366, '3Y': 1096, '5Y': 1827, '10Y': 3653 }[rng2];
+      const start = back ? new Date(Date.now() - back * 864e5).toISOString().slice(0, 10) : '';
+      let idx = c.dates.map((_, i) => i).filter((i) => c.dates[i] >= start);
+      if (rng2 !== '1Y') idx = idx.filter((i) => c.wk[i]);
+      if (idx.length < 2) { fill(box, h('div', { class: 'faint', text: 'No prices for this range.' })); return; }
+      const dates = idx.map((i) => c.dates[i]);
+      const vb = [];
+      const band = (a, b, fill) => {
+        if (b < dates[0] || a > dates[dates.length - 1]) return;
+        const i0 = Math.max(0, dates.findIndex((x) => x >= a)), j = dates.findIndex((x) => x > b), i1 = j < 0 ? dates.length - 1 : Math.max(i0, j - 1);
+        vb.push({ i0, i1, fill });
+      };
+      c.doom.forEach(([a, b]) => band(a, b, 'rgba(224,112,62,0.13)'));
+      c.euphoria.forEach(([a, b, era]) => band(a, b, era ? 'rgba(69,201,166,0.16)' : 'rgba(69,201,166,0.08)'));
+      const keys = [h('span', {}, mkKey('rgba(224,112,62,0.45)', true), 'Doom cycles'), h('span', {}, mkKey('rgba(69,201,166,0.45)', true), 'Euphoria cycles')];
+      if (mode2 === 'price') {
+        const vals = idx.map((i) => c.price[i]), vmin = Math.min(...vals), vmax = Math.max(...vals);
+        const refs = [], off = [];
+        for (const [v, color, name] of [[r.doom_value, 'var(--s-doom)', 'Doom-era value'], [r.target, 'var(--s-euph)', 'Euphoria target']]) {
+          if (!isNum(v)) continue;
+          if (v <= vmax * 1.6 && v >= vmin / 1.6) { refs.push({ y: v, color, dash: '5 4' }); keys.push(h('span', {}, h('i', { class: 'dash', style: `background:repeating-linear-gradient(90deg, ${color} 0 4px, transparent 4px 7px)` }), `${name} ${price(v)}`)); } else off.push(`${name} ${price(v)} is off this chart`);
+        }
+        fill(legend, h('span', {}, mkKey('var(--s-blue)'), d.symbol), ...keys, off.length ? h('span', { class: 'faint', text: off.join('; ') }) : null);
+        lineChart(box, { dates, series: [{ name: d.symbol, color: 'var(--s-blue)', values: vals }], refs, vbands: vb, height: 300,
+          fmt: (v) => price(v), yfmt: (v, step) => price(v, Math.min(2, stepDec(step))), titleFmt: (dd) => longDate(dd), label: `${d.symbol} price` });
+      } else {
+        const rel = (arr) => { if (!arr) return null; const b = arr[idx[0]]; return idx.map((i) => (isNum(arr[i]) && isNum(b) && b ? arr[i] / b - 1 : null)); };
+        const series = [{ name: d.symbol, color: 'var(--s-blue)', values: rel(c.total) }, { name: 'VOO', color: 'var(--s-voo)', values: rel(c.voo) }];
+        if (c.m2) series.push({ name: 'M2', color: 'var(--s-m2)', values: rel(c.m2), dash: true });
+        fill(legend, series.map((sr) => h('span', {}, mkKey(sr.color), sr.name)), ...keys);
+        lineChart(box, { dates, series, vbands: vb, height: 300, fmt: (v) => spct(v, 1), yfmt: axisPct, titleFmt: (dd) => longDate(dd), label: `${d.symbol} against VOO and M2` });
+      }
+    }
+    requestAnimationFrame(draw);
+    return card;
+  }
+
+  function stockDetail(body, d) {
+    const s = d.summary || {}, v = d.valuation || {}, rk = d.risk || {}, an = d.analysts || {}, pos = d.position, q = d.price;
+    const kv = (a, val, cls) => h('div', { class: 'kv' }, h('span', { text: a }), h('span', { class: cls || '', text: val }));
+    const two = (a, b, cls) => h('div', {}, h('div', { class: 'mono ' + (cls || ''), text: a }), b ? h('div', { class: 'faint', style: 'font-size:12px', text: b }) : null);
+    const ov = d.overall || {};
+    // 1. who it is, the price, your position
+    const watchBtn = h('button', { class: 'btn small', type: 'button', text: d.in_watch ? 'On the Doom watch list' : 'Add to the Doom watch list',
+      onclick: async () => {
+        watchBtn.disabled = true;
+        try { await api('/api/dip/watch', { json: { symbol: d.symbol, remove: d.in_watch } }); d.in_watch = !d.in_watch; ST.dip = null; watchBtn.textContent = d.in_watch ? 'On the Doom watch list' : 'Add to the Doom watch list'; } catch (e) { watchBtn.textContent = e.message; }
+        watchBtn.disabled = false;
+      } });
+    const sub = [s.sector, s.industry || s.category, s.country].filter(Boolean).join(' · ');
+    const head = h('div', { class: 'card shead' },
+      h('div', {}, h('div', { class: 'sname' }, h('span', { class: 'ssym', text: d.symbol }), h('span', { text: d.name })),
+        h('div', { class: 'faint', style: 'font-size:13px;margin-top:4px', text: [sub, s.market_cap ? `Market cap ${big$(s.market_cap)}` : '', d.first ? `Prices since ${d.first.slice(0, 4)}` : ''].filter(Boolean).join(' · ') })),
+      h('div', { class: 'sprice' }, h('div', { class: 'mid', text: price(q) }),
+        isNum(rk.from_ath) ? h('div', { class: 'faint', style: 'font-size:12.5px', text: rk.from_ath > -0.005 ? 'At its all-time high' : `${pct(-rk.from_ath, 1)} under its high of ${price(rk.ath)} (${shortDate(rk.ath_date)})` }) : null),
+      h('div', { class: 'sacts' }, pos ? h('button', { class: 'btn small', type: 'button', text: 'Your holding', onclick: () => openSymbol(d.symbol) }) : null, d.kind !== 'crypto' && /^[A-Z0-9.-]+$/.test(d.symbol) ? watchBtn : null));
+    // 2. the grades
+    const report = h('div', { class: 'card' }, h('div', { class: 'panel-head' }, ht('Basis grade', 'Basis grade'), h('span', { class: 'faint', style: 'font-size:12.5px', text: `${ov.count || 0} of 9 grades have the data` })),
+      h('div', { class: 'sgrade' },
+        h('div', { class: 'gpa' }, h('div', { class: 'letter g-' + (ov.grade || 'C'), text: ov.grade || '-' }), h('div', { class: 'dim', style: 'font-size:13px;margin-top:6px', text: isNum(ov.gpa) ? `${ov.gpa.toFixed(1)} of 4.0` : '' })),
+        h('div', { class: 'glist' }, (d.grades || []).map((g) => h('div', { class: 'grow', title: g.rule },
+          h('span', { class: 'letter s g-' + g.grade, text: g.grade }),
+          h('div', {}, h('div', { text: g.label }), h('div', { class: 'faint', style: 'font-size:12.5px', text: gradeText(g, d) })))))));
+    // 3. performance
+    const perf = d.performance || [];
+    const perfCard = h('div', { class: 'card' }, ht('Against VOO and M2', 'Stock against VOO and M2'),
+      table([
+        { label: 'Period', sort: (r) => r.days, get: (r) => h('div', {}, h('div', { text: r.label }), h('div', { class: 'faint', style: 'font-size:12px', text: (r.per_year ? 'per year, ' : '') + 'from ' + shortDate(r.from) })) },
+        { label: d.symbol, r: true, get: (r) => h('span', { class: tone(r.stock), text: spct(r.stock, 1) }) },
+        { label: 'VOO', r: true, get: (r) => spct(r.voo, 1) },
+        { label: 'M2', r: true, m: true, get: (r) => spct(r.m2, 1) },
+        { label: 'vs VOO', r: true, get: (r) => h('span', { class: tone(r.vs_voo), text: spct(r.vs_voo, 1) }) },
+        { label: 'vs M2', r: true, get: (r) => h('span', { class: tone(r.vs_m2), text: spct(r.vs_m2, 1) }) }], perf, { id: 'stock:perf' }),
+      h('p', { class: 'faint', style: 'font-size:12px;margin:10px 0 0', text: 'Dividends included. Under M2 means it lost ground to new money even when the number is positive.' }));
+    // 4. valuation
+    const own = v.own, ipe = d.index_pe || {};
+    const valCard = h('div', { class: 'card' }, ht('Valuation', 'Stock valuation'),
+      kv('Forward P/E (next fiscal year)', mult(v.fpe)),
+      kv('P/E (last 12 months)', isNum(v.pe) ? mult(v.pe) : isNum(v.eps) && v.eps <= 0 ? 'losing money' : '-'),
+      isNum(v.feps) ? kv('Next year’s expected earnings', `${price(v.feps)} a share${isNum(v.growth_next) ? `, ${spct(v.growth_next, 0)}` : ''}`) : null,
+      kv('Growth for the price (PEG)', mult(v.peg, 2)),
+      own ? kv(`${own.how === 'pe' ? 'P/E' : 'Price/sales'} against its last 3 years`, `${mult(own.now)} vs median ${mult(own.median)} (${own.vs <= 0 ? pct(-own.vs, 0) + ' under' : pct(own.vs, 0) + ' over'})`, own.vs <= 0 ? 'up' : '') : null,
+      kv('Price/sales', mult(v.ps)), kv('EV/EBITDA', mult(v.ev_ebitda)), kv('Price/free cash flow', mult(v.p_fcf)),
+      kv('Free cash flow yield', pct(v.fcf_yield, 1), tone(v.fcf_yield)), kv('Price/book', mult(v.pb, 2)),
+      isNum(ipe.sp500_pe) || isNum(ipe.ndx_pe) ? h('p', { class: 'faint', style: 'font-size:12px;margin:10px 0 0', text: `For scale: the S&P 500’s P/E is ${mult(ipe.sp500_pe)} and the Nasdaq-100’s ${mult(ipe.ndx_pe)} (last 12 months).` }) : null);
+    // 5. eras of doom and euphoria
+    const eras = [...(d.doom_eras || [])].reverse(), past = eras.filter((e) => !e.open);
+    const med = (xs) => { const a = xs.filter(isNum).sort((x, y) => x - y); return a.length ? (a.length % 2 ? a[(a.length - 1) / 2] : (a[a.length / 2 - 1] + a[a.length / 2]) / 2) : null; };
+    const mf = med(past.map((e) => e.fall)), ms = med(past.map((e) => e.spx_fall));
+    const mult2 = (e, k) => (isNum(e['pe_' + k]) ? `P/E ${mult(e['pe_' + k])}` : isNum(e['ps_' + k]) ? `P/S ${mult(e['ps_' + k])}` : '-');
+    const doomCard = h('div', { class: 'card' }, ht(`${d.symbol} in every era of doom`, 'Stock in eras of doom'),
+      isNum(mf) && isNum(ms) ? h('p', { class: 'dim', style: 'font-size:13.5px;margin:0 0 10px', text: `In ${past.length} past era${past.length === 1 ? '' : 's'} it fell a median ${pct(-mf, 0)}, against ${pct(-ms, 0)} for the S&P 500: about ${(mf / ms).toFixed(1)} times as far.` }) : null,
+      eras.length ? table([
+        { label: 'Era', sort: (e) => e.start, get: (e) => h('div', {}, h('div', { style: e.open ? 'font-weight:600;color:var(--text)' : '', text: cycName(e) }), h('div', { class: 'faint', style: 'font-size:12px', text: `${shortDate(e.start)} to ${e.end ? shortDate(e.end) : 'now'}, peak ${Math.round(e.peak)}` })) },
+        { label: 'S&P 500 fell', r: true, m: true, get: (e) => pct(-e.spx_fall, 1) },
+        { label: 'It fell', r: true, get: (e) => two(pct(-e.fall, 1), `${shortDate(e.top_date)} to ${shortDate(e.low_date)}`, 'down') },
+        { label: 'At its low', r: true, sort: (e) => e.pe_low || e.ps_low, get: (e) => two(price(e.low), mult2(e, 'low')) },
+        { label: 'A year later', r: true, m: true, get: (e) => h('span', { class: tone(e.after_1y), text: spct(e.after_1y, 0) }) },
+        { label: 'Next euphoria high', r: true, sort: (e) => e.over, get: (e) => (isNum(e.over) ? two(`${spct(e.over, 0)} vs its old high`, `${spct(e.climb, 0)} from the low, ${shortDate(e.climb_date)}`, tone(e.over)) : '') }],
+      eras, { id: 'stock:doom', pin: (e) => e.open, limit: 12, what: 'eras' }) : h('p', { class: 'dim', text: 'It was not trading in any era of doom since 2010.' }));
+    const eu = [...(d.euphoria_cycles || [])].reverse();
+    const euCard = h('div', { class: 'card' }, ht(`${d.symbol} in every euphoria cycle`, 'Stock in euphoria cycles'),
+      eu.length ? table([
+        { label: 'Cycle', sort: (e) => e.start, get: (e) => h('div', {}, h('div', {}, cycName(e), e.era ? h('span', { class: 'tag good', style: 'margin-left:8px', text: 'era' }) : null), h('div', { class: 'faint', style: 'font-size:12px', text: `${shortDate(e.start)} to ${e.end ? shortDate(e.end) : 'now'}, peak ${Math.round(e.peak)}` })) },
+        { label: 'Its high', r: true, sort: (e) => e.high, get: (e) => two(price(e.high), shortDate(e.high_date)) },
+        { label: 'Valued at', r: true, sort: (e) => e.pe_high || e.ps_high, get: (e) => mult2(e, 'high') },
+        { label: 'Fell after', r: true, get: (e) => (isNum(e.fall_after) ? two(pct(-e.fall_after, 0), `by ${shortDate(e.fall_date)}${e.fall_open ? ', so far' : ''}`, 'down') : '') },
+        { label: 'Now vs that high', r: true, m: true, get: (e) => h('span', { class: tone(e.vs_now), text: spct(e.vs_now, 0) }) }],
+      eu, { id: 'stock:eu', limit: 10, what: 'cycles' }) : h('p', { class: 'dim', text: 'It was not trading in any euphoria cycle since 2010.' }));
+    // 6. the business by year, and its health
+    const yrs = d.years || [];
+    const yrCard = yrs.length ? h('div', { class: 'card' }, ht('By year', 'Stock by year'),
+      table([
+        { label: 'Year', sort: (y) => y.d, get: (y) => two(y.ttm ? 'Last 12 months' : 'FY ' + y.d.slice(0, 4), 'to ' + shortDate(y.d)) },
+        { label: 'Revenue', r: true, get: (y) => big$(y.revenue) },
+        { label: 'Growth', r: true, get: (y) => h('span', { class: tone(y.rev_growth), text: spct(y.rev_growth, 0) }) },
+        { label: 'Gross margin', r: true, m: true, get: (y) => (y.revenue && isNum(y.gross) && y.gross ? pct(y.gross / y.revenue, 0) : '-') },
+        { label: 'Operating margin', r: true, m: true, get: (y) => (y.revenue && isNum(y.operating) ? pct(y.operating / y.revenue, 0) : '-') },
+        { label: 'Net income', r: true, get: (y) => h('span', { class: tone(y.net), text: big$(y.net) }) },
+        { label: 'EPS', r: true, get: (y) => price(y.eps) },
+        { label: 'Free cash flow', r: true, m: true, get: (y) => h('span', { class: tone(y.fcf), text: big$(y.fcf) }) },
+        { label: 'Shares', r: true, m: true, get: (y) => (isNum(y.shares) ? (y.shares / 1e6).toLocaleString('en-US', { maximumFractionDigits: 1 }) + 'M' : '-') }], yrs, { id: 'stock:years', sort: false }),
+      h('p', { class: 'faint', style: 'font-size:12px;margin:10px 0 0', text: 'From Yahoo’s reported years; the last row adds up the latest four quarters.' })) : null;
+    const dil = d.dilution;
+    const healthCard = d.kind === 'stock' ? h('div', { class: 'card' }, ht('Health', 'Stock health'),
+      kv('Revenue growth, latest quarter vs a year ago', spct(s.rev_growth, 0), tone(s.rev_growth)),
+      kv('Gross / operating / net margin', [s.gross_margin, s.op_margin, s.net_margin].map((x) => pct(x, 0)).join(' / ')),
+      kv('Free cash flow, last 12 months', big$(s.fcf), tone(s.fcf)),
+      kv('Cash / debt', `${big$(s.cash)} / ${big$(s.debt)}`),
+      kv('Debt to equity', isNum(s.debt_equity) ? pct(s.debt_equity / 100, 0) : '-'), kv('Current ratio', mult(s.current_ratio, 2)),
+      kv('Return on equity', pct(s.roe, 0), tone(s.roe)),
+      dil ? kv(`Shares outstanding, ${shortDate(dil.from)} to ${shortDate(dil.to)}`, spct(dil.change, 1), dil.change > 0.03 ? 'down' : dil.change < -0.005 ? 'up' : '') : null,
+      kv('Dividend yield', s.div_yield ? `${pct(s.div_yield, 2)}${isNum(s.payout) && s.payout > 0 ? `, ${pct(s.payout, 0)} of earnings` : ''}` : 'none'),
+      kv('Enterprise value', big$(s.ev)),
+      s.earnings_date ? kv('Next earnings', `${longDate(s.earnings_date)}${s.earnings_estimated ? ' (estimated)' : ''}`) : null) : null;
+    // 7. analysts and risk
+    const surp = (an.surprises || []).filter((x) => isNum(x.actual));
+    const nx = (s.trend || {})['+1y'] || {};
+    const anCard = isNum(an.n) && an.n ? h('div', { class: 'card' }, ht('Analysts', 'Stock analysts'),
+      kv('Consensus', `${isNum(an.mean) ? an.mean.toFixed(2) : '-'} (${(an.key || '').replace('_', ' ')}), ${an.n} analysts`),
+      kv('Mean target', `${price(an.target)} (${spct(an.upside, 0)})`, tone(an.upside)),
+      kv('Range of targets', `${price(an.target_low)} to ${price(an.target_high)}`),
+      isNum(an.buy_share) ? kv('Rate it a buy, now and 3 months ago', `${pct(an.buy_share, 0)} / ${pct(an.buy_share_3m, 0)}`) : null,
+      kv('Upgrades / downgrades, 90 days', `${an.ups || 0} / ${an.downs || 0}`),
+      isNum(nx.eps) && isNum(nx.eps_90d) ? kv('Next year’s earnings estimate, now and 90 days ago', `${price(nx.eps)} / ${price(nx.eps_90d)}`, nx.eps > nx.eps_90d ? 'up' : nx.eps < nx.eps_90d ? 'down' : '') : null,
+      surp.length ? h('div', { style: 'margin-top:10px' }, table([
+        { label: 'Quarter', get: (x) => shortDate(x.quarter) }, { label: 'Expected', r: true, get: (x) => price(x.estimate) }, { label: 'Reported', r: true, get: (x) => price(x.actual) },
+        { label: 'Surprise', r: true, get: (x) => h('span', { class: tone(x.surprise), text: spct(x.surprise, 0) }) }], surp, { id: 'stock:surp' })) : null) : null;
+    const mr = d.margin_rate;
+    const riskCard = h('div', { class: 'card' }, ht('Risk', 'Stock risk'),
+      kv('Beta to the S&P 500, last year', mult(rk.beta, 2)), isNum(rk.beta_yahoo) ? kv('Beta, Yahoo (5 years, monthly)', mult(rk.beta_yahoo, 2)) : null,
+      kv('Volatility per year', pct(rk.vol, 0)), kv(`Largest drop from a high since ${(d.first || '').slice(0, 4)}`, pct(rk.max_drawdown, 0), 'down'),
+      kv('52-week range', `${price(rk.low52)} to ${price(rk.high52)}`),
+      isNum(rk.short_float) ? kv('Sold short', `${pct(rk.short_float, 1)} of the float`) : null,
+      isNum(s.insiders) ? kv('Held by insiders / institutions', `${pct(s.insiders, 1)} / ${pct(s.institutions, 0)}`) : null,
+      mr ? kv('Margin it needs', `${pct(mr.rate, 0)}${mr.yours ? ' (your broker’s rate)' : ' (estimated)'}`) : null);
+    const posCard = pos ? h('div', { class: 'card' }, h('div', { class: 'panel-head' }, ht('Your position'), h('button', { class: 'more linkbtn', type: 'button', text: 'Lots and history', onclick: () => openSymbol(d.symbol) })),
+      kv('Shares', qty(pos.qty)), kv('Value', money(pos.value, 0)), kv('Average cost', price(pos.avg_cost)),
+      kv('Total gain', isNum(pos.gain) ? (CENSOR ? spct(pos.gain_pct, 1) : `${smoney(pos.gain, 0)} (${spct(pos.gain_pct, 1)})`) : 'basis unknown', tone(pos.gain)),
+      isNum(pos.vs_m2) ? kv('Against M2 since you bought', m2Word(pos.vs_m2), tone(pos.vs_m2)) : null,
+      kv('Share of your holdings', pct(pos.weight, 1))) : null;
+    // 8. about and news
+    const news = d.news || [];
+    const ago = (t) => { const hrs = (Date.now() / 1000 - t) / 3600; return hrs < 1 ? 'just now' : hrs < 24 ? `${Math.round(hrs)} h ago` : `${Math.round(hrs / 24)} d ago`; };
+    const aboutCard = s.summary || news.length ? h('div', { class: 'card' }, ht('About and news'),
+      s.summary ? h('p', { class: 'dim', style: 'font-size:13.5px;line-height:1.55;margin:0 0 12px', text: s.summary }) : null,
+      news.length ? h('div', { class: 'snews' }, news.map((n) => h('a', { href: n.link, target: '_blank', rel: 'noopener noreferrer' },
+        h('span', { text: n.title }), h('span', { class: 'faint', text: [n.publisher, n.at ? ago(n.at) : ''].filter(Boolean).join(' · ') })))) : null) : null;
+    const side = [healthCard, anCard, riskCard, posCard].filter(Boolean);
+    fill(body, head,
+      h('div', { class: 'block grid g2 stack' }, report, h('div', { class: 'card' }, ht('Doom-era value to euphoria target', 'Doom to euphoria'), stockRange(d))),
+      h('div', { class: 'block' }, stockChart(d)),
+      h('div', { class: 'block grid g2 stack' }, perfCard, valCard),
+      h('div', { class: 'block' }, doomCard), h('div', { class: 'block' }, euCard),
+      yrCard ? h('div', { class: 'block' }, yrCard) : null,
+      h('div', { class: 'block grid g2 stack' }, side),
+      aboutCard ? h('div', { class: 'block' }, aboutCard) : null,
+      h('p', { class: 'faint', style: 'font-size:12px;margin:14px 0 0', text: 'From Yahoo and the Doom and Euphoria scores. These are yardsticks, not advice. Hover a grade for its rule.' }));
+  }
+
+  function gradeText(g, d) {
+    const v = g.value, r = d.range || {}, span = d.graded_span || {};
+    const yrs = span.key === 'listed' ? 'since it listed' : 'over 3 years';
+    switch (g.key) {
+      case 'vs_voo': return `${spct(v, 1)} a year vs VOO ${yrs}`;
+      case 'vs_m2': return `${spct(v, 1)} a year vs M2 ${yrs}`;
+      case 'fpe': return isNum(v) ? `${mult(v)} times next year’s earnings` : 'No profit expected next year';
+      case 'peg': return isNum(v) ? `PEG ${mult(v, 2)}` : 'No earnings growth expected';
+      case 'own': return `${(d.valuation.own || {}).how === 'ps' ? 'Price/sales' : 'P/E'} ${v <= 0 ? pct(-v, 0) + ' under' : pct(v, 0) + ' over'} its 3-year median`;
+      case 'doom': return v <= 0 ? `${pct(-v, 0)} under its doom-era value of ${price(r.doom_value)}` : `${pct(v, 0)} over its doom-era value of ${price(r.doom_value)}`;
+      case 'euphoria': return v >= 0 ? `${spct(v, 0)} to its euphoria target of ${price(r.target)}` : `${pct(-v, 0)} over its euphoria target`;
+      case 'growth': return `${spct(v, 0)} expected next year${g.sales ? ' (sales)' : ''}`;
+      case 'analysts': return `${v.toFixed(2)} mean rating`;
+      default: return '';
+    }
+  }
+
   // ---- symbol sheet -------------------------------------------------------------------------------------------
   const sheet = $('#sheet'), back = $('#sheetBack');
   function closeSheet() { sheet.hidden = true; back.hidden = true; hideTip(); }
@@ -4069,7 +4405,7 @@
   }
   function openMore() {
     openSheet(h('h2', { text: 'More' }), h('div', { class: 'more-list' },
-      [['/analysis', 'Analysis'], ['/market', 'Market'], ['/risk', 'Margin'], ['/assets', 'Assets dashboard'], ['/doom', 'Doom dashboard'], ['/euphoria', 'Euphoria dashboard'], ['/activity', 'Activity'], ['/settings', 'Data and settings'], ['/customize', 'Customize']].map(([href, t]) => h('a', { href, text: t }))));
+      [['/analysis', 'Analysis'], ['/market', 'Market'], ['/risk', 'Margin'], ['/assets', 'Assets dashboard'], ['/doom', 'Doom dashboard'], ['/euphoria', 'Euphoria dashboard'], ['/stock', 'Stock analysis'], ['/activity', 'Activity'], ['/settings', 'Data and settings'], ['/customize', 'Customize']].map(([href, t]) => h('a', { href, text: t }))));
   }
   async function openSymbol(sym) {
     openSheet(h('div', { class: 'loading', text: 'Loading ' + sym }));
@@ -4080,7 +4416,8 @@
     const lots = (p.lots || []).filter((l) => l.qty > 1e-6);
     const held = (p.accounts || []).filter((a) => a.qty > 1e-9), unit = p.class === 'Crypto' ? 'coins' : 'shares';
     openSheet(
-      h('h1', { text: sym }), h('p', { class: 'sub', text: [p.name || q.longName, prof.sector_name, prof.industry || prof.category].filter(Boolean).join(' · ') }),
+      h('div', { class: 'shtop' }, h('h1', { text: sym }), h('a', { class: 'btn small', href: '/stock?s=' + encodeURIComponent(sym), text: 'Full analysis' })),
+      h('p', { class: 'sub', text: [p.name || q.longName, prof.sector_name, prof.industry || prof.category].filter(Boolean).join(' · ') }),
       h('div', { class: 'grid g3' },
         h('div', { class: 'card tile' }, h('div', { class: 'label', text: 'Price' }), h('div', { class: 'val ' + tone(q.regularMarketChangePercent), text: price(q.regularMarketPrice || p.price) }),
           h('div', { class: 'small', text: spct((q.regularMarketChangePercent || 0) / 100, 2) + ' today' }),
@@ -4117,5 +4454,5 @@
   let rz; window.addEventListener('resize', () => { clearTimeout(rz); rz = setTimeout(() => { if (sheet.hidden && !['settings', 'activity', 'customize'].includes(ST.page)) render(); }, 200); });
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
   render();                                          // the loading screen until the first numbers arrive
-  load().then(() => { go(location.pathname, false); schedule(); });
+  load().then(() => { go(location.pathname + location.search, false); schedule(); });
 })();
