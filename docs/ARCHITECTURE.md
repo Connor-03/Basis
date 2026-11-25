@@ -29,6 +29,7 @@ data in the background.
 | `fin/analytics.py` | Builds the model the page shows: positions, accounts, margin estimate, history, returns, grades, M2 comparisons, Glory Days Net Worth, type and sector groups |
 | `fin/market.py`, `fin/sync.py` | Yahoo Finance and Nasdaq: quotes, daily history, splits, dividends, profiles, option chains |
 | `fin/intraday.py` | Live, 1D and 1W chart series |
+| `fin/estimate.py` | Overnight estimates: each holding's model against index futures, Bitcoin and Ether, and its estimated price while stock prices are paused |
 | `fin/options.py` | The weekly options menu |
 | `fin/wheel.py` | Wheel trades: an assigned put, the contracts sold on its shares and the shares themselves, as one trade; the Selling options switch |
 | `fin/doom.py` | The Doom score, its cycles, each day's highest and lowest reading |

@@ -105,7 +105,50 @@ def publish(app, version, change):
                                                       {'name': 'SHA256SUMS.txt', 'browser_download_url': f'{base}/SHA256SUMS.txt'}]}).encode()})
 
 
+def estimates():
+    """The overnight estimate's math, offline: a known model comes back out of the fit, and a futures and Bitcoin
+    move since the last trade moves the price by it."""
+    import math
+    import random
+    from fin import estimate
+
+    class FakeDB:
+        def __init__(self, settings):
+            self.s = settings
+
+        def setting(self, k, default=None):
+            return self.s.get(k, default)
+
+    rnd = random.Random(7)
+    es = [rnd.gauss(0, 0.01) for _ in range(250)]
+    btc = [rnd.gauss(0, 0.03) for _ in range(250)]
+    y = [0.7 * a + 1.4 * b + rnd.gauss(0, 0.005) for a, b in zip(es, btc)]
+    betas, r2 = estimate._fit(y, [es, btc])
+    ok(abs(betas[0] - 0.7) < 0.1 and abs(betas[1] - 1.4) < 0.05 and r2 > 0.9, f'the estimate model is fit ({betas[0]:.2f}, {betas[1]:.2f})')
+    t0 = time.time() - 6 * 3600                          # the stock last traded six hours ago
+    estimate._BARS.update(at=time.time(), bars={'ES=F': [(t0 - 600, 5000.0)], 'BTC-USD': [(t0 - 600, 60000.0)]})
+    quotes = {'XYZ': {'regularMarketPrice': 100.0, 'regularMarketTime': t0, 'regularMarketPreviousClose': 99.0},
+              'ES=F': {'regularMarketPrice': 5050.0, 'regularMarketTime': time.time() - 60},
+              'BTC-USD': {'regularMarketPrice': 57000.0, 'regularMarketTime': time.time() - 30}}
+    db = FakeDB({'est_models': {'models': {'XYZ': {'factors': [['ES=F', 0.7], ['BTC-USD', 1.4]], 'r2': 0.9}}}})
+    real = estimate.session
+    estimate.session = lambda et=None: 'closed'
+    try:
+        e = estimate.compute(db, quotes, ['XYZ'])['quotes'].get('XYZ')
+    finally:
+        estimate.session = real
+    want = 100 * math.exp(0.7 * math.log(1.01) + 1.4 * math.log(0.95))
+    ok(bool(e) and abs(e['price'] - want) < 1e-6, f"a paused price is estimated from futures and Bitcoin ({e and round(e['price'], 2)})")
+    from fin.analytics import live_price
+    lp = live_price({**quotes['XYZ'], 'est': e})
+    ok(lp['est'] and lp['live'] == e['price'] and lp['real'] == 100.0, 'the model uses it, and keeps the last trade')
+    lp = live_price({**quotes['XYZ'], 'postMarketPrice': 101.0, 'postMarketTime': t0 + 60, 'est': e})
+    ok(not lp['est'] and lp['live'] == 101.0, 'a newer real trade replaces it')
+    estimate.CURRENT.update(quotes={}, meta=None)
+
+
 def main():
+    estimates()
     stage = os.path.abspath(sys.argv[sys.argv.index('--stage') + 1]) if '--stage' in sys.argv else None
     if not stage:                                       # no built files handed over: build them now
         from tools import build_release

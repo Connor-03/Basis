@@ -2,6 +2,8 @@
 
 ## 1.0.7
 
+- **Overnight estimates.** While stock prices are paused (8 PM to 4 AM ET, weekends, holidays), every holding is estimated from S&P 500, Nasdaq-100 and Russell 2000 futures, Bitcoin and Ether, based on how it has moved with them over the past year. Bitcoin treasury companies follow Bitcoin, Ether treasuries follow Ether.
+- **It all keeps moving.** Net worth, the margin buffer, Positions and the Live chart use the estimate, marked Estimate or Partial estimate until real prices are back. Switch it off in Data and settings.
 - **Sort any table.** Click a column heading to sort by it, highest first. Click again for lowest first, and once more to put it back. Every table, the Customize chat's included.
 
 ## 1.0.6

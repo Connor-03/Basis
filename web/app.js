@@ -116,18 +116,27 @@
     syncInfo();
   }
   // stock prices are live from Yahoo 4 AM to 8 PM Eastern on weekdays (fin/market.py session_now); outside that, or when
-  // the last refresh is old, the top bar and the Live and 1D charts say so
+  // the last refresh is old, the top bar and the Live and 1D charts say so. While prices are paused, holdings are
+  // estimated from futures, Bitcoin and Ether (fin/estimate.py): the same places say Estimate or Partial estimate.
   function priceFeed(m) {
     const sy = (m && m.sync) || {}, age = sy.quotes ? Date.now() - new Date(sy.quotes).getTime() : Infinity;
+    const e = m && m.estimate;
+    if (e && age <= 6 * 60e3) return { live: false, est: true, text: e.kind === 'partial' ? 'Partial estimate' : 'Estimate' };
     if (!sy.session || sy.session === 'closed') return { live: false, text: 'Prices paused' };
     if (age > 6 * 60e3) return { live: false, text: 'Prices delayed' };
     return { live: true, text: '' };
   }
-  function pausedNote(m) {
+  function pausedNote(m, key) {
     const feed = priceFeed(m);
     if (feed.live) return null;
     const et = new Date(new Date().toLocaleString('en-US', { timeZone: 'America/New_York' })), wd = et.getDay();
     const weekend = wd === 6 || wd === 0 || (wd === 5 && et.getHours() >= 20);
+    if (feed.est) {
+      const e = m.estimate;
+      return h('button', { type: 'button', class: 'paused est inline', 'data-help': 'Estimated prices', 'aria-expanded': 'false' }, h('i'),
+        key === '1d' ? 'Ends at 8 PM ET; the estimate since is on Live'
+          : e.kind === 'partial' ? `Partial estimate: ${e.n} of ${e.of} holdings` : `Estimate until ${weekend ? 'Monday ' : ''}4 AM ET`);
+    }
     return h('button', { type: 'button', class: 'paused inline', 'data-help': 'Live prices', 'aria-expanded': 'false' }, h('i'),
       feed.text === 'Prices paused' ? `Not live until ${weekend ? 'Monday ' : ''}4 AM ET` : 'Not live: prices are late');
   }
@@ -137,8 +146,8 @@
     const t = sy.quotes ? new Date(sy.quotes).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : 'not yet';
     const feed = priceFeed(m);
     fill($('#syncInfo'), feed.live ? h('i', { class: sy.session || '' }) : null, h('b', { style: 'font-weight:500;color:var(--body)', text: { regular: 'Market open', pre: 'Pre-market', post: 'After hours', closed: 'Market closed' }[sy.session] || '' }),
-      feed.live ? h('span', { text: `Prices ${t}` }) : h('button', { type: 'button', class: 'paused', 'data-help': 'Live prices', 'aria-expanded': 'false', 'aria-label': feed.text },
-        h('i'), h('em', { class: 'pl', text: feed.text }), h('em', { class: 'ps', text: feed.text.replace('Prices ', '').replace(/^./, (c) => c.toUpperCase()) })));
+      feed.live ? h('span', { text: `Prices ${t}` }) : h('button', { type: 'button', class: 'paused' + (feed.est ? ' est' : ''), 'data-help': feed.est ? 'Estimated prices' : 'Live prices', 'aria-expanded': 'false', 'aria-label': feed.text },
+        h('i'), h('em', { class: 'pl', text: feed.text }), h('em', { class: 'ps', text: feed.est ? feed.text.replace(' estimate', '') : feed.text.replace('Prices ', '').replace(/^./, (c) => c.toUpperCase()) })));
     fill($('#searchList'), ...m.positions.map((p) => h('option', { value: p.symbol.replace('-USD', ''), label: p.name || '' })));
   }
   // top bar: jump to a symbol, hide the amounts
@@ -427,7 +436,8 @@
       } else i = Math.max(0, Math.min(n - 1, Math.round(((px - padL) / plotW) * (n - 1))));
       point(i);
       showTip(ev.clientX, ev.clientY, cfg.titleFmt ? cfg.titleFmt(cfg.dates[i], i) : shortDate(cfg.dates[i]),
-        cfg.series.map((sr, k) => ({ label: sr.name, color: sr.color, value: cfg.tipVal ? cfg.tipVal(k, i) : (cfg.fmt || money)(sr.values[i]) })).concat(cfg.extraTip ? cfg.extraTip(i) : []));
+        cfg.series.map((sr, k) => ({ sr, label: sr.name, color: sr.color, value: cfg.tipVal ? cfg.tipVal(k, i) : (cfg.fmt || money)(sr.values[i]) }))
+          .filter((r) => !r.sr.gaps || isNum(r.sr.values[i])).map(({ sr, ...r }) => r).concat(cfg.extraTip ? cfg.extraTip(i) : []));
       if (syn) for (const o of others()) {
         const k = syn.keys[i], j = nearestKey(o.keys, k);
         if (j >= 0 && Math.abs(o.keys[j] - k) <= Math.max(o.tol, syn.tol || 0.5)) o.show(j); else o.hide();
@@ -835,7 +845,10 @@
     'Projected dividends by month': ['What today’s shares should pay in each of the next 12 months, from each holding’s dividend schedule at its current rate. Payments not declared yet are estimates.'],
     'Live prices': [
       'Basis gets stock prices from Yahoo Finance, live on weekdays from 4:00 AM to 8:00 PM Eastern: pre-market from 4:00, the regular session from 9:30 to 4:00, after hours until 8:00. Crypto is live around the clock.',
-      'Outside that window stock prices stay at the last trade before 8:00 PM. Robinhood’s 24 Hour Market keeps trading overnight (Sunday 8 PM to Friday 8 PM Eastern), so your broker’s numbers can move while these stay put. The two line up again when pre-market opens at 4:00 AM.'],
+      'Outside that window stock prices stay at the last trade before 8:00 PM. Robinhood’s 24 Hour Market keeps trading overnight (Sunday 8 PM to Friday 8 PM Eastern), so your broker’s numbers can move while these stay put. The two line up again when pre-market opens at 4:00 AM. With Overnight estimates on (Data and settings), Basis estimates the paused prices instead.'],
+    'Estimated prices': [
+      'While stock prices are paused, each holding is estimated from what still trades: S&P 500, Nasdaq-100 and Russell 2000 futures, Bitcoin and Ether. Basis measures how each holding moved with them over the last year (its daily moves against theirs) and picks the index that fits it best, adding Bitcoin or Ether when the stock moves with crypto too, as Bitcoin treasury companies and miners do. The estimate is the last real trade moved by what those did since.',
+      'Net worth, the margin buffer, the holdings and the Live chart use the estimate, marked as one, and a real price replaces it as soon as the holding trades again (pre-market from 4 AM). Partial estimate means some holdings are live or have nothing to move them: futures close from Friday 5 PM to Sunday 6 PM, so on a weekend only the crypto part moves. Futures show 10 minutes late. An estimate is a best guess; a stock’s own news (earnings, a filing) is not in it.'],
     'Your margin rate': ['The yearly rate on the loan. Basis works it out from the last interest charge and the average loan in the 30 days before it, or uses the rate you enter.'],
     Options: [
       'Everything about your options on one page. This week\u2019s menu is the contracts to sell by Friday that pass your rules, beside what you have open now and the stocks skipped this week. Wheel trades follows shares a put assigned to you from start to finish. Below that is the record of every contract you have closed.',
@@ -1078,8 +1091,8 @@
     const r = (i0) => idx[n - 1] / idx[i0] - 1;
     const vs = (i0, ret) => (lv && lv[i0] && isNum(ret) ? (1 + ret) / (lv[n - 1] / lv[i0]) - 1 : null);
     const row = (k, i0) => { const ret = r(i0); return [k, ret, vs(i0, ret)]; };
-    const ext = (m.extended || {}).move || 0, pc = m.net_worth - m.day_change - ext;
-    const today = pc ? (m.day_change + ext) / pc : null;                // since the last close, extended hours included
+    const ext = ((m.extended || {}).move || 0) + ((m.estimated || {}).move || 0), pc = m.net_worth - m.day_change - ext;
+    const today = pc ? (m.day_change + ext) / pc : null;                // since the last close, extended hours and estimates included
     const first = dates.findIndex((d) => d >= p.start);
     return [['1D', today, null], row('1W', at(back(7))), row('1M', at(back(31))), row('YTD', at(dates[n - 1].slice(0, 4) + '-01-01')), row('1Y', at(back(366))),
       ['All', p.twr, vs(Math.max(0, first), p.twr)]];
@@ -1087,7 +1100,7 @@
   const m2Word = (v) => (!isNum(v) ? '' : v >= 0 ? `${pct(v, 1)} ahead of M2` : `${pct(-v, 1)} behind M2`);
   function heroCard(m) {
     const p = m.performance || {}, inc = (m.income || {}).next12 || {}, mg = (m.margin || [])[0], lev = m.leverage, m2 = m.m2;
-    const extMove = (m.extended || {}).move || 0;
+    const extMove = ((m.extended || {}).move || 0) + ((m.estimated || {}).move || 0), est = m.estimate;
     const prevClose = m.net_worth - m.day_change - extMove;               // net worth is live; today is the session
     const dayPct = prevClose ? m.day_change / prevClose : null;
     const stat = (label, value, cls, sub, title) => h('div', { class: 'hstat', title: title || null }, h('div', { class: 'label', text: label }), h('div', { class: 'v ' + (cls || ''), text: value }), sub ? h('div', { class: 'sub2' }, sub) : null);
@@ -1100,7 +1113,8 @@
       h('div', { class: 'hmain' }, h('div', { class: 'hnum' }, h('div', { class: 'label' }, 'Net worth', helpIcon('Net worth')), h('div', { class: 'big', text: money(m.net_worth, 0) }),
         h('div', { class: 'hdelta' }, h('span', { class: 'pill ' + tone(m.day_change), text: `${spct(dayPct, 2)} today` }),
           CENSOR ? null : h('span', { class: 'delta ' + tone(m.day_change), text: smoney(m.day_change, 0) })),
-        m.extended && Math.abs(m.extended.move) >= 1 ? h('div', { class: 'delta ' + tone(m.extended.move), style: 'font-size:13px;margin-top:6px', text: `${chgText(m.extended.move, m.extended.move / (m.net_worth - m.extended.move))} ${m.extended.session === 'pre' ? 'pre-market' : 'after hours'}` }) : null),
+        m.extended && Math.abs(m.extended.move) >= 1 ? h('div', { class: 'delta ' + tone(m.extended.move), style: 'font-size:13px;margin-top:6px', text: `${chgText(m.extended.move, m.extended.move / (m.net_worth - extMove))} ${m.extended.session === 'pre' ? 'pre-market' : 'after hours'}` }) : null,
+        est && Math.abs(est.move) >= 1 ? h('div', { class: 'delta est-line ' + tone(est.move) }, `${chgText(est.move, est.move / (m.net_worth - est.move))} ${est.kind === 'partial' ? 'partial estimate' : 'estimate'}`, helpIcon('Estimated prices')) : null),
         h('div', { class: 'ptable' },
           h('span', {}), ...per.map(([k]) => h('em', { text: k })),
           h('span', { class: 'pl', text: 'Return' }), ...per.map(([, v]) => h('b', { class: tone(v), text: spct(v, 1) })),
@@ -1130,7 +1144,7 @@
     return panel('Margin buffer', ['/risk', 'Details'],
       h('div', { class: 'mid ' + (buffer < 0 ? 'down' : buffer / total < 0.1 ? 'warn' : 'up'), text: `${money(buffer, 0)}` },
         h('span', { class: 'dim', style: 'font-size:14px;margin-left:8px', text: pct(buffer / total, 1) })),
-      h('div', { class: 'faint', style: 'font-size:12px;margin:-2px 0 8px', text: 'Estimate at live prices' }),
+      h('div', { class: 'faint', style: 'font-size:12px;margin:-2px 0 8px', text: m.estimate ? 'Estimate at estimated prices (markets closed)' : 'Estimate at live prices' }),
       bar,
       h('div', { style: 'margin-top:10px' },
         kv('Maintenance', money(reqv, 0)),
@@ -1618,7 +1632,7 @@
         const base = ikey === '1d' && isNum(d.prev_close) ? d.prev_close + (m.loan || 0) : AV[0], chg = AV[k - 1] - base;
         fill(sum, h('span', { class: 'mid', text: money(AV[k - 1], 0) }),
           h('span', { class: 'mono ' + tone(chg), text: `${smoney(chg, 0)} (${spct(base ? chg / base : null, 2)}) ${INTRA_WORD[ikey]}` }),
-          ikey === 'live' || ikey === '1d' ? pausedNote(m) : null);
+          ikey === 'live' || ikey === '1d' ? pausedNote(m, ikey) : null);
         legend.append(h('span', {}, h('i', { class: 'dash' }), ikey === '1d' ? 'Previous close' : 'Start'));
         const ax = intraAxis(d, ikey, box);
         lineChart(box, { ...ax, series: [{ name: 'Assets', color: color.a, values: AV }], refs: [{ y: base, color: 'var(--s-ref)' }],
@@ -1728,7 +1742,7 @@
         if ((!ext || i === n - 1) && start !== null) { vbands.push({ i0: start, i1: ext ? i : i - 1, fill: shade }); start = null; }
       });
     }
-    const titleFmt = (dd, i) => { const l = labels[i]; const { hh, mm } = hhmm(l); const sn = d.session ? { pre: ' pre-market', post: ' after hours', closed: ' closed' }[d.session[i]] || '' : '';
+    const titleFmt = (dd, i) => { const l = labels[i]; const { hh, mm } = hhmm(l); const sn = d.session ? { pre: ' pre-market', post: ' after hours', closed: ' closed', est: ' (estimate)' }[d.session[i]] || '' : '';
       return (key === '5d' ? new Date(l.slice(0, 10) + 'T12:00:00').toLocaleDateString([], { weekday: 'short', month: 'numeric', day: 'numeric' }) + ' ' : '') + `${hh % 12 || 12}:${String(mm).padStart(2, '0')} ${hh < 12 ? 'AM' : 'PM'} ET` + sn; };
     return { dates: labels.map((l) => l.slice(0, 10)), vbands, titleFmt, ...xopts,
       sync: { keys: d.ts, tol: key === '5d' ? 1800 : key === '1d' ? 300 : 60 } };
@@ -1750,16 +1764,22 @@
     const chg = d.value[n - 1] - base;
     const word = INTRA_WORD[key];
     fill(summary, h('b', { class: tone(chg), text: `${smoney(chg, 0)} (${spct(chg / base, 2)})` }), h('span', { class: 'dim', text: ` ${word}` }),
-      key === 'live' || key === '1d' ? pausedNote(ST.model) : null);
+      key === 'live' || key === '1d' ? pausedNote(ST.model, key) : null);
     let series, fmt, yfmt, refs = [];
+    // Live: the stretch that counts estimated prices is its own dashed line, joined to the last live point
+    const estAt = key === 'live' && d.session && d.session.includes('est') ? d.session.map((sn) => sn === 'est') : null;
+    const you = (vals) => (!estAt ? [{ name: 'You', color: 'var(--s-you)', values: vals }]
+      : [{ name: 'You', color: 'var(--s-you)', values: vals.map((v, i) => (estAt[i] ? null : v)), gaps: true },
+        { name: 'Estimate', color: 'var(--s-you)', dash: true, width: 2, values: vals.map((v, i) => (estAt[i] || estAt[i + 1] ? v : null)), gaps: true }]);
+    const estKey = estAt ? h('span', {}, h('i', { class: 'dash', style: 'background:var(--s-you)' }), 'Estimate') : null;
     if (chartMode() === 'value') {
-      series = [{ name: 'You', color: 'var(--s-you)', values: d.value }];
+      series = you(d.value);
       refs = [{ y: base, color: 'var(--s-ref)' }];
       fmt = (v) => money(v, 0);
-      fill(legendBox, h('span', {}, mkKey('var(--s-you)'), 'You'), h('span', {}, h('i', { class: 'dash' }), key === '1d' ? 'Previous close' : 'Start'));
+      fill(legendBox, h('span', {}, mkKey('var(--s-you)'), 'You'), estKey, h('span', {}, h('i', { class: 'dash' }), key === '1d' ? 'Previous close' : 'Start'));
     } else {
       const norm = (arr, b0) => { const b = isNum(b0) ? b0 : arr.find(isNum); return arr.map((v) => (isNum(v) && b ? v / b - 1 : null)); };
-      series = [{ name: 'You', color: 'var(--s-you)', values: norm(d.value, base) }];
+      series = you(norm(d.value, base));
       if (d.bench) {
         const bp = d.bench_prev || {};
         series.push({ name: 'VOO', color: 'var(--s-voo)', values: norm(d.bench.VOO || [], bp.VOO), dot: true });
@@ -1767,11 +1787,11 @@
       }
       refs = [{ y: 0, color: 'var(--s-ref)' }];
       fmt = (v) => spct(v, 2); yfmt = axisPct;
-      fill(legendBox, ...series.map((sr) => { const i = h('i', { class: sr.dot ? 'dot' : '' }); i.style.background = sr.color; return h('span', {}, i, sr.name); }));
+      fill(legendBox, ...series.map((sr) => { const i = h('i', { class: sr.dot ? 'dot' : sr.dash ? 'dash' : '' }); i.style.background = sr.color; return h('span', {}, i, sr.name); }));
     }
-    const ax = intraAxis(d, key, box);
+    const ax = intraAxis(d, key, box), norm0 = (i) => series.map((sr) => sr.values[i]).find(isNum);
     lineChart(box, { ...ax, series, fmt, yfmt, refs, vbands: ax.vbands, height: height || 280, label: 'Portfolio value ' + word,
-      sync: { ...ax.sync, group: 'home', id: 'networth', label: (i) => (chartMode() === 'value' ? ['Net worth', money(d.value[i], 0)] : ['You', fmt(series[0].values[i])]) } });
+      sync: { ...ax.sync, group: 'home', id: 'networth', label: (i) => (chartMode() === 'value' ? ['Net worth', money(d.value[i], 0)] : ['You', fmt(norm0(i))]) } });
   }
 
   function home(page, m) {
@@ -1807,7 +1827,8 @@
       const get = { symbol: (p) => p.symbol, value: (p) => p.value, day: (p) => p.day_change, gain: (p) => (CENSOR ? (isNum(p.gain_pct) ? p.gain_pct : -9) : isNum(p.gain) ? p.gain : -1e12), weight: (p) => p.weight, income: (p) => p.income, qty: (p) => p.qty, ath: (p) => (isNum(p.from_ath) ? p.from_ath : -9), m2: (p) => (isNum(p.vs_m2) ? p.vs_m2 : -9), price: (p) => p.price || 0, avg: (p) => p.avg_cost || 0 }[key] || ((p) => p.value);
       const priceCell = (p) => {
         const d = h('div', {}, h('div', { text: price(p.price) }), h('div', { class: tone(p.change_pct) + ' faint', style: 'font-size:12px', text: spct((p.change_pct || 0) / 100, 2) }),
-          isNum(p.ext_pct) && Math.abs(p.ext_pct) >= 0.01 ? h('div', { class: tone(p.ext_pct), style: 'font-size:11.5px', text: `${spct(p.ext_pct / 100, 2)} ${(m.extended || {}).session === 'pre' ? 'pre' : 'after'}` }) : null);
+          isNum(p.ext_pct) && Math.abs(p.ext_pct) >= 0.01 ? h('div', { class: tone(p.ext_pct), style: 'font-size:11.5px', text: `${spct(p.ext_pct / 100, 2)} ${(m.extended || {}).session === 'pre' ? 'pre' : 'after'}` }) : null,
+          p.est ? h('div', { class: tone(p.est.pct), style: 'font-size:11.5px', title: `Estimated from ${estFrom(p.est)} since the last trade at ${price(p.est.last)}`, text: `${spct(p.est.pct, 2)} est.` }) : null);
         if (isNum(p.from_ath)) {
           d.addEventListener('pointermove', (ev) => showTip(ev.clientX, ev.clientY, p.symbol, athRows(p)));
           d.addEventListener('pointerleave', hideTip);
@@ -1854,6 +1875,19 @@
         try { await api('/api/sells-options', { json: { on: !on } }); ST.menu = ST.wheel = null; await load(true); render(); }
         catch (er) { b.disabled = false; b.setAttribute('aria-checked', String(on)); b.lastChild.textContent = on ? 'On' : 'Off'; alert(er.message); }
       } }, h('i'), h('span', { text: on ? 'On' : 'Off' }));
+  }
+  // what an estimate is made from, in words: "Nasdaq-100 futures and Bitcoin"
+  const estFrom = (e) => e.factors.map(([f]) => ({ 'ES=F': 'S&P 500 futures', 'NQ=F': 'Nasdaq-100 futures', 'RTY=F': 'Russell 2000 futures', 'BTC-USD': 'Bitcoin', 'ETH-USD': 'Ether' }[f] || f)).join(' and ');
+  function estCard(m) {
+    const on = !!(m.app || {}).estimates;
+    const sw = h('button', { type: 'button', class: 'acsw', role: 'switch', 'aria-checked': String(on), 'aria-label': 'Estimate prices while stock prices are paused',
+      onclick: async (e) => {
+        const b = e.currentTarget; b.disabled = true; b.setAttribute('aria-checked', String(!on)); b.lastChild.textContent = on ? 'Off' : 'On';
+        try { await api('/api/estimates', { json: { on: !on } }); ST.intra = null; await load(true); render(); }
+        catch (er) { b.disabled = false; b.setAttribute('aria-checked', String(on)); b.lastChild.textContent = on ? 'On' : 'Off'; alert(er.message); }
+      } }, h('i'), h('span', { text: on ? 'On' : 'Off' }));
+    return card('Overnight estimates',
+      h('div', { class: 'sellsw' }, h('p', { class: 'dim', text: 'While stock prices are paused (8 PM to 4 AM Eastern, weekends and holidays), estimate each holding from S&P 500, Nasdaq-100 and Russell 2000 futures, Bitcoin and Ether, the way it has moved with them over the last year. Net worth, the margin buffer and the Live chart then move overnight, marked as an estimate until real prices are back.' }), sw));
   }
   function sellCard(m) {
     return card('Selling options',
@@ -3913,7 +3947,7 @@
     const about = h('div', { class: 'card about' }, h('div', { class: 'loading', text: 'Loading' }));
 
     // settings first, then accounts, then the data behind them
-    const optCards = [sellCard(m), m.sells_options ? rules : null];      // the selling switch, its rules while it is on
+    const optCards = [sellCard(m), m.sells_options ? rules : null, estCard(m)];      // the selling switch, its rules while it is on
     const col = (...k) => h('div', { class: 'grid' }, ...k.filter(Boolean));
     const sect = (id, title, ...kids) => h('section', { class: 'setsec', id: 'set-' + id }, title ? h('h2', { class: 'section-title', text: title }) : null, ...kids);
     const jumps = h('nav', { class: 'chips setjump', 'aria-label': 'Sections' }, [['settings', 'Settings'], ['accounts', 'Accounts'], ['data', 'Your data'], ['about', 'About']].map(([k, l]) =>

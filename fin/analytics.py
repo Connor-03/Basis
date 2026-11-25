@@ -334,10 +334,12 @@ def build(db, quotes, today=None, pending=True, hidden=False):
                                           'type': type_group(sym, pos['class'], pos['name'], groups, profiles.get(sym)),
                                           'price': pos['price'], 'change_pct': pos['change_pct'], 'sector': pos['sector'],
                                           'income': 0.0, 'income_ttm': 0.0, 'first': pos['first'], 'lots': [],
-                                          'earnings': pos.get('earnings')})
+                                          'earnings': pos.get('earnings'), 'ext_pct': pos['ext_pct'], 'last_trade': pos['last_trade'],
+                                          'est': pos['est'], 'est_move': 0.0})
             c['qty'] += pos['qty']
             c['value'] += pos['value'] or 0
             c['day_change'] += pos['day_change'] or 0
+            c['est_move'] += pos['est_move'] or 0
             if pos['cost'] is None:
                 c['cost_complete'] = False
             c['cost'] += pos['cost_known'] or 0
@@ -384,7 +386,7 @@ def build(db, quotes, today=None, pending=True, hidden=False):
         if not a or not p['price']:
             continue
         high, d = a['high'], a['d']
-        for cand in ((quotes.get(p['symbol']) or {}).get('regularMarketDayHigh'), p['price']):
+        for cand in ((quotes.get(p['symbol']) or {}).get('regularMarketDayHigh'), p['last_trade'] or p['price']):
             if cand and cand > high:
                 high, d = cand, today
         p['ath'], p['ath_date'], p['from_ath'] = high, d, p['price'] / high - 1
@@ -445,6 +447,8 @@ def build(db, quotes, today=None, pending=True, hidden=False):
     ext_at = max((acct.get('ext_at') or 0 for acct in out_accounts), default=0)
     ext_kind = next((acct['ext_kind'] for acct in sorted(out_accounts, key=lambda x: -(x.get('ext_at') or 0)) if acct.get('ext_kind')), None)
     extended = {'move': ext_move, 'session': ext_kind, 'at': ext_at, 'net_worth': net_worth} if ext_kind and abs(ext_move) >= 0.5 else None
+    est_at = max((acct.get('est_at') or 0 for acct in out_accounts), default=0)
+    estimated = {'move': sum(acct.get('est_change') or 0 for acct in out_accounts), 'at': est_at} if est_at else None
     grades = _grades(perf, divers, margin, costs, total_accounts)
     gaps = [{'account': acct['name'], 'account_id': acct['id'], **acct['gaps']} for acct in out_accounts]
     options = _options_summary(out_accounts, today)
@@ -464,7 +468,7 @@ def build(db, quotes, today=None, pending=True, hidden=False):
         'positions': positions, 'manual': manual_rows, 'history': hist, 'performance': perf, 'income': income,
         'diversification': divers, 'margin': margin, 'grades': grades, 'grade_rules': GRADE_RULES,
         'sells_options': selling, 'sells_options_set': selling_set,
-        'gaps': gaps, 'options': options, 'costs': costs, 'share_counts': shares, 'extended': extended, 'transit': transit,
+        'gaps': gaps, 'options': options, 'costs': costs, 'share_counts': shares, 'extended': extended, 'estimated': estimated, 'transit': transit,
         'symbols_needed': sorted(s for s in all_syms if s),
         'opening_count': sum(len(db.q('SELECT id FROM opening WHERE account_id=?', (a['id'],))) for a in accounts),
         'hidden_accounts': [] if hidden else db.q('SELECT id, name FROM accounts WHERE hidden ORDER BY sort, id'),
@@ -696,12 +700,13 @@ def _transfers(db, ctx, prices, quotes, today):
 def _account_now(a, rp, evs, prices, quotes, profiles, maint_over, today, opening, margin_rates=None):
     rp_hold = rp.holdings()
     positions = {}
-    day_change, lmv, ext_change, ext_at, ext_kind = 0.0, 0.0, 0.0, 0, None
+    day_change, lmv, ext_change, ext_at, ext_kind, est_change, est_at = 0.0, 0.0, 0.0, 0, None, 0.0, 0
     for sym, h in rp_hold.items():
         q = quotes.get(sym) or {}
         lp = live_price(q)
         regular = lp['regular'] or prices.px(sym, today)
         price = lp['live'] or regular
+        real = lp['real'] or regular                   # the newest real trade; price is an estimate when lp['est']
         prev = lp['prev']
         bought_today = sum(t['qty'] for t in rp.trades if t['symbol'] == sym and t['date'] == today and
                            (t['side'] == 'buy' or (t['side'] == 'in' and t['sub'] == 'pending')))
@@ -709,7 +714,8 @@ def _account_now(a, rp, evs, prices, quotes, profiles, maint_over, today, openin
         # "today" is the regular session against the close before it, unless a new day's pre-market has begun
         chg = (regular - prev) if (regular is not None and prev and not lp['new_day']) else 0.0 if lp['new_day'] else None
         dc = chg * held if chg is not None else 0
-        ext = (price - regular) * h['qty'] if (lp['kind'] and regular) else 0.0
+        ext = (real - regular) * h['qty'] if (lp['kind'] and regular) else 0.0
+        em = (price - real) * h['qty'] if lp['est'] else 0.0
         val = (price or 0) * h['qty']
         prof = profiles.get(sym) or {}
         name = h['name'] or q.get('longName') or q.get('shortName') or prof.get('name') or ''
@@ -718,7 +724,10 @@ def _account_now(a, rp, evs, prices, quotes, profiles, maint_over, today, openin
         positions[sym] = {'symbol': sym, 'qty': h['qty'], 'price': price, 'regular_price': regular, 'prev_close': prev,
                           'earnings': datetime.utcfromtimestamp(ets).date().isoformat() if ets else None,
                           'change_pct': q.get('regularMarketChangePercent') if not lp['new_day'] else 0.0,
-                          'ext_change': ext, 'ext_pct': ((price / regular - 1) * 100) if (lp['kind'] and regular) else None,
+                          'ext_change': ext, 'ext_pct': ((real / regular - 1) * 100) if (lp['kind'] and regular) else None,
+                          'last_trade': real, 'est_move': em,
+                          'est': {'pct': lp['est']['pct'], 'last': real, 'last_at': lp['at'], 'at': lp['est']['at'],
+                                  'factors': lp['est']['factors']} if lp['est'] else None,
                           'value': val, 'day_change': dc,
                           'cost': h['cost'], 'cost_known': h['cost_known'], 'avg_cost': h['avg_cost'],
                           'first': h['first'], 'name': name, 'class': cls,
@@ -726,6 +735,9 @@ def _account_now(a, rp, evs, prices, quotes, profiles, maint_over, today, openin
                           'lots': h['lots'], 'stale': not q}
         day_change += dc
         ext_change += ext
+        est_change += em
+        if lp['est']:
+            est_at = max(est_at, lp['est']['at'])
         lmv += val
         if lp['kind'] and lp['at'] and lp['at'] > ext_at:
             ext_at, ext_kind = lp['at'], lp['kind']
@@ -755,7 +767,7 @@ def _account_now(a, rp, evs, prices, quotes, profiles, maint_over, today, openin
         'id': a['id'], 'name': a['name'], 'broker': a['broker'], 'kind': a['kind'], 'is_margin': bool(a['margin']),
         'cash': cash, 'cash_confirmed': bool(db_balances(a)), 'balances': db_balances(a),
         'long_value': lmv, 'options_value': opt_value, 'equity': equity, 'day_change': day_change + opt_day,
-        'ext_change': ext_change, 'ext_at': ext_at or None, 'ext_kind': ext_kind,
+        'ext_change': ext_change, 'ext_at': ext_at or None, 'ext_kind': ext_kind, 'est_change': est_change, 'est_at': est_at or None,
         'positions': positions, 'options': opts, 'gaps': _priced_gaps(rp.gap_list(), prices, today), 'replay': rp,
         'linked': bool(a.get('_broker_value') is not None or a.get('_linked')),
         'income_rows': rp.income, 'expense_rows': rp.expenses, 'flow_rows': rp.flows, 'realized': rp.realized,
@@ -791,8 +803,10 @@ def _account_now(a, rp, evs, prices, quotes, profiles, maint_over, today, openin
     return acct
 
 
-def live_price(q):
-    """The newest trade price: after-hours or pre-market when it is newer than the regular session's."""
+def live_price(q, est=True):
+    """The newest price: after-hours or pre-market when it is newer than the regular session's, then an estimate made
+    from that same trade while stock prices are paused (fin/estimate.py; est=False leaves it out). 'real' is the
+    newest real trade, 'est' the estimate when there is one."""
     reg, rt = q.get('regularMarketPrice'), q.get('regularMarketTime') or 0
     live, kind, at = reg, None, rt
     if q.get('postMarketPrice') and (q.get('postMarketTime') or 0) > at:
@@ -801,7 +815,12 @@ def live_price(q):
         live, kind, at = q['preMarketPrice'], 'pre', q.get('preMarketTime')
     # a pre-market trade on a later day than the last session starts a new "today"
     new_day = bool(kind == 'pre' and rt and datetime.utcfromtimestamp(at - 5 * 3600).date() > datetime.utcfromtimestamp(rt - 5 * 3600).date())
-    return {'live': live, 'regular': reg, 'prev': q.get('regularMarketPreviousClose'), 'kind': kind, 'at': at, 'new_day': new_day}
+    out = {'live': live, 'regular': reg, 'prev': q.get('regularMarketPreviousClose'), 'kind': kind, 'at': at, 'new_day': new_day,
+           'real': live, 'est': None}
+    e = q.get('est') if est else None
+    if e and e.get('price') and e.get('base_at') == at:      # made from this trade: a newer trade makes it void
+        out.update(live=e['price'], est=e)
+    return out
 
 
 def _priced_gaps(g, prices, today):

@@ -22,7 +22,7 @@ sys.path.insert(0, HERE)
 from fin import paths  # noqa: E402
 
 paths.ensure()
-from fin import agent, analytics, dip, doom, euphoria, imports, intraday, m2, macro, market, moves, options, push, reconcile, snaptrade, sync, update, valuation, warchest, wheel  # noqa: E402
+from fin import agent, analytics, dip, doom, estimate, euphoria, imports, intraday, m2, macro, market, moves, options, push, reconcile, snaptrade, sync, update, valuation, warchest, wheel  # noqa: E402
 from fin.db import DB  # noqa: E402
 
 DESKTOP = paths.MODE == 'desktop'
@@ -66,6 +66,27 @@ def bump():
     STATE['menu'] = None
 
 
+def quotes_now():
+    """The stored quotes, with the estimates (fin/estimate.py) on the holdings that have one while prices are paused."""
+    q = sync.cached_quotes(db)
+    for sym, e in estimate.CURRENT['quotes'].items():
+        if sym in q:
+            q[sym] = {**q[sym], 'est': e}
+    return q
+
+
+def estimate_now(m=None):
+    """Work the estimates out again from the stored quotes (after each quote refresh, and when the switch moves)."""
+    m = m or model()
+    held = [p['symbol'] for p in m['positions']] + [x['symbol'] for x in m['manual'] if x.get('symbol')]
+    held = [s for s in dict.fromkeys(held) if not s.endswith('-USD')]
+    if estimate.enabled(db):
+        estimate.refresh_models(db, sync.YH, held, log=log)
+        if estimate.session() != 'regular':
+            estimate.refresh_bars(sync.YH, log=log)
+    estimate.compute(db, sync.cached_quotes(db), held)
+
+
 def model(force=False, stale_ok=False):
     """The model for the current data and prices. stale_ok: while the background loop is rebuilding it (after new
     prices), return the last one at once instead of waiting, so a page never waits on a rebuild it did not ask for."""
@@ -79,8 +100,9 @@ def model(force=False, stale_ok=False):
         key = (STATE['data_v'], STATE['quote_v'])
         if not force and STATE['model'] is not None and STATE['model_key'] == key:
             return STATE['model']
-        m = analytics.build(db, sync.cached_quotes(db))
+        m = analytics.build(db, quotes_now())
         m['sync'] = STATE['sync']
+        m['estimate'] = estimate.summary(m)
         STATE['model'], STATE['model_key'], STATE['model_at'] = m, key, time.time()
         return m
 
@@ -97,7 +119,7 @@ def menu(force=False):
     rules['macro_dates'] = sorted(set(rules.get('macro_dates') or []) | {x['d'] for x in auto})
     rules['macro_labels'] = {x['d']: x['label'] for x in auto}
     watch = rules.get('watch') or options.DEFAULT_RULES['watch']
-    q = sync.cached_quotes(db)
+    q = quotes_now()
     prices = analytics.Prices(db, set(watch) | {p['symbol'] for p in m['positions']})
     STATE['menu'] = MENU.build(m, q, prices, rules)
     STATE['menu_at'] = time.time()
@@ -119,7 +141,7 @@ def needed_symbols():
     watch = list(dict.fromkeys((rules.get('watch') or options.DEFAULT_RULES['watch']) + doom_watch()))
     held = [p['symbol'] for p in m['positions']] + [x['symbol'] for x in m['manual'] if x.get('symbol')]
     occ = [o['occ'] for o in m['options']['open'] if o.get('status') == 'open']
-    return m, sorted(set(m['symbols_needed']) | set(watch)), held + watch + occ + analytics.BENCH + analytics.EXTRA + ['^TNX']
+    return m, sorted(set(m['symbols_needed']) | set(watch)), held + watch + occ + analytics.BENCH + analytics.EXTRA + ['^TNX'] + list(estimate.FACTORS)
 
 
 def doom_watch():
@@ -174,10 +196,14 @@ def worker():
                 STATE['sync']['history'] = datetime.now().isoformat(timespec='seconds')
                 if n:
                     bump()
-            interval = {'regular': 30, 'pre': 60, 'post': 60}.get(session, 300)
+            interval = {'regular': 30, 'pre': 60, 'post': 60}.get(session, 60 if estimate.enabled(db) else 300)
             if now - last_q > interval:
                 q = sync.quotes(db, live)
                 last_q = now
+                try:
+                    estimate_now(m)
+                except Exception as e:
+                    log('estimate:', e)
                 STATE['quote_v'] += 1
                 STATE['sync']['quotes'] = datetime.now().isoformat(timespec='seconds')
                 STATE['sync']['session'] = session
@@ -273,7 +299,7 @@ def alerts(m, session, et):
     them on in Settings."""
     cfg = {**ALERT_DEFAULTS, **(db.setting('alerts', {}) or {})}
     today = et.date().isoformat()
-    q = sync.cached_quotes(db)
+    q = quotes_now()
     regular = session == 'regular' and (q.get('VOO') or {}).get('marketState') == 'REGULAR'
     # daily record after the close
     if et.weekday() < 5 and et.hour * 60 + et.minute >= 16 * 60 + 10 and not db.one('SELECT d FROM daily WHERE d=?', (today,)):
@@ -340,7 +366,7 @@ def dip_state():
     _, watch = dip_symbols(m)
     spx = [(r['d'], r['value']) for r in db.q("SELECT d, value FROM macro_daily WHERE series='spx' AND d>=? ORDER BY d",
                                                ((date.today() - timedelta(days=400)).isoformat(),))]
-    rows = dip.analyze(db, m, sync.cached_quotes(db), watch, spx)
+    rows = dip.analyze(db, m, quotes_now(), watch, spx)
     try:
         chest = warchest.summary(db, m, doom.compute(db), personal_series(m))
     except Exception as e:
@@ -364,7 +390,7 @@ def moves_state():
             build_doom()
         except Exception as e:
             log('doom summary:', e)
-    return moves.summary(db, model(), STATE.get('doom') or {}, sync.cached_quotes(db))
+    return moves.summary(db, model(), STATE.get('doom') or {}, quotes_now())
 
 
 def personal_series(m):
@@ -418,7 +444,8 @@ def record_live(session):
     try:
         m = model()
         v = m['net_worth']                       # already at the newest price, after-hours and pre-market included
-        db.x('INSERT OR REPLACE INTO live_points(ts, value, session, loan) VALUES(?,?,?,?)', (time.time(), v, session, m.get('loan')))
+        sess = 'est' if m.get('estimate') else session      # a point that counts estimated prices
+        db.x('INSERT OR REPLACE INTO live_points(ts, value, session, loan) VALUES(?,?,?,?)', (time.time(), v, sess, m.get('loan')))
         db.x('DELETE FROM live_points WHERE ts < ?', (time.time() - 4 * 86400,))
     except Exception as e:
         log('live point', e)
@@ -469,7 +496,7 @@ def build_unmatched():
     """The model from the activity rows alone, without the broker's share counts standing in for rows that have not
     arrived (analytics._pending): what matching with the broker compares against."""
     bump()
-    return analytics.build(db, sync.cached_quotes(db), pending=False, hidden=True)
+    return analytics.build(db, quotes_now(), pending=False, hidden=True)
 
 
 def after_sync(res):
@@ -771,7 +798,7 @@ class H(BaseHTTPRequestHandler):
                 return self._send(200, STATE.get('intra', {}).get(rng) or {'range': rng, 'ts': [], 'value': []})
             if p == '/api/market':
                 if not STATE.get('market') or time.time() - STATE.get('market_at', 0) > 600:
-                    STATE['market'] = valuation.summary(db, sync.cached_quotes(db))
+                    STATE['market'] = valuation.summary(db, quotes_now())
                     STATE['market_at'] = time.time()
                 return self._send(200, STATE['market'])
             if p == '/api/dip':
@@ -865,7 +892,7 @@ def slim(m):
     today = date.today().isoformat()
     out['macro'] = [x for x in (db.setting('macro_auto', []) or []) if x['d'] >= today and x['label'] == 'FOMC decision'][:3]
     out['app'] = {'mode': paths.MODE, 'version': paths.version(), 'ready': setup_done(), 'alerts': push.AVAILABLE,
-                  'phone_url': CONFIG.get('phone_url')}
+                  'phone_url': CONFIG.get('phone_url'), 'estimates': estimate.enabled(db)}
     # accounts SnapTrade is still gathering history for: their holdings show from today until it is done
     out['snap_loading'] = [r['name'] for r in db.q('SELECT name, id FROM accounts WHERE NOT hidden AND id IN (SELECT account_id FROM snap_accounts)')
                            if snaptrade.still_loading(db, r['id'])]
@@ -933,7 +960,7 @@ def symbol_detail(sym):
     return {'symbol': sym, 'bars': [[b['d'], b['close']] for b in bars], 'splits': splits,
             'profile': json.loads(prof['profile']) if prof and prof['profile'] else None,
             'position': pos, 'activity': acts, 'income': inc[:100], 'dividends': divs,
-            'quote': sync.cached_quotes(db).get(sym), 'income_projection': m['income']['by_symbol'].get(sym)}
+            'quote': quotes_now().get(sym), 'income_projection': m['income']['by_symbol'].get(sym)}
 
 
 def snap_state():
@@ -1110,7 +1137,7 @@ def post_action(p, b):
                 build_doom()
             except Exception as e:
                 log('doom summary:', e)
-        return moves.save(db, model(), STATE.get('doom') or {}, sync.cached_quotes(db), b)
+        return moves.save(db, model(), STATE.get('doom') or {}, quotes_now(), b)
     if p == '/api/dip/watch':
         sym = (b.get('symbol') or '').strip().upper()
         if not sym or len(sym) > 12 or not all(ch.isalnum() or ch in '.-' for ch in sym):
@@ -1324,7 +1351,7 @@ def post_action(p, b):
         sym = (b.get('symbol') or '').strip().upper()
         theirs = _num(b.get('qty'), False)
         hidden = (db.one('SELECT hidden FROM accounts WHERE id=?', (aid,)) or {}).get('hidden')
-        m = analytics.build(db, sync.cached_quotes(db), hidden=True) if hidden else model(force=True)
+        m = analytics.build(db, quotes_now(), hidden=True) if hidden else model(force=True)
         ours = 0.0
         for pos in m['positions']:
             if pos['symbol'] == sym:
@@ -1347,6 +1374,16 @@ def post_action(p, b):
         db.set_setting('option_rules', cur)
         STATE['menu'] = None
         return {'ok': True}
+    if p == '/api/estimates':
+        on = bool(b.get('on'))
+        db.set_setting('estimates', on)
+        db.log('price estimates turned ' + ('on' if on else 'off'))
+        try:
+            estimate_now()
+        except Exception as e:
+            log('estimate:', e)
+        STATE['quote_v'] += 1
+        return {'on': on}
     if p == '/api/sells-options':
         on = b.get('on')
         db.set_setting('sells_options', None if on is None else bool(on))

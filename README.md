@@ -64,6 +64,9 @@ folder yourself.
 - Market: S&P 500 and Nasdaq-100 valuation, M2, the Doom score and its history.
 - The Doom dashboard with your war chest and liquidation line, the Euphoria dashboard, and the Assets dashboard.
 - Wealth rank: where your balance ranks among SnapTrade members, from SnapTrade's own monthly figure.
+- Overnight estimates: while stock prices are paused (8 PM to 4 AM Eastern, weekends, holidays), each holding is
+  estimated from S&P 500, Nasdaq-100 and Russell 2000 futures, Bitcoin and Ether, the way it has moved with them over
+  the last year, so net worth and the margin buffer keep moving, marked as an estimate until real prices are back.
 - A button that hides every dollar amount and leaves the percentages, for showing someone your screen.
 - A switch per account (Data and settings, Accounts) that leaves it out of every page as if it did not exist, while it
   keeps syncing in the background.

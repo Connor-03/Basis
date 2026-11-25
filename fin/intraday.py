@@ -103,8 +103,9 @@ def series(model, bars, rng):
         bench[b] = vals
     prev_close = None
     if rng == '1d':
-        # the close before this session: today's live value less the session move and the extended move
-        prev_close = model['net_worth'] - model['day_change'] - ((model.get('extended') or {}).get('move') or 0)
+        # the close before this session: today's live value less the session move, the extended move and the estimate
+        prev_close = model['net_worth'] - model['day_change'] - ((model.get('extended') or {}).get('move') or 0) - \
+            ((model.get('estimated') or {}).get('move') or 0)
     bench_prev = {b: (bars.get(b) or {}).get('prev') for b in ('VOO', 'QQQM')} if rng == '1d' else {}
     return {'range': rng, 'ts': timeline, 'value': values, 'bench': bench, 'bench_prev': bench_prev, 'prev_close': prev_close,
             'domain': domain, 'et_offset': off, 'session': [session_of(t) for t in timeline],
