@@ -22,7 +22,7 @@ sys.path.insert(0, HERE)
 from fin import paths  # noqa: E402
 
 paths.ensure()
-from fin import agent, analytics, congress, dip, doom, estimate, euphoria, imports, intraday, m2, macro, market, moves, options, push, reconcile, snaptrade, stock, sync, update, valuation, warchest, wheel  # noqa: E402
+from fin import agent, analytics, congress, crystal, dip, doom, estimate, euphoria, imports, intraday, m2, macro, market, moves, options, push, reconcile, snaptrade, stock, sync, update, valuation, warchest, wheel  # noqa: E402
 from fin.db import DB  # noqa: E402
 
 DESKTOP = paths.MODE == 'desktop'
@@ -377,6 +377,51 @@ def start_congress_refresh():
     threading.Thread(target=run, daemon=True).start()
 
 
+CRYSTAL = os.path.join(DATA, 'crystal')
+
+
+def start_crystal_refresh():
+    """Crystal Ball's data (fin/crystal.py) in its own thread. config.json can name a Bitcoin node and a mempool API:
+    {"crystal": {"node": ["bitcoin-cli", "-datadir=..."], "mempool": "http://127.0.0.1:8999"}}."""
+    if STATE.get('crystal_running'):
+        return
+    STATE['crystal_running'] = True
+    cfg = CONFIG.get('crystal') or {}
+
+    def run():
+        try:
+            crystal.refresh(CRYSTAL, log=log, yahoo=sync.YH, node=cfg.get('node') or None,
+                            mempool=cfg.get('mempool') or 'https://mempool.space')
+            STATE['crystal'] = crystal.analyze(CRYSTAL)
+        except Exception as e:
+            log('crystal:', e)
+        finally:
+            STATE['crystal_running'] = False
+    threading.Thread(target=run, daemon=True).start()
+
+
+def crystal_state(m):
+    d = STATE.get('crystal')
+    if d is None and os.path.exists(os.path.join(CRYSTAL, 'cm.json')):
+        try:
+            d = STATE['crystal'] = crystal.analyze(CRYSTAL)
+        except Exception as e:
+            log('crystal:', e)
+    if d is None:
+        if not os.environ.get('BASIS_TEST'):
+            start_crystal_refresh()
+        return {'waiting': True}
+    # your shares of the treasury companies and your Bitcoin, for the price slider
+    syms = {c['symbol'] for c in d['treasury']['companies']} | {'BTC-USD'}
+    mine = {}
+    for p in m['positions']:
+        if p['symbol'] in syms and p.get('qty'):
+            r = mine.setdefault(p['symbol'], {'qty': 0.0, 'value': 0.0})
+            r['qty'] += p['qty']
+            r['value'] += p.get('value') or 0
+    return {**d, 'mine': mine}
+
+
 def start_stock_refresh(m):
     syms = ['VOO'] + [s for s, _ in stock_symbols(m)]
     if STATE.get('stock_running'):
@@ -493,6 +538,10 @@ def worker():
             if now - STATE.get('congress_at', 0) > (6 * 3600 if congress.state(db)['full'] else 600):
                 STATE['congress_at'] = now
                 start_congress_refresh()
+            # Crystal Ball: once it has been opened, its data every hour (each source only when it is due)
+            if now - STATE.get('crystal_at', 0) > 3600 and os.path.exists(os.path.join(CRYSTAL, 'cm.json')):
+                STATE['crystal_at'] = now
+                start_crystal_refresh()
             # stock analysis: holdings, watch list and recent look-ups (each part only when it is stale) in its own thread
             if now - STATE.get('stock_at', 0) > 3600:
                 STATE['stock_at'] = now
@@ -974,7 +1023,7 @@ class H(BaseHTTPRequestHandler):
         if p != '/api/status':
             STATE['seen'] = time.time()                 # the launcher reads this to tell an open window from a closed one
         try:
-            if p == '/' or p in ('/positions', '/income', '/analysis', '/risk', '/options', '/activity', '/settings', '/market', '/doom', '/euphoria', '/assets', '/customize', '/stock'):
+            if p == '/' or p in ('/positions', '/income', '/analysis', '/risk', '/options', '/activity', '/settings', '/market', '/doom', '/euphoria', '/assets', '/customize', '/stock', '/crystal'):
                 return self._file('index.html')
             if p == '/recover':
                 return self._file('recover.html')
@@ -1056,6 +1105,8 @@ class H(BaseHTTPRequestHandler):
                 return self._send(200, dip_state())
             if p == '/api/stock':
                 return self._send(200, stock_state(qs.get('s')))
+            if p == '/api/crystal':
+                return self._send(200, crystal_state(model(stale_ok=True)))
             if p == '/api/stocks':
                 return self._send(200, stocks_state())
             if p == '/api/congress':

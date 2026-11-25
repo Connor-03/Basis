@@ -68,6 +68,9 @@ folder yourself.
   and a euphoria target (what it would cost in the next euphoric market). Your holdings are graded in the background.
 - Congress and insiders: the trades members of Congress report and company insiders' open-market trades on every
   stock, each member's full record against VOO, and a grade for it.
+- Crystal Ball: where Bitcoin is in its four-year cycle, as a crowd of takes (realized and terminal price, the power
+  law, the Rainbow chart, the halving clock, mining) with each take's record on past cycles, and Bitcoin treasury
+  companies at any Bitcoin price.
 - Wealth rank: where your balance ranks among SnapTrade members, from SnapTrade's own monthly figure.
 - Overnight estimates: while stock prices are paused (8 PM to 4 AM Eastern, weekends, holidays), each holding is
   estimated from S&P 500, Nasdaq-100 and Russell 2000 futures, Bitcoin and Ether, the way it has moved with them over

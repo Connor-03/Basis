@@ -980,3 +980,10 @@ h1 .qhelp { width: 19px; height: 19px; font-size: 11.5px; vertical-align: 5px; }
   .sform { max-width: none; }
   .ell { max-width: 120px; }
 }
+
+/* ---- Crystal Ball: the shared page (web/crystal) on Basis colours ---- */
+.cb.cb-host { --cb-bg: var(--night); --cb-card: var(--card); --cb-card-2: var(--panel); --cb-edge: var(--line); --cb-soft: var(--line-soft);
+  --cb-text: var(--text); --cb-head: var(--text); --cb-body: var(--body); --cb-dim: var(--dim); --cb-up: var(--up); --cb-down: var(--down);
+  --cb-warn: var(--warn); --cb-radius: var(--radius); --cb-tip: var(--tip); }
+.cb-host .sec:first-child { margin-top: 0; }
+

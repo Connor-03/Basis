@@ -217,10 +217,48 @@ def congress_math():
     ok(congress.recent(trades, '2026-11-25', 180, ['C'])['sellers'] == ['B', 'C'], 'unless you follow them')
 
 
+def crystal_math():
+    """Crystal Ball, offline: a made-up Bitcoin with a four-year wave on a power law. The cycles are found in the
+    windows after each halving, every question gets a crowd, and the takes are replayed on past cycles."""
+    import math
+    import tempfile
+    from datetime import date, timedelta
+    from fin import crystal
+    ok(crystal._carry([0.56, 0.69, 0.75])[1] == 'drift' and crystal._carry([1.08, 1.01, 1.05]) == (1.05, 'median'),
+       'a reading that moved the same way every cycle follows its drift, otherwise its median')
+    ok(crystal.elections(2026, 2026, midterm=True) == [date(2026, 11, 3)] and crystal.elections(2028, 2028) == [date(2028, 11, 7)],
+       'US election days come out right')
+    folder = tempfile.mkdtemp(prefix='basis-crystal-')
+    start, today = date(2010, 7, 18), date.today() - timedelta(days=1)
+    peak0 = date(2013, 12, 4)
+    cm, prices = {}, []
+    for i in range((today - start).days + 1):
+        d = start + timedelta(days=i)
+        g = (d - date(2009, 1, 3)).days
+        p = 10 ** (-16.3 + 5.63 * math.log10(g)) * math.exp(1.1 * math.cos(2 * math.pi * (d - peak0).days / 1440) + 0.03 * math.sin(i * 1.7))
+        prices.append(p)
+        real = sum(prices[-400:]) / len(prices[-400:])
+        sup = 21e6 * (1 - 0.5 ** (g / 1461 / 4))
+        cm[d.isoformat()] = [p, p * sup, p / real, sup, 900 * p / 2 ** (g // 1461), 10 ** (2 + g / 700), 5e5]
+    crystal._save(folder, 'cm', cm)
+    crystal._save(folder, 'cdd_ce', {d: 5e6 for d in cm})
+    a = crystal.analyze(folder)
+    tops = [c['top'] for c in a['cycles']]
+    inside = all(0 <= (date.fromisoformat(c['top']) - date.fromisoformat(c['halving'])).days <= 730 and c['bottom'] > c['top'] for c in a['cycles'])
+    ok(len(tops) == 4 and inside, f'a cycle top in the two years after each halving, its bottom after it ({tops})')
+    crowds = {q: (Q['crowd'] or {}).get('mid') for q, Q in a['questions'].items()}
+    ok(all(crowds.values()), f'every question has a crowd ({crowds})')
+    ok(any(t['record'] for t in a['questions']['bottom_price']['takes']) and a['questions']['top_date']['record'],
+       'takes are replayed on past cycles')
+    ok(a['questions']['top_date']['crowd']['mid'] > a['as_of'], 'the next top is ahead')
+    shutil.rmtree(folder, ignore_errors=True)
+
+
 def main():
     estimates()
     stocks()
     congress_math()
+    crystal_math()
     stage = os.path.abspath(sys.argv[sys.argv.index('--stage') + 1]) if '--stage' in sys.argv else None
     if not stage:                                       # no built files handed over: build them now
         from tools import build_release
@@ -281,7 +319,7 @@ def main():
         ok(all(not a['gaps']['shares'] for a in m['accounts']), 'share counts match the broker')
         types = {p.get('type') for p in m['positions']}
         ok('Bitcoin & Equivalents' in types and 'Crypto & Equivalents' in types, 'Bitcoin and crypto are grouped on their own')
-        for p in ('/api/setup', '/api/snaptrade', '/api/agent', '/api/update', '/api/doom?brief=1', '/api/euphoria?brief=1', '/api/dip', '/api/activity', '/api/stocks'):
+        for p in ('/api/setup', '/api/snaptrade', '/api/agent', '/api/update', '/api/doom?brief=1', '/api/euphoria?brief=1', '/api/dip', '/api/activity', '/api/stocks', '/api/crystal'):
             ok(call(p, timeout=120)[0] == 200, f'{p} answers')
         ok(call('/api/congress', timeout=60)[0] == 200, '/api/congress answers')
         code, st = call('/api/stock?s=VOO', timeout=120)

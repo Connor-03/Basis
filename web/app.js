@@ -90,7 +90,7 @@
   const ST = { model: null, page: 'home', range: 'All', mode: 'value', sort: ['value', -1], filter: '', acct: null,
                actFilter: { kind: '', symbol: '', account: '' }, menu: null, setup: null };
   const PAGES = { '/': 'home', '/positions': 'positions', '/options': 'options', '/income': 'income', '/analysis': 'analysis',
-                  '/risk': 'risk', '/activity': 'activity', '/settings': 'settings', '/market': 'market', '/doom': 'doom', '/euphoria': 'euphoria', '/assets': 'assets', '/customize': 'customize', '/stock': 'stock' };
+                  '/risk': 'risk', '/activity': 'activity', '/settings': 'settings', '/market': 'market', '/doom': 'doom', '/euphoria': 'euphoria', '/assets': 'assets', '/customize': 'customize', '/stock': 'stock', '/crystal': 'crystal' };
   const main = $('#main');
 
   function go(path, push = true) {
@@ -185,7 +185,7 @@
         : loadingView('Opening Basis', 'Working through your history. The first load after a start takes the longest; after that pages open at once.'));
       return;
     }
-    const fn = { home, positions, options, income, analysis, risk, activity, settings, market, doom: doomPage, euphoria: euphoriaPage, assets: assetsPage, customize: customizePage, stock: stockPage }[ST.page] || home;
+    const fn = { home, positions, options, income, analysis, risk, activity, settings, market, doom: doomPage, euphoria: euphoriaPage, assets: assetsPage, customize: customizePage, stock: stockPage, crystal: crystalPage }[ST.page] || home;
     const page = h('div', { class: 'page' + (['market', 'analysis', 'income', 'options'].includes(ST.page) ? ' mid-w' : '') });
     fill(main, page);
     desktopHooks();
@@ -890,6 +890,9 @@
     'Stock analysis': [
       'Type any ticker Yahoo knows: a stock, a fund, or a coin like BTC-USD. Basis pulls its prices since 2009, its financials, analyst estimates and news, and reads it with the same yardsticks as the rest of the app: VOO, the M2 money supply, and the Doom and Euphoria cycles.',
       'Your holdings, your Doom watch list and the tickers you looked up lately are graded in the background and listed here. These are yardsticks, not advice; every number shows how it was worked out.'],
+    'Crystal Ball': [
+      'A guide to where Bitcoin is in its four-year cycle. Every rule is a take: one guess at where the bottom is, when it comes, when the next top comes, how high it goes, or what Bitcoin is worth now. The answer is the median of the takes, and each take was replayed on the 2017 and 2021 cycles with only the data that existed then, so its record shows beside it.',
+      'The treasury table at the bottom moves each company with Bitcoin at the price you pick, and shows what your own shares would be worth there. The same page runs at bitcoin.connoraherne.com/crystal-ball. Not advice: past cycles are three data points.'],
     'Graded stocks': ['Each stock’s overall grade (the average of its grades, as a GPA from 0 to 4), its doom-era value and euphoria target, forward P/E, and its yearly return against VOO and M2. Click a column to sort; click a row for the full analysis.'],
     'Basis grade': [
       'Nine grades, A to F, each with a fixed rule (hover a grade to see it): return vs VOO and vs M2, forward P/E, growth for the price (PEG), value against its own past, price against its doom-era value, room to its euphoria target, expected growth, and the analysts.',
@@ -4117,6 +4120,30 @@
     stockDetail(body, d);
   }
 
+  // Crystal Ball: the Bitcoin cycle guide (fin/crystal.py), drawn by the same script as bitcoin.connoraherne.com/crystal-ball
+  let crystalMod = null;
+  async function crystalPage(page) {
+    page.classList.add('wide');
+    page.append(h('div', { class: 'head' }, h('div', {}, h('h1', {}, 'Crystal Ball', helpIcon('Crystal Ball')),
+      h('p', { class: 'sub', text: 'Where Bitcoin is in its four-year cycle, read from its own history, as a crowd of takes on where the bottom is, when the next top comes and how high it goes.' }))));
+    const body = h('div', {}, loadingView('Reading the Bitcoin cycle', 'The first look fetches the whole history since 2010. After that it opens at once.'));
+    page.append(body);
+    if (!document.getElementById('crystalCss')) document.head.append(h('link', { id: 'crystalCss', rel: 'stylesheet', href: '/static/crystal/crystal.css' }));
+    let d;
+    for (let tries = 0; tries < 40; tries++) {
+      d = await api('/api/crystal').catch((e) => ({ error: e.message }));
+      if (ST.page !== 'crystal' || !body.isConnected) return;
+      if (!d.waiting) break;
+      await new Promise((r) => setTimeout(r, 3000));
+    }
+    if (d.error || d.waiting) { fill(body, h('div', { class: 'alert bad', text: d.error || 'The Bitcoin history is still downloading. Try again in a minute.' })); return; }
+    crystalMod = crystalMod || await import('/static/crystal/crystal.js');
+    if (ST.page !== 'crystal' || !body.isConnected) return;
+    const root = h('div', { class: 'cb-host' });
+    fill(body, root);
+    crystalMod.mount(root, d, { publicPrices: true, node: 'your node', mine: CENSOR ? null : d.mine });
+  }
+
   async function stockList(body) {
     const d = await api('/api/stocks').catch((e) => ({ error: e.message }));
     if (ST.page !== 'stock' || !body.isConnected || stockSym()) return;
@@ -4539,7 +4566,7 @@
   }
   function openMore() {
     openSheet(h('h2', { text: 'More' }), h('div', { class: 'more-list' },
-      [['/analysis', 'Analysis'], ['/market', 'Market'], ['/risk', 'Margin'], ['/assets', 'Assets dashboard'], ['/doom', 'Doom dashboard'], ['/euphoria', 'Euphoria dashboard'], ['/stock', 'Stock analysis'], ['/activity', 'Activity'], ['/settings', 'Data and settings'], ['/customize', 'Customize']].map(([href, t]) => h('a', { href, text: t }))));
+      [['/analysis', 'Analysis'], ['/market', 'Market'], ['/risk', 'Margin'], ['/assets', 'Assets dashboard'], ['/doom', 'Doom dashboard'], ['/euphoria', 'Euphoria dashboard'], ['/stock', 'Stock analysis'], ['/crystal', 'Crystal Ball'], ['/activity', 'Activity'], ['/settings', 'Data and settings'], ['/customize', 'Customize']].map(([href, t]) => h('a', { href, text: t }))));
   }
   async function openSymbol(sym) {
     openSheet(h('div', { class: 'loading', text: 'Loading ' + sym }));
@@ -4550,7 +4577,7 @@
     const lots = (p.lots || []).filter((l) => l.qty > 1e-6);
     const held = (p.accounts || []).filter((a) => a.qty > 1e-9), unit = p.class === 'Crypto' ? 'coins' : 'shares';
     openSheet(
-      h('div', { class: 'shtop' }, h('h1', { text: sym }), h('a', { class: 'btn small', href: '/stock?s=' + encodeURIComponent(sym), text: 'Full analysis' })),
+      h('div', { class: 'shtop' }, h('h1', { text: sym }), h('a', { class: 'btn small', href: sym === 'BTC-USD' ? '/crystal' : '/stock?s=' + encodeURIComponent(sym), text: 'Full analysis' })),
       h('p', { class: 'sub', text: [p.name || q.longName, prof.sector_name, prof.industry || prof.category].filter(Boolean).join(' · ') }),
       h('div', { class: 'grid g3' },
         h('div', { class: 'card tile' }, h('div', { class: 'label', text: 'Price' }), h('div', { class: 'val ' + tone(q.regularMarketChangePercent), text: price(q.regularMarketPrice || p.price) }),
