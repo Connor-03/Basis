@@ -192,6 +192,7 @@
     if (m.app && m.app.mode === 'desktop' && (!m.app.ready || ST.welcome) && ST.page !== 'customize') { welcomePage(page); return; }
     document.body.classList.remove('setup');
     fn(page, m);
+    askCalled();
   }
 
   // ---- charts -------------------------------------------------------------------------------------------------
@@ -865,6 +866,10 @@
       'A broker books an assigned put\u2019s premium as profit and shows the shares on their own, so a put that hands you shares worth less than the strike still looks like a win. A wheel trade counts it all as one. It starts when a put is assigned (or when you buy a block of exactly 100 shares, or 200 and so on, and sell calls on it within a week) and ends when those shares are sold or called away.',
       'In between it takes in the calls sold on those shares, any puts sold on the same stock while it is open, and the dividends the shares were paid. Premium is what the contracts made, Shares is what they sold for minus what the trade paid, and Net is both plus dividends. Open trades count the shares at today\u2019s price and open contracts at what buying them back would cost now.',
       'Only assigned shares and 100-share blocks belong to a trade, so shares you bought on your own stay out. Called-away shares and whole 100-share sales come out of the trade first; odd-lot sales come out of your other shares first. When a call covers more shares than the trade holds, only the trade\u2019s part of its premium counts. Under water is the strike minus that day\u2019s closing price, for each assignment.'],
+    'Getting shares back': [
+      'When a covered call takes your shares, Basis asks once whether you want them back. Say yes and each week\u2019s menu pitches cash-secured puts on that stock: you are paid to wait, and when a put is assigned (the price closed under its strike) the shares are back.',
+      'Each stock has its own strike setting. Under the price they went for (the default) keeps every strike at or under the call\u2019s strike, so the shares come back cheaper than they left, with the premium on top. Any strike is for a stock you want back no matter what: the strike nearest today\u2019s price, about a coin flip each week; buying the shares is the only sure way. Up to a price sets your own ceiling. No pick is ever above today\u2019s price.',
+      'The highest strike allowed pays the most and is the likeliest to be assigned; a strike at support is a cheaper way in. When the price sits well above your limit, a 30 to 45 day put pays more while you wait. Chance is the put\u2019s delta, about the odds it finishes under the strike. If assigned is what each share costs you after the premium, against the price they went for. A plan is done when puts, or buys of 100 shares or more, bring back what was called away; smaller buys don\u2019t count. A call that finished in the money counts before your broker reports it, marked probably.'],
     'Closed contracts by month': ['Profit or loss of every contract that closed in each month, by the day it closed: expired, bought back, sold or assigned. Hover a bar for the selling and buying parts.'],
     'How sold contracts ended': ['Every contract you sold, by how it ended. Expired worthless kept the whole premium. Bought back is the premium less what closing it cost. Assigned is the premium only; Wheel trades follows the shares it moved.'],
     'By kind': ['Calls sold are covered calls, puts sold are cash-secured puts, and bought is every contract you bought and later sold, let expire or exercised.'],
@@ -1278,7 +1283,7 @@
           h('div', { class: 'r' }, h('div', { text: `${pct(r.week, 2)} return` }), h('div', { class: 'faint', style: 'font-size:12px', text: `${money(r.credit, 0)} on ${money(r.collateral * r.contracts, 0)} held` }))))) : h('p', { class: 'dim', text: 'Nothing meets the target this week.' }),
         mn.notes.length ? h('p', { class: 'note', text: mn.notes[0] }) : null);
     };
-    if (ST.menu) fillIt(ST.menu); else api('/api/options').then((x) => { ST.menu = x; fillIt(x); }).catch((e) => fillIt({ error: e.message }));
+    getMenu().then(fillIt);
     return c;
   }
   function marketCard() {
@@ -1971,6 +1976,9 @@
     page.append(h('div', { class: 'grid g4' },
       tile('Premium, last 12 months', smoney(o.short_ttm, 0), tone(o.short_ttm), `${qty(o.short_ttm_n)} contracts sold`), wt, openTile,
       tile('Kept a profit', pct(o.short_win_rate, 0), '', `of ${qty(n(k.calls) + n(k.puts))} contracts sold`)));
+    const bbSec = h('section', { class: 'block' });
+    bbSec.hidden = true;
+    page.append(bbSec);
     const menuBox = h('div', {}, h('div', { class: 'loading', text: 'Reading option chains (a few seconds)' }));
     const skipBox = h('div', {}, h('div', { class: 'loading', text: 'Loading' }));
     page.append(h('div', { class: 'odash split' }, h('div', { class: 'card' }, ht('This week’s menu', 'Options menu'), menuBox),
@@ -1978,13 +1986,26 @@
     const wheelBox = h('div', {}, h('div', { class: 'loading', text: 'Putting each trade together' }));
     page.append(h('section', { class: 'block' }, card('Wheel trades', wheelBox)));
     if (rec) page.append(h('div', { class: 'odash split' }, h('div', { class: 'col' }, rec.chart, rec.byStock), h('div', { class: 'col' }, rec.ended, rec.kind)));
+    const again = () => { ST.menu = null; fillMenu(menuBox, skipBox); fillBuyback(bbSec, again); };
     fillMenu(menuBox, skipBox);
+    fillBuyback(bbSec, again);
     fillWheel(wheelBox, wt, m);
   }
 
+  // one fetch of the menu for everything on the page that waits on it
+  function getMenu() {
+    if (ST.menu) return Promise.resolve(ST.menu);
+    if (!ST.menuP) {
+      const gen = ST.menuGen;
+      ST.menuP = api('/api/options').catch((e) => ({ error: e.message })).then((d) => { if (gen === ST.menuGen) { ST.menu = d; ST.menuP = null; } return d; });
+    }
+    return ST.menuP;
+  }
+  // a buy-back answer changes the menu: a fetch already under way is not kept
+  const menuChanged = () => { ST.menu = null; ST.menuP = null; ST.menuGen = (ST.menuGen || 0) + 1; };
+
   async function fillMenu(box, skipBox) {
-    if (!ST.menu) ST.menu = await api('/api/options').catch((e) => ({ error: e.message }));
-    const mn = ST.menu;
+    const mn = await getMenu();
     if (!box.isConnected) return;
     if (mn.error) { fill(box, h('div', { class: 'alert bad', text: mn.error })); fill(skipBox, h('p', { class: 'dim', style: 'margin:0', text: 'Not available.' })); return; }
     const cu = mn.cushion;
@@ -2064,6 +2085,149 @@
         mcell('Premium in them', smoney(prem, 0), tone(prem), 'what the contracts alone show'),
         mcell('What the shares did', smoney(shr, 0), tone(shr), w.under > 0 ? `${money(w.under, 0)} under water when assigned` : 'bought at or under the market')),
       list);
+  }
+  // ---- getting called-away shares back (fin/buyback.py): the question when a covered call takes shares, then one box
+  // per stock on the Options page with this week's puts from the menu
+  const bbVs = (px, strike) => (isNum(px) && strike ? px / strike - 1 : null);
+  const bbVsText = (v, ref) => (!isNum(v) ? '' : Math.abs(v) < 0.0005 ? `right at ${price(ref)}` : `${pct(Math.abs(v), 1)} ${v < 0 ? 'under' : 'over'} ${price(ref)}`);
+  const bbStrikes = (e) => (e.strikes && e.strikes.length > 1 ? `${price(e.strikes[0])} to ${price(e.strikes[e.strikes.length - 1])}` : price(e.strike));
+  async function bbPost(body) { const r = await api('/api/buyback', { json: body }); menuChanged(); return r; }
+  // the strike setting: under the price they went for, any strike, or up to a price
+  function bbModes(plan, changed) {
+    const cap = h('input', { type: 'number', step: '0.5', min: '0', inputmode: 'decimal', value: plan.mode === 'max' && plan.max ? plan.max : '', placeholder: plan.strike, 'aria-label': `Highest strike for ${plan.symbol} puts` });
+    const msg = h('span', { class: 'faint bbmsg' });
+    const set = async (mode) => {
+      if (mode === 'max' && !(+cap.value > 0)) { cap.focus(); msg.textContent = 'Type the highest strike, then press Enter.'; return; }
+      msg.textContent = 'Saving';
+      try { const r = await bbPost({ action: 'mode', symbol: plan.symbol, mode, max: cap.value }); Object.assign(plan, r.plan || { mode }); msg.textContent = ''; draw(); if (changed) changed(); }
+      catch (er) { msg.textContent = er.message; }
+    };
+    const box = h('div', { class: 'chips bbmode', role: 'group', 'aria-label': `Strikes for ${plan.symbol} puts` });
+    cap.addEventListener('change', () => set('max'));
+    cap.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); set('max'); } });
+    const draw = () => fill(box,
+      h('button', { type: 'button', class: 'chip' + (plan.mode === 'below' ? ' on' : ''), 'aria-pressed': String(plan.mode === 'below'), text: `Under ${price(plan.strike)}`, title: 'Strikes at or under the price the shares went for', onclick: () => set('below') }),
+      h('button', { type: 'button', class: 'chip' + (plan.mode === 'any' ? ' on' : ''), 'aria-pressed': String(plan.mode === 'any'), text: 'Any strike', title: 'Back in no matter what: up to today’s price', onclick: () => set('any') }),
+      h('label', { class: 'chip bbmax' + (plan.mode === 'max' ? ' on' : ''), title: 'Strikes up to a price you set' }, 'Up to $', cap), msg);
+    draw();
+    return box;
+  }
+
+  function askCalled() {
+    const m = ST.model, list = (m && m.called_away) || [];
+    if (!list.length || ST.bbLater || $('.bb-modal') || !m.sells_options || ST.page === 'customize' || document.body.classList.contains('setup')) return;
+    const left = new Set(list.map((e) => e.key));
+    const back = h('div', { class: 'bb-back' });
+    const box = h('div', { class: 'bb-modal', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'bbTitle' });
+    const esc = (e) => { if (e.key === 'Escape') { e.stopPropagation(); close(true); } };
+    const close = (later) => {
+      back.remove(); box.remove(); document.removeEventListener('keydown', esc, true);
+      if (later) ST.bbLater = true;                      // asked again the next time Basis opens
+      m.called_away = list.filter((e) => left.has(e.key));
+      if (ST.page === 'options') render();
+    };
+    const foot = h('button', { class: 'btn', text: 'Ask me later', onclick: () => close(left.size > 0) });
+    const answered = (e) => { left.delete(e.key); if (!left.size) { foot.textContent = 'Done'; foot.classList.add('primary'); } };
+    const item = (e) => {
+      const el = h('div', { class: 'bbitem' });
+      const vs = bbVs(e.price, e.strike);
+      const top = h('div', { class: 'bbfacts' }, h('b', { class: 'sym', text: e.symbol }),
+        h('span', { text: `${qty(e.shares)} shares ${e.probable ? 'probably ' : ''}went for ${bbStrikes(e)} on ${shortDate(e.date)}${list.some((x) => x.account !== e.account) ? ` in ${e.account}` : ''}.` }));
+      const sub = [isNum(e.price) ? `It trades at ${price(e.price)} now, ${bbVsText(vs, e.strike)}.` : '', e.premium > 0 ? `The call paid you ${money(e.premium, 0)}.` : '',
+        e.probable ? 'The call finished in the money; your broker has not reported the assignment yet.' : ''].filter(Boolean).join(' ');
+      const ask = h('div', { class: 'acts' },
+        h('button', { class: 'btn primary', text: 'Yes, get them back', onclick: () => answer(true) }),
+        h('button', { class: 'btn', text: 'No, let them go', onclick: () => answer(false) }));
+      const answer = async (yes) => {
+        ask.querySelectorAll('button').forEach((b) => { b.disabled = true; });
+        try {
+          const r = await bbPost({ action: 'answer', key: e.key, yes });
+          answered(e);
+          if (!yes) { fill(el, top, h('p', { class: 'dim bbdone', text: 'Let go. Change your mind any time under Called away lately on the Options page.' })); return; }
+          const plan = { ...r.plan };
+          fill(el, top, h('p', { class: 'bbdone', text: `Getting ${e.symbol} back. Each week’s menu pitches cash-secured puts on it until one is assigned. Strikes:` }), bbModes(plan),
+            h('div', { class: 'acts' }, h('button', { class: 'btn small', text: 'See this week’s puts', onclick: () => { close(false); go('/options'); } })));
+        } catch (er) { ask.querySelectorAll('button').forEach((b) => { b.disabled = false; }); alert(er.message); }
+      };
+      fill(el, top, sub ? h('p', { class: 'dim', text: sub }) : null, h('p', { class: 'bbq', text: 'Want them back?' }), ask);
+      return el;
+    };
+    fill(box, h('h2', { id: 'bbTitle', text: list.length > 1 ? 'Shares called away' : `${list[0].symbol} shares called away` }),
+      h('p', { class: 'dim', text: 'A covered call was assigned. If you want the shares back, Basis pitches cash-secured puts on the stock each week, ideally under the price they went for, and you keep the premium until one is assigned.' }),
+      ...list.map(item), h('div', { class: 'bbfoot' }, foot));
+    document.body.append(back, box);
+    back.addEventListener('click', () => close(left.size > 0));
+    document.addEventListener('keydown', esc, true);
+    const first = box.querySelector('.btn.primary'); if (first) first.focus();
+  }
+
+  async function fillBuyback(sec, again) {
+    const d = await api('/api/buyback').catch((e) => ({ error: e.message }));
+    if (!sec.isConnected) return;
+    if (d.error) { sec.hidden = false; fill(sec, card('Getting shares back', h('div', { class: 'alert bad', text: d.error }))); return; }
+    const plans = d.plans || [], recent = d.recent || [];
+    sec.hidden = !plans.length && !recent.length;
+    if (sec.hidden) return;
+    const boxes = plans.map((p) => bbPlan(p, again));
+    const later = recent.length ? h('div', { class: 'bblater' }, h('div', { class: 'osub' }, h('h3', { text: 'Called away lately' }), h('em', { text: `the last ${d.list_days} days` })),
+      h('div', { class: 'rows' }, recent.map((e) => {
+        const vs = bbVs(e.price, e.strike);
+        const go2 = h('button', { class: 'btn small', text: e.answer === 'yes' ? 'Start again' : 'Get them back', onclick: async (ev) => { ev.target.disabled = true; try { await bbPost({ action: 'answer', key: e.key, yes: true }); again(); } catch (er) { ev.target.disabled = false; alert(er.message); } } });
+        return h('div', { class: 'row' },
+          h('div', { class: 'l' }, h('div', {}, h('b', { class: 'sym', text: e.symbol }), h('span', { class: 'faint', text: ` ${qty(e.shares)} shares at ${bbStrikes(e)}` })),
+            fsub(`${e.probable ? 'Probably called away' : 'Called away'} ${shortDate(e.date)}${isNum(e.price) ? `, now ${price(e.price)} (${bbVsText(vs, e.strike)})` : ''}${e.answer === 'no' ? '. You let them go.' : e.answer === 'yes' ? '. You stopped getting them back.' : ''}`)),
+          h('div', { class: 'r' }, go2));
+      }))) : null;
+    fill(sec, h('div', { class: 'card' }, ht('Getting shares back'),
+      plans.length ? null : h('p', { class: 'dim', style: 'margin:0 0 12px;font-size:13.5px', text: 'Shares a covered call took. Say you want them back and the menu pitches cash-secured puts on the stock each week until one is assigned.' }),
+      ...boxes, later));
+    const mn = await getMenu();
+    if (!sec.isConnected) return;
+    boxes.forEach((b) => b.fillPuts && b.fillPuts(mn));
+  }
+
+  function bbPlan(p, again) {
+    const done = p.status === 'back';
+    const box = h('div', { class: 'bbplan' });
+    const vs = bbVs(p.price, p.strike);
+    const stop = h('button', { class: 'btn small', text: done ? 'Clear' : 'Stop', title: done ? 'Take it off the page' : 'Stop pitching puts for it', onclick: async () => {
+      if (!done && !window.confirm(`Stop pitching puts to get ${p.symbol} back?`)) return;
+      stop.disabled = true;
+      try { await bbPost({ action: 'stop', symbol: p.symbol }); again(); } catch (er) { stop.disabled = false; alert(er.message); }
+    } });
+    const tag = done ? h('span', { class: 'tag good', text: 'Back in' }) : p.status === 'part' ? h('span', { class: 'tag est', text: `${qty(p.back)} of ${qty(p.shares)} back` }) : h('span', { class: 'tag', text: 'Waiting for a put to be assigned' });
+    const kids = [h('div', { class: 'bbhead' }, h('div', { class: 'bbname' }, h('b', { class: 'sym', text: p.symbol }), tag), stop),
+      h('div', { class: 'mstrip' },
+        p.strikes && p.strikes.length > 1 ? mcell('Went for', price(p.avg_strike || p.strike), '', `average of ${p.strikes.length} strikes, ${shortDate(p.called)}, ${qty(p.shares)} shares`)
+          : mcell('Went for', price(p.strike), '', `${shortDate(p.called)}, ${qty(p.shares)} shares`),
+        mcell('Price now', isNum(p.price) ? price(p.price) : '-', '', bbVsText(vs, p.strike)),
+        mcell('Put premium since', money(p.collected, 0), p.collected ? tone(p.collected) : '', `${p.puts_closed.length} closed${p.puts_open.length ? `, ${p.puts_open.length} open` : ''}`),
+        mcell('Back so far', `${qty(p.back)} of ${qty(p.shares)}`, '', !p.back ? 'none yet' : p.via_put >= p.back - 1e-6 ? 'from puts' : p.via_put > 0 ? 'from puts and buys' : 'bought'))];
+    if (done) {
+      const lower = p.per_share >= 0;
+      const many = p.strikes && p.strikes.length > 1;
+      kids.push(h('p', { class: 'bbresult', text: `Back in on ${shortDate(p.done_on)}: ${qty(p.back)} shares at ${price(p.avg_back)}${p.back > 100 ? ' on average' : ''}. They went for ${price(p.avg_strike || p.strike)}${many ? ' on average' : ''}, so they came back ${price(Math.abs(p.per_share))} a share ${lower ? 'lower' : 'higher'}, and the puts paid ${money(p.kept, 0)} while you waited: ${smoney(p.round_trip, 0)} on the round trip.` }));
+      fill(box, ...kids);
+      return box;
+    }
+    const puts = h('div', { class: 'bbputs' }, h('div', { class: 'loading', text: 'Reading the option chain' }));
+    kids.push(h('div', { class: 'bbset' }, h('span', { class: 'faint', text: 'Strikes' }), bbModes(p, again)), puts);
+    if (p.puts_open.length) kids.push(h('p', { class: 'faint bbopen', text: 'Open now: ' + p.puts_open.map((o) => `${price(o.strike)} put ${shortDate(o.expiry)}${o.qty > 1 ? ` x${qty(o.qty)}` : ''}, sold for ${money(o.premium, 0)}`).join('; ') + '.' }));
+    fill(box, ...kids);
+    box.fillPuts = (mn) => {
+      if (mn.error) { fill(puts, h('div', { class: 'alert bad', text: mn.error })); return; }
+      const b = (mn.buyback || {})[p.symbol] || { rows: [], note: 'Not in this menu yet. Refresh chains to build it again.' };
+      const pick = { closest: 'best odds', support: 'at support' };
+      fill(puts, b.rows.length ? h('div', { class: 'opt-table' }, table([
+        { label: 'Put', get: (r) => h('div', {}, h('span', { class: 'sym', text: price(r.strike) }), fsub(`${shortDate(r.expiry)}${r.contracts > 1 ? ` x${r.contracts}` : ''}, ${r.pick === 'longer' ? `${r.days} days` : pick[r.pick]}`)) },
+        { label: 'Premium', r: true, get: (r) => h('div', {}, h('div', { text: price(r.premium) }), h('span', { class: 'tag ' + (r.premium_kind === 'quote' ? '' : 'est'), text: r.premium_kind })) },
+        { label: 'Per week', r: true, get: (r) => h('div', {}, h('div', { text: pct(r.week, 2) }), fsub(`${money(r.credit, 0)} on ${money(r.collateral * r.contracts, 0)}`)) },
+        { label: 'Chance', r: true, m: true, get: (r) => (isNum(r.delta) ? pct(r.delta, 0) : '-') },
+        { label: 'If assigned', r: true, get: (r) => h('div', {}, h('div', { text: price(r.net) }), fsub(isNum(r.vs_sold) ? (r.vs_sold < 0 ? `${pct(-r.vs_sold, 1)} under` : `${pct(r.vs_sold, 1)} over`) : '')) },
+        { label: 'Why', cls: () => 'why', sort: false, get: (r) => r.reason }], b.rows)) : null,
+        b.note ? h('p', { class: 'dim', style: 'margin:8px 0 0;font-size:13.5px', text: b.note }) : null);
+    };
+    return box;
   }
   function wheelRow(t, multi) {
     const open = !t.end;
@@ -4083,6 +4247,7 @@
           h('button', { class: 'btn small danger', text: 'Remove', onclick: async () => { await api('/api/push/remove', { json: { id: v.id } }); notifCard(box); } }))))) : null,
       h('div', { class: 'form', style: 'margin-top:10px' },
         chk('monday_menu', 'The options menu, Monday at 9:45 (Eastern)'),
+        ST.model && ST.model.sells_options ? chk('called_away', 'Shares called away (asks if you want them back)') : null,
         h('div', { class: 'line' }, chk('margin', 'Margin cushion under'), thr),
         h('div', { class: 'line' }, h('span', { style: 'font-size:14px', text: 'A day up or down more than' }), mv, h('span', { style: 'font-size:14px', text: '%' }))),
       d.macro.length ? h('p', { class: 'note', text: 'Coming Fed meetings (the menu warns that week): ' + d.macro.filter((x) => x.label === 'FOMC decision').map((x) => shortDate(x.d)).join(', ') + '. CPI and jobs days go in the rules box.' }) : null);

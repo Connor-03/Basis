@@ -82,7 +82,7 @@ class Menu:
                 best = d
         return best
 
-    def build(self, model, quotes, prices, rules=None):
+    def build(self, model, quotes, prices, rules=None, buyback=None):
         rules = {**DEFAULT_RULES, **(rules or {})}
         sym_rules = {**DEFAULT_RULES['symbols'], **(rules.get('symbols') or {})}
         today = eastern_now().date()
@@ -246,7 +246,8 @@ class Menu:
                                                     f"{'a credit' if net >= 0 else 'a cost'} of ${abs(net) * 100 * n:,.0f}"})
 
         # ---- cash-secured puts at support -------------------------------------------------------------------
-        watch = list(dict.fromkeys(rules.get('watch') or []))
+        back_syms = {p['symbol'] for p in buyback or ()}
+        watch = [s for s in dict.fromkeys(rules.get('watch') or []) if s not in back_syms]      # those get their own puts below
         for sym in watch:
             rule = sym_rules.get(sym, {})
             if rule.get('no_puts'):
@@ -306,6 +307,89 @@ class Menu:
                              'support_name': near[1], 'meets_target': bool(hit)}))
         puts.sort(key=lambda x: (x['setup'] != 'at support', not x['meets_target'], -(x['return_pct'] or 0)))
 
+        # ---- getting called-away shares back (fin/buyback.py) ----------------------------------------------------
+        # A put here is meant to be assigned: the highest strike the plan allows pays the most and is the likeliest to
+        # bring the shares back; a strike at support is a cheaper way in; a 30-45 day put pays while waiting when the
+        # price is far above the plan's limit.
+        back = {}
+        for plan in buyback or ():
+            sym = plan['symbol']
+            out = back[sym] = {'rows': [], 'note': None}
+            tch = tech(sym)
+            s = (quotes.get(sym) or {}).get('regularMarketPrice') or (tch or {}).get('px') or plan.get('price')
+            if not s:
+                out['note'] = 'No price for it yet. The puts show once one comes in.'
+                continue
+            n = plan['to_sell']
+            if n <= 0:
+                held = ', '.join(f"{o['strike']:g} put {o['expiry'][5:].replace('-', '/')}" for o in plan['puts_open'])
+                out['note'] = f"Your open puts cover it ({held}). Nothing more to sell until they finish."
+                continue
+            cap = plan['cap']
+            top = s if cap is None else min(cap, s)           # never in the money: the premium would be mostly the gap
+            sold = plan.get('strike')
+            limit = None if cap is None else f"your ${cap:g} limit" if plan['mode'] == 'max' else f"the ${cap:g} the shares went for"
+            er = earnings_inside(sym)
+            notes = []
+            if er:
+                notes.append(f"earnings {er.month}/{er.day} before Friday: more premium, and a bigger gap either way")
+            if tch and s < tch['lo60']:
+                notes.append('at a new 60-day low')
+
+            def pitch(o, prem, pk, delta, iv, bid, ask, exp, kind, why):
+                days = max((exp - today).days, 1)
+                net = o['strike'] - prem
+                q = []
+                if bid and ask and (ask - bid) / ((ask + bid) / 2) > 0.25:
+                    q.append('wide bid/ask, start near the middle')
+                if (o.get('openInterest') or 0) < 10:
+                    q.append('few contracts open')
+                return row(sym, 'P', o, exp, s, prem, pk, delta, iv, o['strike'] * 100, n, '; '.join([why] + q + notes),
+                           {'pick': kind, 'net': net, 'vs_sold': net / sold - 1 if sold else None, 'days': days if kind == 'longer' else None,
+                            'quality': q})
+
+            try:
+                ch = self._chain(sym, fri)
+            except Exception as e:
+                out['note'] = f'Chain unavailable ({str(e)[:40]}).'
+                continue
+            weekly = None
+            if ch:
+                pp = [(o, *price_of(o, s, 'P', t_years)) for o in ch['puts'] if o['strike'] <= top * 1.0005]
+                pp = [x for x in pp if x[1] and x[1] >= 0.02]
+                if pp:
+                    weekly = max(pp, key=lambda x: x[0]['strike'])
+                    under = 1 - weekly[0]['strike'] / s
+                    out['rows'].append(pitch(*weekly, fri, 'closest', 'the strike nearest today’s price' if limit is None
+                                             else f"the highest strike at or under {limit}" + (f", {under * 100:.1f}% under today’s price" if under > 0.005 else '')))
+                    levels = [(v, nm) for v, nm in [((tch or {}).get('sma50'), '50-day average'), ((tch or {}).get('sma200'), '200-day average'),
+                                                    ((tch or {}).get('lo20'), 'swing low'), ((tch or {}).get('lo60'), '60-day swing low')]
+                              if v and v <= min(top, s) * 1.001]
+                    if levels:
+                        lv, nm = max(levels, key=lambda x: x[0])
+                        sup = max((x for x in pp if x[0]['strike'] <= lv * 1.002), key=lambda x: x[0]['strike'], default=None)
+                        if sup and sup[0]['strike'] < weekly[0]['strike']:
+                            out['rows'].append(pitch(*sup, fri, 'support', f"at the {nm} (${lv:.2f}): a cheaper way back in"))
+                else:
+                    out['note'] = f"Nothing bid at or under {limit or 'today’s price'} for {fri.month}/{fri.day}."
+            else:
+                out['note'] = f'No {fri.month}/{fri.day} weekly expiry.'
+            # when the weekly pays little (the price is well above the limit), a month out pays more while waiting
+            if weekly is None or weekly[1] * 100 / (weekly[0]['strike'] * 100) < lo / 2:
+                try:
+                    exp = self._expiry_near(sym, 28, 50, today)
+                    ch2 = self._chain(sym, exp) if exp else None
+                except Exception:
+                    ch2 = None
+                if ch2:
+                    ty = max((exp - today).days, 1) / 365.0
+                    lp = [(o, *price_of(o, s, 'P', ty)) for o in ch2['puts'] if o['strike'] <= top * 1.0005]
+                    lp = [x for x in lp if x[1] and x[1] >= 0.05]
+                    if lp:
+                        o = max(lp, key=lambda x: x[0]['strike'])
+                        out['rows'].append(pitch(*o, exp, 'longer', f"{(exp - today).days} days: pays more while waiting for a pullback to ${o[0]['strike']:g}"))
+                        out['note'] = None
+
         # margin cushion and what a 10% move in the biggest holding does to it
         cushion = None
         if model.get('margin'):
@@ -323,4 +407,4 @@ class Menu:
             notes.append('Market is closed, so quotes are the last bid/ask or estimates from IV. Check your broker\'s mid before selling.')
         return {'generated': datetime.now().isoformat(timespec='seconds'), 'expiry': fri.isoformat(), 'market': state,
                 'target': [rules['target_low'], rules['target_high']], 'calls': calls, 'puts': puts, 'long': longs,
-                'skips': skips, 'notes': notes, 'cushion': cushion, 'macro': macro}
+                'skips': skips, 'notes': notes, 'cushion': cushion, 'macro': macro, 'buyback': back}

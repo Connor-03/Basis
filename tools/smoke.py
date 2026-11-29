@@ -254,11 +254,81 @@ def crystal_math():
     shutil.rmtree(folder, ignore_errors=True)
 
 
+def buyback_math():
+    """Getting called-away shares back, offline: a call-away is asked about once, a yes starts a plan, puts sold since
+    count toward it, puts assigned and 100-share buys bring the shares back, and the menu never pitches a put above the
+    price they went for (or above today's price)."""
+    import tempfile
+    from datetime import datetime, timezone
+    from fin import buyback, db as fdb, options
+    folder = tempfile.mkdtemp(prefix='basis-buyback-')
+    d = fdb.DB(os.path.join(folder, 'b.db'))
+    d.set_setting('sells_options', True)
+    call_row = lambda k: {'date': '2026-11-20', 'key': f'ABC 2026-11-20 C {k}', 'underlying': 'ABC', 'qty': 1.0, 'pnl': 120.0,
+                          'premium': 120.0, 'how': 'assignment (in stock basis)', 'known': True, 'short': True, 'right': 'C'}
+    acct = {'id': 1, 'name': 'Brokerage', 'options': [], 'opt_realized': [call_row(50), call_row(52)],
+            'trades': [{'date': '2026-11-20', 'symbol': 'ABC', 'side': 'sell', 'qty': 100, 'price': k, 'amount': 100 * k, 'sub': 'assignment'} for k in (50, 52)]}
+    model = {'accounts': [acct]}
+    pend = buyback.pending(d, model, '2026-11-25')
+    ok(len(pend) == 1 and pend[0]['contracts'] == 2 and pend[0]['strike'] == 50 and pend[0]['avg_strike'] == 51,
+       'two calls assigned the same day are one call-away: 200 shares, lowest strike $50, average $51')
+    ok(not buyback.pending(d, model, '2026-12-31'), 'an old call-away is not asked about')
+    buyback.answer(d, model, pend[0]['key'], True, '2026-11-25')
+    plan = buyback.active(d, model, '2026-11-25')[0]
+    ok(not buyback.pending(d, model, '2026-11-25') and plan['mode'] == 'below' and plan['cap'] == 50 and plan['to_sell'] == 2,
+       'a yes is asked once and starts a plan: puts at or under $50, two to sell')
+    acct['options'].append({'key': 'ABC 2026-11-27 P 48', 'underlying': 'ABC', 'right': 'P', 'strike': 48.0, 'expiry': '2026-11-27',
+                            'qty': -1.0, 'cost': -90.0, 'pnl': 40.0, 'quoted': True, 'status': 'open'})
+    ok(buyback.active(d, model, '2026-11-25')[0]['to_sell'] == 1, 'an open put on it counts toward the plan')
+    acct['options'].clear()
+    acct['opt_realized'].append({'date': '2026-11-27', 'key': 'ABC 2026-11-27 P 48', 'underlying': 'ABC', 'qty': 1.0, 'pnl': 90.0,
+                                 'premium': 90.0, 'how': 'assignment (in stock basis)', 'known': True, 'short': True, 'right': 'P', 'opened': '2026-11-23'})
+    acct['trades'] += [{'date': '2026-11-27', 'symbol': 'ABC', 'side': 'buy', 'qty': 100, 'price': 48, 'amount': -4800, 'sub': 'assignment'},
+                       {'date': '2026-12-01', 'symbol': 'ABC', 'side': 'buy', 'qty': 10, 'price': 47, 'amount': -470, 'sub': None}]
+    p = buyback.plans(d, model, '2026-12-02')[0]
+    ok(p['status'] == 'part' and p['back'] == 100 and p['via_put'] == 100 and p['kept'] == 90,
+       'an assigned put brings 100 back; a 10-share buy does not count')
+    acct['trades'].append({'date': '2026-12-04', 'symbol': 'ABC', 'side': 'buy', 'qty': 100, 'price': 47, 'amount': -4700, 'sub': None})
+    p = buyback.plans(d, model, '2026-12-05')[0]
+    ok(p['status'] == 'back' and p['avg_back'] == 47.5 and p['round_trip'] == 790 and not buyback.active(d, model, '2026-12-05'),
+       f"a 100-share buy finishes it: back at $47.50 against $51, {p['round_trip']:+.0f} with the put premium")
+    ok(not buyback.plans(d, model, '2027-02-01'), 'a finished plan leaves the page after 30 days')
+    try:
+        buyback.set_mode(d, 'ABC', 'max', 0)
+        bad = False
+    except ValueError:
+        bad = True
+    ok(bad and buyback.set_mode(d, 'ABC', 'any')['mode'] == 'any', 'a strike limit must be a price; any strike has no limit')
+
+    fri = options.target_friday()
+    ts = int(datetime(fri.year, fri.month, fri.day, tzinfo=timezone.utc).timestamp())
+
+    class Chains:
+        def options(self, sym, exp=None):
+            puts = [{'strike': float(k), 'bid': 0.4 + (k - 45) * 0.3, 'ask': 0.5 + (k - 45) * 0.3, 'impliedVolatility': 0.5,
+                     'openInterest': 500, 'contractSymbol': f'ABC{k}'} for k in range(45, 56)]
+            return {'expirations': [ts], 'expiration': ts, 'calls': [], 'puts': puts}
+
+    class Bars:
+        bars = {}
+    menu = options.Menu(Chains(), d)
+    base = {'positions': [], 'options': {'open': []}, 'margin': []}
+    plan = {'symbol': 'ABC', 'mode': 'below', 'cap': 50.0, 'strike': 50.0, 'to_sell': 2, 'puts_open': [], 'price': None}
+    top = lambda px, pl: menu.build(base, {'ABC': {'regularMarketPrice': px}}, Bars(), {'watch': ['ABC']}, [pl])['buyback']['ABC']['rows'][0]
+    r1, r2, r3 = top(53, plan), top(48.6, plan), top(53, {**plan, 'mode': 'any', 'cap': None})
+    ok(r1['strike'] == 50 and r1['contracts'] == 2 and r2['strike'] == 48 and r3['strike'] == 53,
+       f"the menu pitches the highest strike allowed: $50 at a $53 price, $48 at $48.60, $53 with any strike")
+    built = menu.build(base, {'ABC': {'regularMarketPrice': 53}}, Bars(), {'watch': ['ABC']}, [plan])
+    ok(not any(x['symbol'] == 'ABC' for x in built['puts'] + built['skips']), 'and keeps it out of the regular put list')
+    shutil.rmtree(folder, ignore_errors=True)
+
+
 def main():
     estimates()
     stocks()
     congress_math()
     crystal_math()
+    buyback_math()
     stage = os.path.abspath(sys.argv[sys.argv.index('--stage') + 1]) if '--stage' in sys.argv else None
     if not stage:                                       # no built files handed over: build them now
         from tools import build_release
@@ -319,7 +389,7 @@ def main():
         ok(all(not a['gaps']['shares'] for a in m['accounts']), 'share counts match the broker')
         types = {p.get('type') for p in m['positions']}
         ok('Bitcoin & Equivalents' in types and 'Crypto & Equivalents' in types, 'Bitcoin and crypto are grouped on their own')
-        for p in ('/api/setup', '/api/snaptrade', '/api/agent', '/api/update', '/api/doom?brief=1', '/api/euphoria?brief=1', '/api/dip', '/api/activity', '/api/stocks', '/api/crystal'):
+        for p in ('/api/setup', '/api/snaptrade', '/api/agent', '/api/update', '/api/doom?brief=1', '/api/euphoria?brief=1', '/api/dip', '/api/activity', '/api/stocks', '/api/crystal', '/api/buyback'):
             ok(call(p, timeout=120)[0] == 200, f'{p} answers')
         ok(call('/api/congress', timeout=60)[0] == 200, '/api/congress answers')
         code, st = call('/api/stock?s=VOO', timeout=120)

@@ -31,6 +31,7 @@ data in the background.
 | `fin/intraday.py` | Live, 1D and 1W chart series |
 | `fin/estimate.py` | Overnight estimates: each holding's model against index futures, Bitcoin and Ether, and its estimated price while stock prices are paused |
 | `fin/options.py` | The weekly options menu |
+| `fin/buyback.py` | Getting called-away shares back: call-aways from the option history, the once-only question, each stock's plan and whether the shares are back |
 | `fin/wheel.py` | Wheel trades: an assigned put, the contracts sold on its shares and the shares themselves, as one trade; the Selling options switch |
 | `fin/doom.py` | The Doom score, its cycles, each day's highest and lowest reading |
 | `fin/dip.py` | The Doom dashboard's dip ranking per stock |

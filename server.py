@@ -22,7 +22,7 @@ sys.path.insert(0, HERE)
 from fin import paths  # noqa: E402
 
 paths.ensure()
-from fin import agent, analytics, congress, crystal, dip, doom, estimate, euphoria, imports, intraday, m2, macro, market, moves, options, push, reconcile, snaptrade, stock, sync, update, valuation, warchest, wheel  # noqa: E402
+from fin import agent, analytics, buyback, congress, crystal, dip, doom, estimate, euphoria, imports, intraday, m2, macro, market, moves, options, push, reconcile, snaptrade, stock, sync, update, valuation, warchest, wheel  # noqa: E402
 from fin.db import DB  # noqa: E402
 
 DESKTOP = paths.MODE == 'desktop'
@@ -49,7 +49,7 @@ db.x('CREATE TABLE IF NOT EXISTS daily(d TEXT PRIMARY KEY, net_worth REAL, accou
 db.x('CREATE TABLE IF NOT EXISTS live_points(ts REAL PRIMARY KEY, value REAL NOT NULL, session TEXT)')
 if 'loan' not in {r['name'] for r in db.q('PRAGMA table_info(live_points)')}:
     db.x('ALTER TABLE live_points ADD COLUMN loan REAL')     # the margin loan at that moment, for the Assets chart
-ALERT_DEFAULTS = {'monday_menu': True, 'margin': True, 'margin_threshold': 2000, 'big_move_pct': 5.0, 'doom': True}
+ALERT_DEFAULTS = {'monday_menu': True, 'margin': True, 'margin_threshold': 2000, 'big_move_pct': 5.0, 'doom': True, 'called_away': True}
 STATE = {'started': time.time(), 'data_v': 1, 'quote_v': 0, 'model': None, 'model_key': None, 'model_at': 0, 'menu': None, 'menu_at': 0,
          'sync': {}, 'errors': [], 'seen': time.time()}
 JOB = {'running': False, 'step': '', 'error': None, 'done': False, 'waiting': False, 'skip': False}       # the first sync after linking a brokerage
@@ -120,10 +120,35 @@ def menu(force=False):
     rules['macro_labels'] = {x['d']: x['label'] for x in auto}
     watch = rules.get('watch') or options.DEFAULT_RULES['watch']
     q = quotes_now()
-    prices = analytics.Prices(db, set(watch) | {p['symbol'] for p in m['positions']})
-    STATE['menu'] = MENU.build(m, q, prices, rules)
-    STATE['menu_at'] = time.time()
-    return STATE['menu']
+    back = buyback.active(db, m, m['today'], price_now) if m.get('sells_options') else []
+    prices = analytics.Prices(db, set(watch) | {p['symbol'] for p in m['positions']} | {b['symbol'] for b in back})
+    v = STATE.get('menu_v', 0)
+    built = MENU.build(m, q, prices, rules, back)
+    if STATE.get('menu_v', 0) == v:                  # not when a buy-back answer came in while the chains were read
+        STATE['menu'], STATE['menu_at'] = built, time.time()
+    return built
+
+
+def price_now(sym):
+    """Today's price of any symbol: the holding's live price, else the quote, else the last daily close."""
+    m = STATE['model']
+    p = next((x['price'] for x in (m or {}).get('positions') or () if x['symbol'] == sym and x.get('price')), None)
+    if p:
+        return p
+    q = (quotes_now().get(sym) or {}).get('regularMarketPrice')
+    if q:
+        return q
+    r = db.one('SELECT close FROM prices WHERE symbol=? ORDER BY d DESC LIMIT 1', (sym,))
+    return r['close'] if r else None
+
+
+def buyback_state(m):
+    """The Options page's Getting shares back card: plans, recent call-aways and the ones still to ask about."""
+    if not m.get('sells_options'):
+        return {'on': False, 'plans': [], 'recent': [], 'pending': []}
+    today = m['today']
+    return {'on': True, 'plans': buyback.plans(db, m, today, price_now), 'recent': buyback.recent(db, m, today, price_now),
+            'pending': buyback.pending(db, m, today, price_now), 'ask_days': buyback.ASK_DAYS, 'list_days': buyback.LIST_DAYS}
 
 
 def wheel_trades():
@@ -141,7 +166,8 @@ def needed_symbols():
     watch = list(dict.fromkeys((rules.get('watch') or options.DEFAULT_RULES['watch']) + doom_watch()))
     held = [p['symbol'] for p in m['positions']] + [x['symbol'] for x in m['manual'] if x.get('symbol')]
     occ = [o['occ'] for o in m['options']['open'] if o.get('status') == 'open']
-    return m, sorted(set(m['symbols_needed']) | set(watch)), held + watch + occ + analytics.BENCH + analytics.EXTRA + ['^TNX'] + list(estimate.FACTORS)
+    back = buyback.symbols(db, m, m['today']) if m.get('sells_options') else []
+    return m, sorted(set(m['symbols_needed']) | set(watch) | set(back)), held + watch + back + occ + analytics.BENCH + analytics.EXTRA + ['^TNX'] + list(estimate.FACTORS)
 
 
 def doom_watch():
@@ -607,10 +633,19 @@ def alerts(m, session, et):
         puts = [f"{r['symbol']} {r['strike']:g}P {r['return_pct'] * 100:.1f}%" for r in mn['puts'] if r.get('meets_target')][:3]
         calls = [f"{r['symbol']} {r['strike']:g}C {r['return_pct'] * 100:.1f}%" for r in mn['calls'] if r.get('pick') == 'target'][:3]
         waits = sorted({x['symbol'] for x in mn['skips'] if 'wait' in x['reason'].lower()})
-        body = '; '.join(filter(None, [('Puts: ' + ', '.join(puts)) if puts else '', ('Calls: ' + ', '.join(calls)) if calls else '',
+        back = [f"{s} {v['rows'][0]['strike']:g}P" for s, v in (mn.get('buyback') or {}).items() if v['rows']]
+        body = '; '.join(filter(None, [('To get back: ' + ', '.join(back)) if back else '', ('Puts: ' + ', '.join(puts)) if puts else '', ('Calls: ' + ', '.join(calls)) if calls else '',
                                         ('Wait: ' + ', '.join(waits[:5])) if waits else '', ' '.join(mn['notes'][:1]) if mn['macro'] else '']))
         push.once(db, 'menu:' + week, {'title': f"Options for Friday {mn['expiry'][5:].replace('-', '/')}",
                                         'body': body or 'Nothing passes your rules this week.', 'url': '/options', 'tag': 'menu'}, log=log)
+    # shares called away: ask whether to get them back (the Options page and a pop-up in the app ask too)
+    if cfg.get('called_away', True) and m.get('sells_options'):
+        for e in buyback.pending(db, m, today):
+            n = int(round(e['contracts']))
+            push.once(db, 'called:' + e['key'], {
+                'title': f"{e['symbol']} shares {'probably ' if e['probable'] else ''}called away at ${e['strike']:g}",
+                'body': f"{n * 100} shares {'probably ' if e['probable'] else ''}went for ${e['strike']:g} on {e['date'][5:].replace('-', '/')}. Want them back? Basis can pitch puts until they are.",
+                'url': '/options', 'tag': 'called'}, log=log)
     for mg in m['margin']:
         if cfg['margin'] and mg['debt'] > 0 and mg['excess'] < cfg['margin_threshold']:
             level = 'below' if mg['excess'] < 0 else 'thin'
@@ -1054,6 +1089,8 @@ class H(BaseHTTPRequestHandler):
                 return self._send(200, menu(force=qs.get('refresh') == '1'))
             if p == '/api/wheel':
                 return self._send(200, wheel_trades())
+            if p == '/api/buyback':
+                return self._send(200, buyback_state(model(stale_ok=True)))
             if p == '/api/activity':
                 return self._send(200, activity(qs))
             if p == '/api/symbol':
@@ -1206,6 +1243,7 @@ def slim(m):
     # accounts SnapTrade is still gathering history for: their holdings show from today until it is done
     out['snap_loading'] = [r['name'] for r in db.q('SELECT name, id FROM accounts WHERE NOT hidden AND id IN (SELECT account_id FROM snap_accounts)')
                            if snaptrade.still_loading(db, r['id'])]
+    out['called_away'] = buyback.pending(db, m, m['today'], price_now) if m.get('sells_options') else []
     wr = db.setting('wealth_rank', {}) or {}
     if wr.get('readings'):
         out['wealth_rank'] = {'readings': [{'as_of': d, **v} for d, v in sorted(wr['readings'].items())], 'checked': wr.get('checked')}
@@ -1565,7 +1603,7 @@ def post_action(p, b):
         return {'sent': n}
     if p == '/api/alerts':
         cur = {**ALERT_DEFAULTS, **(db.setting('alerts', {}) or {})}
-        for k in ('monday_menu', 'margin'):
+        for k in ('monday_menu', 'margin', 'called_away'):
             if k in b:
                 cur[k] = bool(b[k])
         for k in ('margin_threshold', 'big_move_pct'):
@@ -1702,6 +1740,22 @@ def post_action(p, b):
             log('estimate:', e)
         STATE['quote_v'] += 1
         return {'on': on}
+    if p == '/api/buyback':
+        m = model(stale_ok=True)
+        act, sym = b.get('action'), (b.get('symbol') or '').upper()
+        if act == 'answer':
+            plan = buyback.answer(db, m, b.get('key'), bool(b.get('yes')), m['today'], b.get('mode'), b.get('max'))
+            db.log(f"call-away {b.get('key')}: " + ('wants the shares back' if b.get('yes') else 'let them go'))
+        elif act == 'mode':
+            plan = buyback.set_mode(db, sym, b.get('mode'), b.get('max'))
+        elif act == 'stop':
+            plan = None
+            buyback.stop(db, sym)
+            db.log(f'stopped getting {sym} shares back')
+        else:
+            raise ValueError('unknown action')
+        STATE['menu'], STATE['menu_v'] = None, STATE.get('menu_v', 0) + 1
+        return {'ok': True, 'plan': plan}
     if p == '/api/sells-options':
         on = b.get('on')
         db.set_setting('sells_options', None if on is None else bool(on))

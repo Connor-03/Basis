@@ -59,7 +59,8 @@ folder yourself.
 - An Options dashboard: your open contracts and every contract you have closed, by month, by how it ended and by
   stock. Turn on Selling options (Data and settings) and it adds a weekly menu of covered calls and cash-secured puts
   by rules you set, plus wheel trades: a put that assigned you shares, the calls sold on them and what the shares did,
-  counted as one trade until they are sold.
+  counted as one trade until they are sold. When a covered call takes your shares, it asks whether you want them back
+  and pitches cash-secured puts on that stock each week until they are.
 - Analysis: Sharpe, drawdown, diversification, and letter grades.
 - Market: S&P 500 and Nasdaq-100 valuation, M2, the Doom score and its history.
 - The Doom dashboard with your war chest and liquidation line, the Euphoria dashboard, and the Assets dashboard.
