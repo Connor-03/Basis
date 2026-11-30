@@ -4993,7 +4993,8 @@
     return h('section', { class: 'block' }, h('div', { class: 'card' }, ht('Ways to pay less'),
       h('div', { class: 'mstrip', style: 'margin-bottom:6px' },
         mcell('Could save this year', money(p.combined, 0), p.combined > 0.5 ? 'up' : '', 'every move marked this year, done together'),
-        mcell('Less tax later', money(later, 0), later > 0.5 ? 'up' : '', 'from gains taken at 0% now'),
+        later > 0.5 ? mcell('Less tax later', money(later, 0), 'up', 'from gains taken at 0% now')
+          : mcell('Losses to carry forward', money(p.carry_all, 0), '', 'past this year, if you sold every loss listed'),
         mcell('Gains you are sitting on', smoney(sellAll, 0), tone(sellAll), p.sell_all >= 0 ? `selling it all adds ${money(p.sell_all, 0)} of tax` : `selling it all takes ${money(-p.sell_all, 0)} off the bill`),
         mcell('Next deadline', dated.length ? shortDate(dated[0].by) : '-', '', dated.length ? dated[0].title : 'nothing due')),
       mv.length ? h('div', { class: 'tmoves' }, mv.map((x) => taxMove(x, d)))
