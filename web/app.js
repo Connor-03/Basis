@@ -2032,7 +2032,7 @@
     const kindTag = (r) => h('span', { class: 'tag ' + (r.premium_kind === 'quote' ? '' : 'est'), text: r.premium_kind });
     const free = (mn.cash || []).filter((a) => a.free >= 1);
     const cols = [
-      { label: 'Stock', get: (r) => h('div', {}, h('span', { class: 'sym', text: r.symbol }), fsub((r.right === 'C' ? 'call' : 'put') + (r.contracts > 1 ? ` x${r.contracts}` : '') + (r.days ? `, ${shortDate(r.expiry)}` : '') + (r.account && free.length > 1 ? `, ${r.account}` : ''))) },
+      { label: 'Stock', get: (r) => h('div', {}, h('span', { class: 'sym', text: r.symbol }), fsub((r.right === 'C' ? 'call' : 'put') + (r.contracts > 1 ? ` x${r.contracts}` : '') + `, ${shortDate(r.expiry)}` + (r.account && free.length > 1 ? `, ${r.account}` : ''))) },
       { label: 'Strike', r: true, get: (r) => h('div', {}, h('div', { text: price(r.strike) }), fsub(`${spct(r.distance, 1)} from price`)) },
       { label: 'Premium', r: true, get: (r) => h('div', {}, h('div', { text: price(r.premium) }), kindTag(r)) },
       { label: 'Per week', r: true, get: (r) => h('div', {}, h('div', { text: pct(r.week, 2) }), fsub(`${money(r.credit, 0)} on ${money(r.collateral * r.contracts, 0)}`)) },
@@ -2060,7 +2060,7 @@
         { label: 'Buy put', r: true, get: (r) => `${price(r.put_strike)} @ ${price(r.put_premium)}` },
         { label: 'Net', r: true, cls: (r) => tone(r.credit), get: (r) => smoney(r.credit, 0) },
         { label: 'Why', cls: () => 'why', sort: false, get: (r) => r.reason }], collars)) : []),
-      h('p', { class: 'note', style: 'margin-top:14px', text: `Built ${new Date(mn.generated).toLocaleString()}. "quote" is the bid/ask middle, "estimate" is Black-Scholes from the chain's IV, "last" is the last trade. Check your broker's mid before selling.` }));
+      h('p', { class: 'note', style: 'margin-top:14px', text: `Built ${new Date(mn.generated).toLocaleString()}. "quote" is the bid/ask middle, "bid" is the bid when the spread is too wide to count on the middle, "estimate" is Black-Scholes from the volatility near the money (when the market is closed), "last" is the last trade. A contract nobody bids on is left out. Check your broker's mid before selling.` }));
     fill(skipBox, mn.skips.length ? moreList(mn.skips, 6, (rows) => h('div', { class: 'rows' }, rows.map((x) => h('div', { class: 'row skiprow' },
       h('div', { class: 'l' }, h('div', {}, h('b', { class: 'sym', text: x.symbol }), h('span', { class: 'faint', text: ` ${x.side}` })), fsub(x.reason))))), 'skips')
       : h('p', { class: 'dim', style: 'margin:0;font-size:13.5px', text: 'Nothing skipped this week.' }));

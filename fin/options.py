@@ -92,7 +92,7 @@ class Menu:
             return hit[1]
         base = self.cache.get((sym, None))
         if not base or time.time() - base[0] > max_age:
-            base = (time.time(), self.y.options(sym))
+            base = (time.time(), self._mark(self.y.options(sym)))
             self.cache[(sym, None)] = base
         if exp_date is None:
             return base[1]
@@ -100,8 +100,19 @@ class Menu:
         want = int(datetime(exp_date.year, exp_date.month, exp_date.day, tzinfo=timezone.utc).timestamp())
         if want not in exps:
             return None
-        ch = base[1] if base[1].get('expiration') == want else self.y.options(sym, want)
+        ch = base[1] if base[1].get('expiration') == want else self._mark(self.y.options(sym, want))
         self.cache[key] = (time.time(), ch)
+        return ch
+
+    @staticmethod
+    def _mark(ch):
+        """Give each contract its side's at-the-money implied volatility: the median within 10% of the price."""
+        px = ((ch or {}).get('quote') or {}).get('regularMarketPrice')
+        for side in ('calls', 'puts'):
+            ivs = sorted(o['impliedVolatility'] for o in (ch or {}).get(side) or ()
+                         if px and o.get('impliedVolatility') and 0.05 < o['impliedVolatility'] < 3 and abs(o['strike'] / px - 1) <= 0.10)
+            for o in (ch or {}).get(side) or ():
+                o['_atm'] = ivs[len(ivs) // 2] if ivs else None
         return ch
 
     def _expiries(self, sym):
@@ -158,13 +169,29 @@ class Menu:
             d = datetime.fromtimestamp(ts, timezone.utc).date()
             return d if today <= d <= fri else None
 
-        def price_of(opt, s, right, tyrs):
+        def price_of(opt, s, right, tyrs, buy=False):
+            """(premium, kind, delta, iv, bid, ask). Selling, a contract is worth the middle of bid and ask when the
+            spread is tight, its bid when the spread is wide, and nothing when nobody bids; buying, the middle or the
+            ask. With no quotes at all (market closed) it is estimated from the chain's at-the-money volatility: a far
+            strike that seldom trades carries an implied volatility in the hundreds of percent, which would price it
+            at dollars when it is worth pennies."""
             bid, ask, last = opt.get('bid') or 0, opt.get('ask') or 0, opt.get('lastPrice') or 0
             iv = opt.get('impliedVolatility') or 0
-            est, delta = bs(s, opt['strike'], tyrs, iv if iv > 0.05 else None, r, right)
+            atm = opt.get('_atm')
+            use = iv if iv > 0.05 else atm
+            if atm and use:
+                use = min(use, atm * 1.3)
+            elif use and use >= 3:
+                use = None                         # no sane volatility near the money to check it against
+            est, delta = bs(s, opt['strike'], tyrs, use if use and use > 0.05 else None, r, right)
             if bid > 0 and ask > 0:
-                return (bid + ask) / 2, 'quote', delta, iv, bid, ask
-            if est is not None and iv > 0.05:
+                mid = (bid + ask) / 2
+                if ask - bid <= max(0.10, 0.25 * mid):
+                    return mid, 'quote', delta, iv, bid, ask
+                return (ask, 'ask', delta, iv, bid, ask) if buy else (bid, 'bid', delta, iv, bid, ask)
+            if ask > 0:
+                return (ask, 'ask', delta, iv, bid, ask) if buy else (0.0, 'no bid', delta, iv, bid, ask)
+            if est is not None:
                 return est, 'estimate', delta, iv, bid, ask
             return last, 'last', delta, iv, bid, ask
 
@@ -212,10 +239,13 @@ class Menu:
                     underwater = basis is not None and s < basis
                     coll = s * 100
                     picks = []
+                    no_safe = False
                     if basis is not None:
                         safe = next((x for x in priced if x[0]['strike'] >= basis), None)
                         if safe:
                             picks.append(('safe', safe))
+                        else:
+                            no_safe = True                 # nothing at or over the cost pays anything this week
                     if not rule.get('calls_above_basis') or not underwater:
                         cands = [x for x in priced if (x[3] or 0) <= 0.35 and x[1] * 100 / coll >= lo
                                  and (not rule.get('calls_above_basis') or basis is None or x[0]['strike'] >= basis)]
@@ -230,6 +260,8 @@ class Menu:
                             why.append(f"at or above your ${basis:.2f} basis")
                         else:
                             why.append(f"{delta:.2f} delta" if delta else 'nearest to 0.28 delta')
+                            if no_safe:
+                                why.append(f"nothing bid at or above your ${basis:.2f} basis")
                         if ret < lo:
                             why.append(f"under the {rules['target_low']:g}% target")
                         lock = (o['strike'] - basis) * 100 * free if basis is not None and o['strike'] < basis else None
@@ -267,7 +299,7 @@ class Menu:
                                          {'strategy': 'call', 'days': (exp - today).days}))
                     # collar: sell ~0.25 delta call, buy ~0.20 delta put, same expiry
                     if weight >= 0.10:
-                        pp = [(o, *price_of(o, s, 'P', ty)) for o in ch2['puts'] if o['strike'] < s]
+                        pp = [(o, *price_of(o, s, 'P', ty, buy=True)) for o in ch2['puts'] if o['strike'] < s]
                         put = min(pp, key=lambda x: abs((x[3] or 0) - 0.20), default=None)
                         cl = min([x for x in pc if basis is None or x[0]['strike'] >= basis or not rule.get('calls_above_basis')],
                                  key=lambda x: abs((x[3] or 0) - 0.25), default=None)
@@ -276,7 +308,7 @@ class Menu:
                             longs.append({'symbol': sym, 'strategy': 'collar', 'expiry': exp.isoformat(), 'days': (exp - today).days,
                                           'call_strike': cl[0]['strike'], 'put_strike': put[0]['strike'], 'call_premium': cl[1],
                                           'put_premium': put[1], 'net': net, 'contracts': n, 'credit': net * 100 * n,
-                                          'premium_kind': 'quote' if cl[2] == put[2] == 'quote' else 'estimate',
+                                          'premium_kind': 'quote' if cl[2] in ('quote', 'bid') and put[2] in ('quote', 'ask') else 'estimate',
                                           'floor': put[0]['strike'] / s - 1, 'cap': cl[0]['strike'] / s - 1, 'price': s,
                                           'reason': f"{weight * 100:.0f}% of your stock value. Protects below ${put[0]['strike']:g} "
                                                     f"({(put[0]['strike'] / s - 1) * 100:.0f}%) and caps at ${cl[0]['strike']:g} for "
@@ -497,7 +529,7 @@ class Menu:
                 c0 = next((c for c in (cur or {}).get('calls') or () if abs(c['strike'] - oc['strike']) < 1e-6), None)
                 t0 = max(days, 0.5) / 365.0
                 if c0:
-                    close, ck = price_of(c0, s, 'C', t0)[:2]
+                    close, ck = price_of(c0, s, 'C', t0, buy=True)[:2]
                     if ck == 'quote' and c0.get('ask'):
                         item['close_ask'] = c0['ask'] * 100 * n
                 elif oc.get('mark'):

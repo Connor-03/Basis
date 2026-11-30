@@ -350,6 +350,18 @@ def buyback_math():
     wash = rows(cash(20000), 53, {**plan, 'loss': 760.0, 'wash_until': (fri + timedelta(days=10)).isoformat()})['rows']
     ok(any(r['pick'] == 'after_wash' and r['expiry'] > (fri + timedelta(days=10)).isoformat() for r in wash),
        'inside a wash sale window it also offers a put that expires after it')
+    class NoBid(Chains):
+        def options(self, sym, exp=None):
+            ch = super().options(sym, exp)
+            for o in ch['puts']:
+                if o['strike'] == 50:
+                    o['bid'], o['ask'], o['impliedVolatility'] = 0.0, 0.9, 4.5      # an ask, nobody bidding, a wild IV
+                if o['strike'] == 49:
+                    o['bid'], o['ask'] = 0.10, 0.60                              # a wide spread
+            return ch
+    nb = options.Menu(NoBid(), d).build(cash(20000), {'ABC': {'regularMarketPrice': 53}}, Bars(), {'watch': ['ABC']}, [plan])['buyback']['ABC']['rows'][0]
+    ok(nb['strike'] == 49 and nb['premium_kind'] == 'bid' and abs(nb['premium'] - 0.10) < 1e-9,
+       'a contract nobody bids on is never pitched; a wide spread counts the bid, not the middle')
     built = menu.build(cash(20000), {'ABC': {'regularMarketPrice': 53}}, Bars(), {'watch': ['ABC']}, [plan])
     ok(not any(x['symbol'] == 'ABC' for x in built['puts'] + built['skips']), 'and keeps it out of the regular put list')
     itm = cash(0)
