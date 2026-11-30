@@ -430,7 +430,7 @@ def refresh(db, model, yahoo, log=print):
             c.execute('DELETE FROM news WHERE at < ?', (now - KEEP_DAYS * 86400,))
         # pictures and opening lines for what could be shown (stories found once are not fetched again)
         b = build(db, model, {}, enrich_only=True)
-        need = [x for x in b if not x['done']][:160]
+        need = [x for x in b if not x['done']][:260]
         _enrich(db, need, nms)
         if IMG_DIR:                                    # the pictures of what will show, so the page opens with them
             page = build(db, model, {})
@@ -735,7 +735,7 @@ def build(db, model, quotes, enrich_only=False):
         market.append(gr)
 
     if enrich_only:                                  # what could be shown: the market's leaders and the top of your list
-        ids = list(dict.fromkeys([i for g in groups[:8] for i in g['_ids'][:3]] + [i for x in ranked[:70] for i in x['_ids'][:2]]))
+        ids = list(dict.fromkeys([i for g in groups[:8] for i in g['_ids'][:3]] + [i for x in ranked[:150] for i in x['_ids'][:3]]))
         got = {r['id']: r for r in rows}
         return [got[i] for i in ids if i in got]
 
