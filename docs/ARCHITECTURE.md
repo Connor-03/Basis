@@ -31,7 +31,8 @@ data in the background.
 | `fin/intraday.py` | Live, 1D and 1W chart series |
 | `fin/estimate.py` | Overnight estimates: each holding's model against index futures, Bitcoin and Ether, and its estimated price while stock prices are paused |
 | `fin/options.py` | The weekly options menu |
-| `fin/buyback.py` | Getting called-away shares back: call-aways from the option history, the once-only question, each stock's plan and whether the shares are back |
+| `fin/buyback.py` | Covered calls: in-the-money calls near expiry (keep or let go), call-aways and the once-only question, each stock's buy-back plan, wash sale windows, the record |
+| `fin/tax.py` | Taxes: the year's gains, options, wash sales, dividends and interest from the accounts, the federal and state return, the safe harbor, losses to take and gains about to turn long-term |
 | `fin/wheel.py` | Wheel trades: an assigned put, the contracts sold on its shares and the shares themselves, as one trade; the Selling options switch |
 | `fin/doom.py` | The Doom score, its cycles, each day's highest and lowest reading |
 | `fin/dip.py` | The Doom dashboard's dip ranking per stock |

@@ -269,6 +269,11 @@ def build(db, quotes, today=None, pending=True, hidden=False):
         sa = db.q('SELECT meta FROM snap_accounts WHERE account_id=?', (a['id'],))
         a['_linked'] = bool(sa)
         a['_broker_value'] = sum(((json.loads(x['meta'] or '{}').get('net_value') or {}).get('amount') or 0) for x in sa) or None
+        # the broker's own cash and buying power from the last sync (what can secure a cash-secured put)
+        snap = db.one('SELECT at, balances FROM snap_snapshots WHERE account_id=? ORDER BY id DESC LIMIT 1', (a['id'],)) if sa else None
+        bal = [b for b in json.loads((snap or {}).get('balances') or '[]') if ((b.get('currency') or {}).get('code') or 'USD') == 'USD']
+        a['_snapbal'] = {'at': snap['at'], 'cash': sum(b.get('cash') or 0 for b in bal),
+                         'buying_power': sum(b.get('buying_power') or 0 for b in bal) if any(b.get('buying_power') is not None for b in bal) else None} if bal else None
     profiles = {r['symbol']: json.loads(r['profile']) for r in db.q('SELECT symbol, profile FROM symbols WHERE profile IS NOT NULL')}
     maint_over = db.setting('maintenance', {}) or {}
     groups = type_groups(db)
@@ -765,7 +770,7 @@ def _account_now(a, rp, evs, prices, quotes, profiles, maint_over, today, openin
     equity = lmv + opt_value + cash
     acct = {
         'id': a['id'], 'name': a['name'], 'broker': a['broker'], 'kind': a['kind'], 'is_margin': bool(a['margin']),
-        'cash': cash, 'cash_confirmed': bool(db_balances(a)), 'balances': db_balances(a),
+        'cash': cash, 'cash_confirmed': bool(db_balances(a)), 'balances': db_balances(a), 'broker_balance': a.get('_snapbal'),
         'long_value': lmv, 'options_value': opt_value, 'equity': equity, 'day_change': day_change + opt_day,
         'ext_change': ext_change, 'ext_at': ext_at or None, 'ext_kind': ext_kind, 'est_change': est_change, 'est_at': est_at or None,
         'positions': positions, 'options': opts, 'gaps': _priced_gaps(rp.gap_list(), prices, today), 'replay': rp,

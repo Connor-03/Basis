@@ -59,8 +59,11 @@ folder yourself.
 - An Options dashboard: your open contracts and every contract you have closed, by month, by how it ended and by
   stock. Turn on Selling options (Data and settings) and it adds a weekly menu of covered calls and cash-secured puts
   by rules you set, plus wheel trades: a put that assigned you shares, the calls sold on them and what the shares did,
-  counted as one trade until they are sold. When a covered call takes your shares, it asks whether you want them back
-  and pitches cash-secured puts on that stock each week until they are.
+  counted as one trade until they are sold. When a covered call is about to take your shares it pitches rolls, and
+  once it has, it asks whether you want them back and pitches cash-secured puts on that stock each week until they
+  are. Every put is sized to what an account can secure.
+- Taxes: this year's federal and state tax on your investing, live from your brokers' activity (gains lot by lot,
+  options, wash sales, dividends, the safe harbor), with losses you could take and gains about to turn long-term.
 - Analysis: Sharpe, drawdown, diversification, and letter grades.
 - Market: S&P 500 and Nasdaq-100 valuation, M2, the Doom score and its history.
 - The Doom dashboard with your war chest and liquidation line, the Euphoria dashboard, and the Assets dashboard.

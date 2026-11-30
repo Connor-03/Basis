@@ -907,6 +907,16 @@ h1 .qhelp { width: 19px; height: 19px; font-size: 11.5px; vertical-align: 5px; }
 .bbresult { margin: 12px 0 0; font-size: 14px; line-height: 1.55; color: var(--body); }
 .bblater { margin-top: 16px; }
 .bblater .row .r .btn { font-family: var(--sans); }
+.bbwash { margin: 12px 0 0; font-size: 13.5px; color: #F3D9B5; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.bbitem .bbwash { margin-top: 8px; }
+.bbrolls { margin-top: 8px; }
+.bbrolls .row .r div { font-size: 13.5px; }
+.bbrec { margin-top: 16px; border-top: 1px solid var(--line-soft); padding-top: 12px; }
+.bbrec summary { cursor: pointer; font-size: 14px; color: var(--body); }
+.bbrec summary b { font-family: var(--mono); font-weight: 500; }
+.bbrec .opt-table { margin-top: 10px; }
+.bbcard + .card { margin-top: 18px; }
+.ocash { font-size: 12.5px; margin: 10px 0 0; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .osub { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 12px; margin: 20px 0 6px; }
 .osub h3 { margin: 0; font-size: 14.5px; }
 .osub em { font-style: normal; font-size: 12px; color: var(--faint); }
@@ -1018,3 +1028,18 @@ h1 .qhelp { width: 19px; height: 19px; font-size: 11.5px; vertical-align: 5px; }
   --cb-warn: var(--warn); --cb-radius: var(--radius); --cb-tip: var(--tip); }
 .cb-host .sec:first-child { margin-top: 0; }
 
+
+/* taxes: the return as lines, the settings form */
+.tlines { display: grid; gap: 0; }
+.tline { display: flex; justify-content: space-between; gap: 12px; padding: 7px 0; border-bottom: 1px solid var(--line-soft); font-size: 14px; color: var(--body); }
+.tline b { font-family: var(--mono); font-weight: 500; color: var(--text); white-space: nowrap; }
+.tline.tsub { color: var(--dim); font-size: 13px; padding-left: 14px; }
+.tline.tsub b { color: var(--dim); }
+.tline.total { color: var(--text); font-weight: 600; }
+.tline.total b { font-weight: 600; }
+.taxform .line { display: flex; gap: 12px; flex-wrap: wrap; }
+.taxform .line > .f { flex: 1; min-width: 150px; }
+.taxform input, .taxform select { width: 100%; }
+.taxform [hidden] { display: none; }
+.taxnotes { margin: 0; padding-left: 18px; font-size: 13.5px; color: var(--body); line-height: 1.55; }
+.taxnotes li + li { margin-top: 6px; }

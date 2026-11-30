@@ -22,7 +22,7 @@ sys.path.insert(0, HERE)
 from fin import paths  # noqa: E402
 
 paths.ensure()
-from fin import agent, analytics, buyback, congress, crystal, dip, doom, estimate, euphoria, imports, intraday, m2, macro, market, moves, options, push, reconcile, snaptrade, stock, sync, update, valuation, warchest, wheel  # noqa: E402
+from fin import agent, analytics, buyback, congress, crystal, dip, doom, estimate, euphoria, imports, intraday, m2, macro, market, moves, options, push, reconcile, snaptrade, stock, sync, tax, update, valuation, warchest, wheel  # noqa: E402
 from fin.db import DB  # noqa: E402
 
 DESKTOP = paths.MODE == 'desktop'
@@ -118,6 +118,7 @@ def menu(force=False):
     auto = db.setting('macro_auto', []) or []
     rules['macro_dates'] = sorted(set(rules.get('macro_dates') or []) | {x['d'] for x in auto})
     rules['macro_labels'] = {x['d']: x['label'] for x in auto}
+    rules['margin_floor'] = float({**ALERT_DEFAULTS, **(db.setting('alerts', {}) or {})}['margin_threshold'])   # puts keep the buffer over it
     watch = rules.get('watch') or options.DEFAULT_RULES['watch']
     q = quotes_now()
     back = buyback.active(db, m, m['today'], price_now) if m.get('sells_options') else []
@@ -148,7 +149,8 @@ def buyback_state(m):
         return {'on': False, 'plans': [], 'recent': [], 'pending': []}
     today = m['today']
     return {'on': True, 'plans': buyback.plans(db, m, today, price_now), 'recent': buyback.recent(db, m, today, price_now),
-            'pending': buyback.pending(db, m, today, price_now), 'ask_days': buyback.ASK_DAYS, 'list_days': buyback.LIST_DAYS}
+            'pending': buyback.pending(db, m, today, price_now), 'record': buyback.record(db, m), 'itm': buyback.itm_calls(db, m, today, every=True),
+            'ask_days': buyback.ASK_DAYS, 'list_days': buyback.LIST_DAYS, 'wash_days': buyback.WASH}
 
 
 def wheel_trades():
@@ -640,6 +642,12 @@ def alerts(m, session, et):
                                         'body': body or 'Nothing passes your rules this week.', 'url': '/options', 'tag': 'menu'}, log=log)
     # shares called away: ask whether to get them back (the Options page and a pop-up in the app ask too)
     if cfg.get('called_away', True) and m.get('sells_options'):
+        for c in buyback.itm_calls(db, m, today):
+            n = int(round(c['qty']))
+            push.once(db, 'itm:' + c['key'], {
+                'title': f"{c['symbol']} {c['strike']:g} call is in the money",
+                'body': f"It expires {c['expiry'][5:].replace('-', '/')}. If {c['symbol']} closes over ${c['strike']:g}, your {n * 100} shares go. Want to keep them? Basis has rolls ready.",
+                'url': '/options', 'tag': 'itm'}, log=log)
         for e in buyback.pending(db, m, today):
             n = int(round(e['contracts']))
             push.once(db, 'called:' + e['key'], {
@@ -1058,7 +1066,7 @@ class H(BaseHTTPRequestHandler):
         if p != '/api/status':
             STATE['seen'] = time.time()                 # the launcher reads this to tell an open window from a closed one
         try:
-            if p == '/' or p in ('/positions', '/income', '/analysis', '/risk', '/options', '/activity', '/settings', '/market', '/doom', '/euphoria', '/assets', '/customize', '/stock', '/crystal'):
+            if p == '/' or p in ('/positions', '/income', '/analysis', '/risk', '/options', '/activity', '/settings', '/market', '/doom', '/euphoria', '/assets', '/customize', '/stock', '/crystal', '/tax'):
                 return self._file('index.html')
             if p == '/recover':
                 return self._file('recover.html')
@@ -1091,6 +1099,9 @@ class H(BaseHTTPRequestHandler):
                 return self._send(200, wheel_trades())
             if p == '/api/buyback':
                 return self._send(200, buyback_state(model(stale_ok=True)))
+            if p == '/api/tax':
+                y = qs.get('year')
+                return self._send(200, tax.build(db, model(stale_ok=True), year=int(y) if y and y.isdigit() else None))
             if p == '/api/activity':
                 return self._send(200, activity(qs))
             if p == '/api/symbol':
@@ -1244,6 +1255,7 @@ def slim(m):
     out['snap_loading'] = [r['name'] for r in db.q('SELECT name, id FROM accounts WHERE NOT hidden AND id IN (SELECT account_id FROM snap_accounts)')
                            if snaptrade.still_loading(db, r['id'])]
     out['called_away'] = buyback.pending(db, m, m['today'], price_now) if m.get('sells_options') else []
+    out['calls_itm'] = buyback.itm_calls(db, m, m['today']) if m.get('sells_options') else []
     wr = db.setting('wealth_rank', {}) or {}
     if wr.get('readings'):
         out['wealth_rank'] = {'readings': [{'as_of': d, **v} for d, v in sorted(wr['readings'].items())], 'checked': wr.get('checked')}
@@ -1750,12 +1762,20 @@ def post_action(p, b):
             plan = buyback.set_mode(db, sym, b.get('mode'), b.get('max'))
         elif act == 'stop':
             plan = None
-            buyback.stop(db, sym)
+            buyback.stop(db, m, sym)
             db.log(f'stopped getting {sym} shares back')
+        elif act == 'keep':
+            plan = None
+            keep = b.get('keep')
+            buyback.keep_answer(db, str(b.get('key') or ''), None if keep is None else bool(keep))
+            db.log(f"call in the money {b.get('key')}: " + ('keep the shares' if keep else 'let them go' if keep is not None else 'asked again'))
         else:
             raise ValueError('unknown action')
         STATE['menu'], STATE['menu_v'] = None, STATE.get('menu_v', 0) + 1
         return {'ok': True, 'plan': plan}
+    if p == '/api/tax':
+        tax.save(db, b)
+        return {'ok': True}
     if p == '/api/sells-options':
         on = b.get('on')
         db.set_setting('sells_options', None if on is None else bool(on))

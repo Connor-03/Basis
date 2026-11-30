@@ -90,7 +90,7 @@
   const ST = { model: null, page: 'home', range: 'All', mode: 'value', sort: ['value', -1], filter: '', acct: null,
                actFilter: { kind: '', symbol: '', account: '' }, menu: null, setup: null };
   const PAGES = { '/': 'home', '/positions': 'positions', '/options': 'options', '/income': 'income', '/analysis': 'analysis',
-                  '/risk': 'risk', '/activity': 'activity', '/settings': 'settings', '/market': 'market', '/doom': 'doom', '/euphoria': 'euphoria', '/assets': 'assets', '/customize': 'customize', '/stock': 'stock', '/crystal': 'crystal' };
+                  '/risk': 'risk', '/activity': 'activity', '/settings': 'settings', '/market': 'market', '/doom': 'doom', '/euphoria': 'euphoria', '/assets': 'assets', '/customize': 'customize', '/stock': 'stock', '/crystal': 'crystal', '/tax': 'tax' };
   const main = $('#main');
 
   function go(path, push = true) {
@@ -185,8 +185,8 @@
         : loadingView('Opening Basis', 'Working through your history. The first load after a start takes the longest; after that pages open at once.'));
       return;
     }
-    const fn = { home, positions, options, income, analysis, risk, activity, settings, market, doom: doomPage, euphoria: euphoriaPage, assets: assetsPage, customize: customizePage, stock: stockPage, crystal: crystalPage }[ST.page] || home;
-    const page = h('div', { class: 'page' + (['market', 'analysis', 'income', 'options'].includes(ST.page) ? ' mid-w' : '') });
+    const fn = { home, positions, options, income, analysis, risk, activity, settings, market, doom: doomPage, euphoria: euphoriaPage, assets: assetsPage, customize: customizePage, stock: stockPage, crystal: crystalPage, tax: taxPage }[ST.page] || home;
+    const page = h('div', { class: 'page' + (['market', 'analysis', 'income', 'options', 'tax'].includes(ST.page) ? ' mid-w' : '') });
     fill(main, page);
     desktopHooks();
     if (m.app && m.app.mode === 'desktop' && (!m.app.ready || ST.welcome) && ST.page !== 'customize') { welcomePage(page); return; }
@@ -866,6 +866,26 @@
       'A broker books an assigned put\u2019s premium as profit and shows the shares on their own, so a put that hands you shares worth less than the strike still looks like a win. A wheel trade counts it all as one. It starts when a put is assigned (or when you buy a block of exactly 100 shares, or 200 and so on, and sell calls on it within a week) and ends when those shares are sold or called away.',
       'In between it takes in the calls sold on those shares, any puts sold on the same stock while it is open, and the dividends the shares were paid. Premium is what the contracts made, Shares is what they sold for minus what the trade paid, and Net is both plus dividends. Open trades count the shares at today\u2019s price and open contracts at what buying them back would cost now.',
       'Only assigned shares and 100-share blocks belong to a trade, so shares you bought on your own stay out. Called-away shares and whole 100-share sales come out of the trade first; odd-lot sales come out of your other shares first. When a call covers more shares than the trade holds, only the trade\u2019s part of its premium counts. Under water is the strike minus that day\u2019s closing price, for each assignment.'],
+    'Cash for puts': [
+      'A short put needs the money to buy the shares if they are put to you: the broker sets aside the strike times 100 for each contract until the put expires or you close it.',
+      'In a cash account or an IRA, that comes from cash: Basis counts the cash from the last sync, less the cash already holding your open puts. In a margin account it comes out of the margin buffer (what you hold over maintenance), the way the Margin page counts each open put at its full strike, and Basis keeps the buffer above your margin alert line (Data and settings, Phone alerts) after the put. Either way it never goes past the buying power the broker reports.',
+      'Every put in the menu is sized to what one account can secure, and stocks it can\u2019t are listed under Skip this week. Each idea is checked on its own: selling two of them uses the same room twice.'],
+    'Wash sale': [
+      'If you sell a stock at a loss and buy the same stock within 30 days before or after, the loss doesn\u2019t count this year: it\u2019s added to the cost of the new shares instead, so it lowers your tax when you sell those. It isn\u2019t lost, only put off.',
+      'A put assigned to you counts as buying, and so can selling a put that is deep in the money (Basis never pitches those). It only matters for sales in a taxable account. Buying the shares back in an IRA within the window is worse: that loss is gone for good.',
+      'Not tax advice: check with your tax software or a tax professional.'],
+    'Covered calls in the money': [
+      'A covered call that is in the money near expiry will likely be assigned: your broker sells the 100 shares at the strike. To keep them, roll the call: buy it back and sell a later call in the same order.',
+      'Up and out moves the strike as high as the new premium pays for, for a credit. Same strike buys more time for a credit. Over today\u2019s price moves the strike above the price, for a credit or the smallest debit. Net is what the roll pays (credit) or costs (debit) in all; Chance is the new call\u2019s delta, about the odds it ends in the money too.',
+      'Time value left is what the call is worth over its in-the-money gap. When it is close to zero, the call can be exercised early, most often the day before an ex-dividend date.'],
+    'Taxes': [
+      'This year\u2019s tax on your investing, worked out from what your brokers report and updated as they do. It counts taxable accounts only: an IRA, Roth or HSA is left out. Sales use each lot\u2019s cost first in, first out, short-term when held a year or less. Options: a sold contract that expired or was bought back is a short-term gain or loss; premium on an assigned one is already in the shares\u2019 cost or sale. Index options (SPX, XSP, NDX, RUT, VIX) are 60% long-term, 40% short-term.',
+      'The return adds your other income (from the settings), takes the standard deduction or your itemized total, limits a net capital loss to $3,000 a year ($1,500 filing separately) and carries the rest, taxes long-term gains and qualified dividends at 0%, 15% or 20% on top of your ordinary income, and adds the 3.8% Net Investment Income Tax over $200,000 ($250,000 joint). Your investing adds is the bill minus the bill on your other income alone.',
+      'Federal figures are the IRS\u2019s own: Rev. Proc. 2024-40 for 2025 and Rev. Proc. 2025-32 for 2026, with the standard deductions as changed in 2025. New Jersey and Alabama use their own schedules; any other state is a flat rate you enter. Your 1099s are the record: this is an estimate, not tax advice.'],
+    'Cut this year\u2019s bill': ['Holdings in taxable accounts worth less than they cost. Selling one turns the paper loss into a real one that offsets your gains (and up to $3,000 of other income). Tax saved is worked out for each one on its own, at your rates. Buying the same stock back within 30 days makes it a wash sale and the loss waits, so rebuy after the date shown, or buy something similar but not the same.'],
+    'Wait for long-term': ['Shares held a year or less are taxed at your ordinary rate when sold; after a year and a day the gain is long-term, at 0%, 15% or 20%. These lots turn long-term within 60 days: selling after that date saves the difference shown.'],
+    'Dividends, qualified or not': ['Qualified dividends are taxed like long-term gains; ordinary ones like wages. Basis counts a dividend as qualified unless the payer is a REIT, a bond, money market or option-income fund (YieldMax and the like pay mostly ordinary income or return of capital), or you held the shares 60 days or less around it. Your 1099-DIV says for sure: mark any stock here to override.'],
+    'Paying during the year': ['Tax is owed as income comes in. You avoid an underpayment penalty if withholding and estimated payments cover the smaller of 90% of this year\u2019s tax and 100% of last year\u2019s (110% when last year\u2019s AGI was over $150,000), or if you owe under $1,000 at filing. The last estimated payment for a year is due in mid-January.'],
     'Getting shares back': [
       'When a covered call takes your shares, Basis asks once whether you want them back. Say yes and each week\u2019s menu pitches cash-secured puts on that stock: you are paid to wait, and when a put is assigned (the price closed under its strike) the shares are back.',
       'Each stock has its own strike setting. Under the price they went for (the default) keeps every strike at or under the call\u2019s strike, so the shares come back cheaper than they left, with the premium on top. Any strike is for a stock you want back no matter what: the strike nearest today\u2019s price, about a coin flip each week; buying the shares is the only sure way. Up to a price sets your own ceiling. No pick is ever above today\u2019s price.',
@@ -2010,8 +2030,9 @@
     if (mn.error) { fill(box, h('div', { class: 'alert bad', text: mn.error })); fill(skipBox, h('p', { class: 'dim', style: 'margin:0', text: 'Not available.' })); return; }
     const cu = mn.cushion;
     const kindTag = (r) => h('span', { class: 'tag ' + (r.premium_kind === 'quote' ? '' : 'est'), text: r.premium_kind });
+    const free = (mn.cash || []).filter((a) => a.free >= 1);
     const cols = [
-      { label: 'Stock', get: (r) => h('div', {}, h('span', { class: 'sym', text: r.symbol }), fsub((r.right === 'C' ? 'call' : 'put') + (r.contracts > 1 ? ` x${r.contracts}` : '') + (r.days ? `, ${shortDate(r.expiry)}` : ''))) },
+      { label: 'Stock', get: (r) => h('div', {}, h('span', { class: 'sym', text: r.symbol }), fsub((r.right === 'C' ? 'call' : 'put') + (r.contracts > 1 ? ` x${r.contracts}` : '') + (r.days ? `, ${shortDate(r.expiry)}` : '') + (r.account && free.length > 1 ? `, ${r.account}` : ''))) },
       { label: 'Strike', r: true, get: (r) => h('div', {}, h('div', { text: price(r.strike) }), fsub(`${spct(r.distance, 1)} from price`)) },
       { label: 'Premium', r: true, get: (r) => h('div', {}, h('div', { text: price(r.premium) }), kindTag(r)) },
       { label: 'Per week', r: true, get: (r) => h('div', {}, h('div', { text: pct(r.week, 2) }), fsub(`${money(r.credit, 0)} on ${money(r.collateral * r.contracts, 0)}`)) },
@@ -2026,6 +2047,9 @@
         mcell('Target', `${mn.target[0]}-${mn.target[1]}% a week`, '', 'premium on the money held'),
         mcell('Margin cushion', cu ? money(cu.excess, 0) : '-', cu ? tone(cu.excess) : '', cu ? 'equity minus maintenance' : ''),
         mcell(cu && cu.symbol ? `If ${cu.symbol} moves 10%` : 'A 10% move', cu && isNum(cu.ten_pct) ? money(cu.ten_pct, 0) : '-', '', 'change in the cushion')),
+      mn.cash ? h('p', { class: 'faint ocash', text: free.length
+        ? `Room to secure puts: ${free.map((a) => `${money(a.free, 0)} in ${a.name}`).join(', ')}. Each put is sized to one account.`
+        : 'No account has room to secure a put this week, so there are none.' }, helpIcon('Cash for puts')) : null,
       ...mn.notes.map((x) => h('div', { class: 'alert', style: 'margin:12px 0 0' }, icon(WARN_ICON), h('div', { text: x }))),
       ...group('Covered calls', 'a safe strike at or above your cost, and one near 0.28 delta', mn.calls),
       ...group('Cash-secured puts at support', 'at or under a swing low or the 50 or 200-day average', mn.puts),
@@ -2086,12 +2110,17 @@
         mcell('What the shares did', smoney(shr, 0), tone(shr), w.under > 0 ? `${money(w.under, 0)} under water when assigned` : 'bought at or under the market')),
       list);
   }
-  // ---- getting called-away shares back (fin/buyback.py): the question when a covered call takes shares, then one box
-  // per stock on the Options page with this week's puts from the menu
+  // ---- covered calls (fin/buyback.py): before expiry, a call in the money asks whether to keep the shares (keep pitches
+  // rolls from the menu); after, a call-away asks whether to get them back (yes pitches puts each week until they are)
   const bbVs = (px, strike) => (isNum(px) && strike ? px / strike - 1 : null);
   const bbVsText = (v, ref) => (!isNum(v) ? '' : Math.abs(v) < 0.0005 ? `right at ${price(ref)}` : `${pct(Math.abs(v), 1)} ${v < 0 ? 'under' : 'over'} ${price(ref)}`);
   const bbStrikes = (e) => (e.strikes && e.strikes.length > 1 ? `${price(e.strikes[0])} to ${price(e.strikes[e.strikes.length - 1])}` : price(e.strike));
+  const bbWhen = (days) => (days <= 0 ? 'today' : days === 1 ? 'tomorrow' : `in ${days} days`);
   async function bbPost(body) { const r = await api('/api/buyback', { json: body }); menuChanged(); return r; }
+  // the wash sale line under a call-away taken at a loss, with its (?)
+  const bbWash = (x, done) => (x.loss && x.wash_until ? h('p', { class: 'bbwash' },
+    done ? (x.washed ? `The ${money(x.loss, 0)} loss became a wash sale: it moves into the new shares’ cost.` : `Back after the wash sale window: the ${money(x.loss, 0)} loss counts this year.`)
+      : `Sold at a ${money(x.loss, 0)} loss. Shares back by ${shortDate(x.wash_until)} make it a wash sale.`, helpIcon('Wash sale')) : null);
   // the strike setting: under the price they went for, any strike, or up to a price
   function bbModes(plan, changed) {
     const cap = h('input', { type: 'number', step: '0.5', min: '0', inputmode: 'decimal', value: plan.mode === 'max' && plan.max ? plan.max : '', placeholder: plan.strike, 'aria-label': `Highest strike for ${plan.symbol} puts` });
@@ -2112,27 +2141,74 @@
     draw();
     return box;
   }
+  // roll choices for one call, as rows (compact in the pop-up, a table on the page)
+  const ROLL_KIND = { up: 'Up and out', same: 'Same strike, later', over: 'Over today’s price' };
+  const rollNet = (c) => (c.net >= 0 ? `${money(c.net, 0)} credit` : `${money(-c.net, 0)} debit`);
+  function rollTable(r) {
+    if (!r || !r.choices || !r.choices.length) return null;
+    return h('div', { class: 'opt-table' }, table([
+      { label: 'Roll to', get: (c) => h('div', {}, h('span', { class: 'sym', text: `${price(c.strike)} call` }), fsub(`${shortDate(c.expiry)}, ${ROLL_KIND[c.kind]}`)) },
+      { label: 'Net', r: true, cls: (c) => tone(c.net), get: (c) => h('div', {}, h('div', { text: rollNet(c) }), fsub(`${price(Math.abs(c.net_each), 2)} a share`)) },
+      { label: 'Added', r: true, get: (c) => `${c.added} days` },
+      { label: 'Chance', r: true, m: true, get: (c) => (isNum(c.delta) ? pct(c.delta, 0) : '-') },
+      { label: 'Strike vs price', r: true, get: (c) => spct(c.distance, 1) },
+      { label: 'Why', cls: () => 'why', sort: false, get: (c) => c.reason }], r.choices));
+  }
+  const rollList = (r) => h('div', { class: 'rows bbrolls' }, r.choices.map((c) => h('div', { class: 'row' },
+    h('div', { class: 'l' }, h('div', { class: 'sym', text: `${price(c.strike)} call ${shortDate(c.expiry)}` }), fsub(`${ROLL_KIND[c.kind]}, ${c.added} more days${isNum(c.delta) ? `, ${pct(c.delta, 0)} chance` : ''}`)),
+    h('div', { class: 'r' }, h('div', { class: tone(c.net), text: rollNet(c) })))));
+  const rollFor = (mn, c) => ((mn && mn.rolls) || []).find((r) => r.key === c.contract && r.account_id === c.account_id);
 
   function askCalled() {
-    const m = ST.model, list = (m && m.called_away) || [];
+    const m = ST.model;
+    const list = [...((m && m.calls_itm) || []).map((c) => ({ ...c, kind: 'itm' })), ...((m && m.called_away) || []).map((e) => ({ ...e, kind: 'called' }))];
     if (!list.length || ST.bbLater || $('.bb-modal') || !m.sells_options || ST.page === 'customize' || document.body.classList.contains('setup')) return;
     const left = new Set(list.map((e) => e.key));
     const back = h('div', { class: 'bb-back' });
     const box = h('div', { class: 'bb-modal', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'bbTitle' });
-    const esc = (e) => { if (e.key === 'Escape') { e.stopPropagation(); close(true); } };
+    const esc = (e) => { if (e.key === 'Escape' && !$('.qtip:not([hidden])')) { e.stopPropagation(); close(true); } };
     const close = (later) => {
       back.remove(); box.remove(); document.removeEventListener('keydown', esc, true);
-      if (later) ST.bbLater = true;                      // asked again the next time Basis opens
-      m.called_away = list.filter((e) => left.has(e.key));
+      if (later || left.size) ST.bbLater = true;         // anything left is asked again the next time Basis opens
+      m.calls_itm = (m.calls_itm || []).filter((e) => left.has(e.key));
+      m.called_away = (m.called_away || []).filter((e) => left.has(e.key));
       if (ST.page === 'options') render();
     };
     const foot = h('button', { class: 'btn', text: 'Ask me later', onclick: () => close(left.size > 0) });
     const answered = (e) => { left.delete(e.key); if (!left.size) { foot.textContent = 'Done'; foot.classList.add('primary'); } };
-    const item = (e) => {
+    const many = new Set(list.map((x) => x.account)).size > 1;
+    const toOptions = () => h('button', { class: 'btn small', text: 'Open the Options page', onclick: () => { close(false); go('/options'); } });
+    const itmItem = (c) => {
+      const el = h('div', { class: 'bbitem' });
+      const top = h('div', { class: 'bbfacts' }, h('b', { class: 'sym', text: c.symbol }),
+        h('span', { text: `${qty(c.shares)} shares on a ${price(c.strike)} call that expires ${bbWhen(c.days)} (${shortDate(c.expiry)})${many ? ` in ${c.account}` : ''}.` }));
+      const sub = `It trades at ${price(c.price)} now, ${bbVsText(bbVs(c.price, c.strike), c.strike)}. If it closes over ${price(c.strike)} at expiry, the shares go for ${price(c.strike)}.`;
+      const ask = h('div', { class: 'acts' },
+        h('button', { class: 'btn primary', text: 'Keep them: show rolls', onclick: () => answer(true) }),
+        h('button', { class: 'btn', text: 'Let them go', onclick: () => answer(false) }));
+      const answer = async (keep) => {
+        ask.querySelectorAll('button').forEach((b) => { b.disabled = true; });
+        try {
+          await bbPost({ action: 'keep', key: c.key, keep });
+          answered(c);
+          if (!keep) { fill(el, top, h('p', { class: 'dim bbdone', text: `Letting them go at ${price(c.strike)}. Basis won’t ask about getting them back.` })); return; }
+          const rollsBox = h('div', {}, h('div', { class: 'loading', text: 'Pricing the rolls' }));
+          fill(el, top, h('p', { class: 'bbdone', text: 'Roll it: buy this call back and sell a later one in the same order.' }), rollsBox, h('div', { class: 'acts' }, toOptions()));
+          const mn = await getMenu();
+          const r = rollFor(mn, c);
+          fill(rollsBox, r && r.choices.length ? rollList(r) : null, ...((r && r.notes) || []).map((t) => h('p', { class: 'dim', text: t })),
+            r && isNum(r.close) ? h('p', { class: 'faint', style: 'font-size:12.5px', text: `Buying it back alone costs about ${money(r.close, 0)}.` }) : null,
+            !r ? h('p', { class: 'dim', text: mn.error || 'No prices for it yet. The Options page has them once the chain loads.' }) : null);
+        } catch (er) { ask.querySelectorAll('button').forEach((b) => { b.disabled = false; }); alert(er.message); }
+      };
+      fill(el, top, h('p', { class: 'dim', text: sub }), h('p', { class: 'bbq', text: 'Want to keep them?' }), ask);
+      return el;
+    };
+    const calledItem = (e) => {
       const el = h('div', { class: 'bbitem' });
       const vs = bbVs(e.price, e.strike);
       const top = h('div', { class: 'bbfacts' }, h('b', { class: 'sym', text: e.symbol }),
-        h('span', { text: `${qty(e.shares)} shares ${e.probable ? 'probably ' : ''}went for ${bbStrikes(e)} on ${shortDate(e.date)}${list.some((x) => x.account !== e.account) ? ` in ${e.account}` : ''}.` }));
+        h('span', { text: `${qty(e.shares)} shares ${e.probable ? 'probably ' : ''}went for ${bbStrikes(e)} on ${shortDate(e.date)}${many ? ` in ${e.account}` : ''}.` }));
       const sub = [isNum(e.price) ? `It trades at ${price(e.price)} now, ${bbVsText(vs, e.strike)}.` : '', e.premium > 0 ? `The call paid you ${money(e.premium, 0)}.` : '',
         e.probable ? 'The call finished in the money; your broker has not reported the assignment yet.' : ''].filter(Boolean).join(' ');
       const ask = h('div', { class: 'acts' },
@@ -2144,17 +2220,21 @@
           const r = await bbPost({ action: 'answer', key: e.key, yes });
           answered(e);
           if (!yes) { fill(el, top, h('p', { class: 'dim bbdone', text: 'Let go. Change your mind any time under Called away lately on the Options page.' })); return; }
-          const plan = { ...r.plan };
-          fill(el, top, h('p', { class: 'bbdone', text: `Getting ${e.symbol} back. Each week’s menu pitches cash-secured puts on it until one is assigned. Strikes:` }), bbModes(plan),
-            h('div', { class: 'acts' }, h('button', { class: 'btn small', text: 'See this week’s puts', onclick: () => { close(false); go('/options'); } })));
+          fill(el, top, h('p', { class: 'bbdone', text: `Getting ${e.symbol} back. Each week’s menu pitches cash-secured puts on it, as many as your cash secures, until one is assigned. Strikes:` }), bbModes({ ...r.plan }),
+            bbWash(e), h('div', { class: 'acts' }, h('button', { class: 'btn small', text: 'See this week’s puts', onclick: () => { close(false); go('/options'); } })));
         } catch (er) { ask.querySelectorAll('button').forEach((b) => { b.disabled = false; }); alert(er.message); }
       };
-      fill(el, top, sub ? h('p', { class: 'dim', text: sub }) : null, h('p', { class: 'bbq', text: 'Want them back?' }), ask);
+      fill(el, top, sub ? h('p', { class: 'dim', text: sub }) : null, bbWash(e), h('p', { class: 'bbq', text: 'Want them back?' }), ask);
       return el;
     };
-    fill(box, h('h2', { id: 'bbTitle', text: list.length > 1 ? 'Shares called away' : `${list[0].symbol} shares called away` }),
-      h('p', { class: 'dim', text: 'A covered call was assigned. If you want the shares back, Basis pitches cash-secured puts on the stock each week, ideally under the price they went for, and you keep the premium until one is assigned.' }),
-      ...list.map(item), h('div', { class: 'bbfoot' }, foot));
+    const itm = list.filter((x) => x.kind === 'itm'), called = list.filter((x) => x.kind === 'called');
+    const title = list.length > 1 ? (called.length ? (itm.length ? 'Covered calls' : 'Shares called away') : 'Calls in the money')
+      : itm.length ? `${list[0].symbol} call is in the money` : `${list[0].symbol} shares called away`;
+    const intro = itm.length && called.length ? 'One covered call may take shares this week and one already did. Keep or let go, and get back or not.'
+      : itm.length ? 'A covered call you sold is in the money near expiry. If it stays there, your broker sells the shares at the strike. To keep them, roll the call: buy it back and sell a later one, usually for a credit.'
+        : 'A covered call was assigned. If you want the shares back, Basis pitches cash-secured puts on the stock each week, ideally under the price they went for, and you keep the premium until one is assigned.';
+    fill(box, h('h2', { id: 'bbTitle', text: title }), h('p', { class: 'dim', text: intro }),
+      ...itm.map(itmItem), ...called.map(calledItem), h('div', { class: 'bbfoot' }, foot));
     document.body.append(back, box);
     back.addEventListener('click', () => close(left.size > 0));
     document.addEventListener('keydown', esc, true);
@@ -2165,9 +2245,10 @@
     const d = await api('/api/buyback').catch((e) => ({ error: e.message }));
     if (!sec.isConnected) return;
     if (d.error) { sec.hidden = false; fill(sec, card('Getting shares back', h('div', { class: 'alert bad', text: d.error }))); return; }
-    const plans = d.plans || [], recent = d.recent || [];
-    sec.hidden = !plans.length && !recent.length;
+    const plans = d.plans || [], recent = d.recent || [], record = d.record || [], itm = d.itm || [];
+    sec.hidden = !plans.length && !recent.length && !record.length && !itm.length;
     if (sec.hidden) return;
+    const calls = itm.map((c) => itmBox(c, again));
     const boxes = plans.map((p) => bbPlan(p, again));
     const later = recent.length ? h('div', { class: 'bblater' }, h('div', { class: 'osub' }, h('h3', { text: 'Called away lately' }), h('em', { text: `the last ${d.list_days} days` })),
       h('div', { class: 'rows' }, recent.map((e) => {
@@ -2178,19 +2259,61 @@
             fsub(`${e.probable ? 'Probably called away' : 'Called away'} ${shortDate(e.date)}${isNum(e.price) ? `, now ${price(e.price)} (${bbVsText(vs, e.strike)})` : ''}${e.answer === 'no' ? '. You let them go.' : e.answer === 'yes' ? '. You stopped getting them back.' : ''}`)),
           h('div', { class: 'r' }, go2));
       }))) : null;
-    fill(sec, h('div', { class: 'card' }, ht('Getting shares back'),
-      plans.length ? null : h('p', { class: 'dim', style: 'margin:0 0 12px;font-size:13.5px', text: 'Shares a covered call took. Say you want them back and the menu pitches cash-secured puts on the stock each week until one is assigned.' }),
-      ...boxes, later));
+    const total = record.reduce((a, x) => a + (x.round_trip || 0), 0);
+    const rec = record.length ? h('details', { class: 'bbrec' }, h('summary', {}, h('span', { text: `Buy-back record: ${record.length} done, ` }), h('b', { class: tone(total), text: smoney(total, 0) }), h('span', { class: 'faint', text: ' on the round trips' })),
+      h('div', { class: 'opt-table' }, table([
+        { label: 'Stock', get: (x) => h('div', {}, h('span', { class: 'sym', text: x.symbol }), fsub(`${shortDate(x.called)} to ${shortDate(x.done_on)}, ${x.days} days`)) },
+        { label: 'Went for', r: true, get: (x) => price(x.avg_strike || x.strike) },
+        { label: 'Back at', r: true, get: (x) => price(x.avg_back) },
+        { label: 'Put premium', r: true, get: (x) => money(x.kept, 0) },
+        { label: 'Round trip', r: true, cls: (x) => tone(x.round_trip), get: (x) => smoney(x.round_trip, 0) },
+        { label: 'Shares', r: true, m: true, get: (x) => `${qty(x.shares)}${x.washed ? ', wash sale' : ''}` }], record))) : null;
+    fill(sec,
+      calls.length ? h('div', { class: 'card bbcard' }, ht('Covered calls in the money'),
+        h('p', { class: 'dim', style: 'margin:0 0 12px;font-size:13.5px', text: 'If one of these closes over its strike at expiry, your broker sells the shares at the strike. Keep them by rolling: buy the call back and sell a later one in the same order.' }), ...calls) : null,
+      plans.length || recent.length || record.length ? h('div', { class: 'card' }, ht('Getting shares back'),
+        plans.length ? null : h('p', { class: 'dim', style: 'margin:0 0 12px;font-size:13.5px', text: 'Shares a covered call took. Say you want them back and the menu pitches cash-secured puts on the stock each week until one is assigned.' }),
+        ...boxes, later, rec) : null);
     const mn = await getMenu();
     if (!sec.isConnected) return;
-    boxes.forEach((b) => b.fillPuts && b.fillPuts(mn));
+    [...calls, ...boxes].forEach((b) => b.fillMenu && b.fillMenu(mn));
+  }
+
+  function itmBox(c, again) {
+    const box = h('div', { class: 'bbplan' });
+    const tag = c.answer === 'let' ? h('span', { class: 'tag', text: 'Letting them go' }) : c.answer === 'keep' ? h('span', { class: 'tag good', text: 'Keeping them' })
+      : h('span', { class: 'tag est', text: `Expires ${bbWhen(c.days)}` });
+    const set = async (keep) => { try { await bbPost({ action: 'keep', key: c.key, keep }); again(); } catch (er) { alert(er.message); } };
+    const chips = h('div', { class: 'chips bbmode' },
+      h('button', { type: 'button', class: 'chip' + (c.answer === 'keep' ? ' on' : ''), 'aria-pressed': String(c.answer === 'keep'), text: 'Keep the shares', onclick: () => set(c.answer === 'keep' ? null : true) }),
+      h('button', { type: 'button', class: 'chip' + (c.answer === 'let' ? ' on' : ''), 'aria-pressed': String(c.answer === 'let'), text: 'Let them go', onclick: () => set(c.answer === 'let' ? null : false) }));
+    const closeCell = mcell('Buy it back now', '...', '', 'at the bid/ask middle');
+    const tvCell = mcell('Time value left', '...', '', 'what a buyer pays over the gap');
+    const rolls = h('div', { class: 'bbputs' }, c.answer === 'let' ? null : h('div', { class: 'loading', text: 'Pricing the rolls' }));
+    fill(box, h('div', { class: 'bbhead' }, h('div', { class: 'bbname' }, h('b', { class: 'sym', text: c.symbol }), h('span', { class: 'faint', text: `${price(c.strike)} call ${shortDate(c.expiry)}${c.qty > 1 ? ` x${qty(c.qty)}` : ''}` }), tag)),
+      h('div', { class: 'mstrip' },
+        mcell('Price now', price(c.price), '', bbVsText(bbVs(c.price, c.strike), c.strike)),
+        mcell('Shares on it', qty(c.shares), '', c.account),
+        closeCell, tvCell),
+      h('div', { class: 'bbset' }, h('span', { class: 'faint', text: 'Your call' }), chips),
+      c.answer === 'let' ? h('p', { class: 'dim bbopen', text: `They go at ${price(c.strike)} if it closes over the strike. Basis won’t ask about getting them back.` }) : null, rolls);
+    box.fillMenu = (mn) => {
+      const r = rollFor(mn, c);
+      if (r && isNum(r.close)) { closeCell.querySelector('b').textContent = money(r.close, 0); tvCell.querySelector('b').textContent = money(r.time_value, 0); }
+      else { closeCell.querySelector('b').textContent = '-'; tvCell.querySelector('b').textContent = '-'; }
+      if (c.answer === 'let') return;
+      if (mn.error) { fill(rolls, h('div', { class: 'alert bad', text: mn.error })); return; }
+      fill(rolls, r ? rollTable(r) : null, ...((r && r.notes) || []).map((t) => h('p', { class: 'dim', style: 'margin:8px 0 0;font-size:13.5px', text: t })),
+        !r ? h('p', { class: 'dim', style: 'margin:8px 0 0;font-size:13.5px', text: 'Not in this menu yet. Refresh chains to build it again.' }) : null);
+    };
+    return box;
   }
 
   function bbPlan(p, again) {
     const done = p.status === 'back';
     const box = h('div', { class: 'bbplan' });
     const vs = bbVs(p.price, p.strike);
-    const stop = h('button', { class: 'btn small', text: done ? 'Clear' : 'Stop', title: done ? 'Take it off the page' : 'Stop pitching puts for it', onclick: async () => {
+    const stop = h('button', { class: 'btn small', text: done ? 'Clear' : 'Stop', title: done ? 'Take it off the page (it stays in the record)' : 'Stop pitching puts for it', onclick: async () => {
       if (!done && !window.confirm(`Stop pitching puts to get ${p.symbol} back?`)) return;
       stop.disabled = true;
       try { await bbPost({ action: 'stop', symbol: p.symbol }); again(); } catch (er) { stop.disabled = false; alert(er.message); }
@@ -2206,20 +2329,21 @@
     if (done) {
       const lower = p.per_share >= 0;
       const many = p.strikes && p.strikes.length > 1;
-      kids.push(h('p', { class: 'bbresult', text: `Back in on ${shortDate(p.done_on)}: ${qty(p.back)} shares at ${price(p.avg_back)}${p.back > 100 ? ' on average' : ''}. They went for ${price(p.avg_strike || p.strike)}${many ? ' on average' : ''}, so they came back ${price(Math.abs(p.per_share))} a share ${lower ? 'lower' : 'higher'}, and the puts paid ${money(p.kept, 0)} while you waited: ${smoney(p.round_trip, 0)} on the round trip.` }));
+      kids.push(h('p', { class: 'bbresult', text: `Back in on ${shortDate(p.done_on)}: ${qty(p.back)} shares at ${price(p.avg_back)}${p.back > 100 ? ' on average' : ''}. They went for ${price(p.avg_strike || p.strike)}${many ? ' on average' : ''}, so they came back ${price(Math.abs(p.per_share))} a share ${lower ? 'lower' : 'higher'}, and the puts paid ${money(p.kept, 0)} while you waited: ${smoney(p.round_trip, 0)} on the round trip.` }), bbWash(p, true));
       fill(box, ...kids);
       return box;
     }
     const puts = h('div', { class: 'bbputs' }, h('div', { class: 'loading', text: 'Reading the option chain' }));
-    kids.push(h('div', { class: 'bbset' }, h('span', { class: 'faint', text: 'Strikes' }), bbModes(p, again)), puts);
+    kids.push(bbWash(p), h('div', { class: 'bbset' }, h('span', { class: 'faint', text: 'Strikes' }), bbModes(p, again)), puts);
     if (p.puts_open.length) kids.push(h('p', { class: 'faint bbopen', text: 'Open now: ' + p.puts_open.map((o) => `${price(o.strike)} put ${shortDate(o.expiry)}${o.qty > 1 ? ` x${qty(o.qty)}` : ''}, sold for ${money(o.premium, 0)}`).join('; ') + '.' }));
     fill(box, ...kids);
-    box.fillPuts = (mn) => {
+    box.fillMenu = (mn) => {
       if (mn.error) { fill(puts, h('div', { class: 'alert bad', text: mn.error })); return; }
       const b = (mn.buyback || {})[p.symbol] || { rows: [], note: 'Not in this menu yet. Refresh chains to build it again.' };
-      const pick = { closest: 'best odds', support: 'at support' };
+      const pick = { closest: 'best odds', support: 'at support', after_wash: 'after the wash window' };
+      const accts = new Set(b.rows.map((r) => r.account)).size > 1 || b.rows.some((r) => r.account_id !== p.account_id);
       fill(puts, b.rows.length ? h('div', { class: 'opt-table' }, table([
-        { label: 'Put', get: (r) => h('div', {}, h('span', { class: 'sym', text: price(r.strike) }), fsub(`${shortDate(r.expiry)}${r.contracts > 1 ? ` x${r.contracts}` : ''}, ${r.pick === 'longer' ? `${r.days} days` : pick[r.pick]}`)) },
+        { label: 'Put', get: (r) => h('div', {}, h('span', { class: 'sym', text: price(r.strike) }), fsub(`${shortDate(r.expiry)}${r.contracts > 1 ? ` x${r.contracts}` : ''}, ${r.pick === 'longer' ? `${r.days} days` : pick[r.pick]}${accts ? `, in ${r.account}` : ''}`)) },
         { label: 'Premium', r: true, get: (r) => h('div', {}, h('div', { text: price(r.premium) }), h('span', { class: 'tag ' + (r.premium_kind === 'quote' ? '' : 'est'), text: r.premium_kind })) },
         { label: 'Per week', r: true, get: (r) => h('div', {}, h('div', { text: pct(r.week, 2) }), fsub(`${money(r.credit, 0)} on ${money(r.collateral * r.contracts, 0)}`)) },
         { label: 'Chance', r: true, m: true, get: (r) => (isNum(r.delta) ? pct(r.delta, 0) : '-') },
@@ -4719,6 +4843,166 @@
         h('p', { class: 'faint', style: 'font-size:12px;margin:10px 0 0', text: `${st.trades.toLocaleString('en-US')} reported trades kept, newest reported ${shortDate(st.last)}${st.full ? '' : '; the full history is still downloading'}. From Capitol Trades.` })));
   }
 
+  // ---- taxes (fin/tax.py): this year's federal and state tax on your investing, live from the brokers' activity -----
+  const FILING = { single: 'Single', mfj: 'Married filing jointly', mfs: 'Married filing separately', hoh: 'Head of household' };
+  async function taxPage(page, m) {
+    const year = ST.taxYear || +String(m.today || new Date().toISOString()).slice(0, 4);
+    const body = h('div', {}, h('div', { class: 'loading', text: 'Working out the year' }));
+    page.append(h('div', { class: 'head' }, h('div', {}, h('h1', {}, 'Taxes', helpIcon('Taxes')),
+      h('p', { class: 'sub', text: 'Your tax on investing this year, worked out live from what your brokers report: sales, options, dividends and interest in your taxable accounts. An estimate, not tax advice.' }))), body);
+    const d = await api('/api/tax?year=' + year).catch((e) => ({ error: e.message }));
+    if (!body.isConnected) return;
+    if (d.error) { fill(body, h('div', { class: 'alert bad', text: d.error })); return; }
+    const g = d.income, f = d.federal, s = d.settings;
+    const years = h('div', { class: 'chips', style: 'margin:-6px 0 16px' }, d.years.map((y) => h('button', { class: 'chip' + (y === d.year ? ' on' : ''), text: String(y), onclick: () => { ST.taxYear = y; render(); } })));
+    const gains = g.st + g.lt, income = g.qualified + g.ordinary_div + g.interest;
+    const owe = d.owe.federal + d.owe.state, paid = s.fed_paid + s.state_paid;
+    const tiles = h('div', { class: 'grid g4' },
+      tile('Tax on your investing', money(d.investing, 0), '', `federal ${money(d.investing - (d.state_tax - d.without.state), 0)}, ${d.state.code === 'none' ? 'no state tax' : `${d.state.name} ${money(d.state_tax - d.without.state, 0)}`}`),
+      tile('Net capital gains', smoney(gains, 0), tone(gains), `short-term ${smoney(g.st, 0)}, long-term ${smoney(g.lt, 0)}`),
+      tile('Dividends and interest', money(income, 0), '', `${money(g.qualified, 0)} qualified dividends`),
+      paid > 0 ? tile(owe >= 0 ? 'Owe at filing' : 'Refund at filing', money(Math.abs(owe), 0), owe > 0 ? 'down' : 'up', `after ${money(paid, 0)} paid`)
+        : tile('Whole bill', money(d.total, 0), '', s.other_income ? 'federal and state, all income' : 'add your other income below'));
+    fill(body, years, tiles,
+      h('div', { class: 'odash split' }, h('div', { class: 'col' }, taxReturnCard(d)), h('div', { class: 'col' }, taxSettingsCard(d, year))),
+      taxLiveCard(d), taxWashCard(d),
+      h('div', { class: 'odash split' }, h('div', { class: 'col' }, taxDivCard(d, year)), h('div', { class: 'col' }, taxBySymbolCard(d))),
+      d.notes.length ? h('section', { class: 'block' }, card('Notes', h('ul', { class: 'taxnotes' }, d.notes.map((t) => h('li', { text: t }))))) : null);
+  }
+  function taxReturnCard(d) {
+    const g = d.income, f = d.federal, s = d.settings;
+    const line = (label, v, opts = {}) => h('div', { class: 'tline' + (opts.total ? ' total' : '') + (opts.sub ? ' tsub' : '') },
+      h('span', { text: label }), h('b', { class: opts.cls || '', text: opts.signed ? smoney(v, 0) : money(v, 0) }));
+    const bands = f.cg_bands, rate = (r) => `${Math.round(r * 100)}%`;
+    return card('The return, estimated',
+      h('div', { class: 'tlines' },
+        line('Other income (wages and the rest)', s.other_income),
+        line('Interest', g.interest),
+        line('Ordinary dividends', g.ordinary_div),
+        line('Qualified dividends', g.qualified),
+        line('Short-term gains', g.st, { signed: true, cls: tone(g.st) }),
+        g.wash_st ? line('of which wash sales held back', g.wash_st, { sub: true }) : null,
+        line('Long-term gains', g.lt, { signed: true, cls: tone(g.lt) }),
+        g.wash_lt ? line('of which wash sales held back', g.wash_lt, { sub: true }) : null,
+        s.carry_st || s.carry_lt ? line('Losses carried in from last year', -(s.carry_st + s.carry_lt), { signed: true }) : null,
+        f.loss_deduction ? line('Capital loss deducted (the yearly limit)', -f.loss_deduction, { signed: true }) : null,
+        line('Adjusted gross income', f.agi, { total: true }),
+        line(f.itemized ? 'Itemized deductions' : 'Standard deduction', -f.deduction, { signed: true }),
+        line('Taxable income', f.taxable, { total: true }),
+        line(`Tax on ordinary income (top rate ${rate(f.ordinary_rate)})`, f.ordinary_tax),
+        line(`Tax on long-term gains and qualified dividends (${[['0', '0%'], ['15', '15%'], ['20', '20%']].filter(([k]) => bands[k] > 0.5).map(([, l]) => l).join(', ') || 'none'})`, f.cg_tax),
+        f.niit ? line('Net Investment Income Tax (3.8%)', f.niit) : null,
+        line('Federal tax', f.total, { total: true }),
+        line(d.state.code === 'none' ? 'State tax' : `${d.state.name} tax`, d.state_tax),
+        line('Total', d.total, { total: true }),
+        line('Without your investing', d.without.federal + d.without.state, { sub: true }),
+        line('Your investing adds', d.investing, { total: true })),
+      h('div', { class: 'tlines', style: 'margin-top:14px' },
+        line('Federal paid so far', d.settings.fed_paid),
+        line(d.owe.federal >= 0 ? 'Federal still owed' : 'Federal refund', Math.abs(d.owe.federal), { total: true, cls: d.owe.federal > 0 ? 'down' : 'up' }),
+        d.state.code !== 'none' ? line(d.owe.state >= 0 ? 'State still owed' : 'State refund', Math.abs(d.owe.state), { cls: d.owe.state > 0 ? 'down' : 'up' }) : null),
+      h('p', { class: 'note', style: 'margin-top:12px' }, taxSafeText(d), ' ', helpIcon('Paying during the year')),
+      d.carry_next.st || d.carry_next.lt ? h('p', { class: 'note', text: `Losses to carry into next year: ${money(d.carry_next.st, 0)} short-term, ${money(d.carry_next.lt, 0)} long-term.` }) : null);
+  }
+  function taxSafeText(d) {
+    const sh = d.safe_harbor;
+    if (sh.under_1000) return 'You owe under $1,000 after what you have paid, so there is no underpayment penalty.';
+    if (sh.short <= 0) return `What you have paid covers the safe harbor (${money(sh.required, 0)}${sh.uses_last_year ? ', from last year’s tax' : ', 90% of this year’s'}), so there is no underpayment penalty.`;
+    return `To avoid an underpayment penalty, about ${money(sh.short, 0)} more is due by the fourth-quarter estimated payment in mid-January (safe harbor ${money(sh.required, 0)}${sh.uses_last_year ? ', from last year’s tax' : ', 90% of this year’s; add last year’s tax below for the lower target'}).`;
+  }
+  function taxSettingsCard(d, year) {
+    const s = d.settings, msg = h('div', { class: 'msg' });
+    const num = (k, v) => h('input', { type: 'number', step: '1', min: '0', inputmode: 'decimal', value: v || '', placeholder: '0', 'data-k': k });
+    const sel = (k, opts, v) => h('select', { 'data-k': k }, Object.entries(opts).map(([val, label]) => h('option', { value: val, selected: val === v, text: label })));
+    const rate = h('input', { type: 'number', step: '0.01', min: '0', value: s.state_rate || '', placeholder: '5.0', 'data-k': 'state_rate', style: 'width:90px' });
+    const deps = h('input', { type: 'number', step: '1', min: '0', value: s.dependents || '', placeholder: '0', 'data-k': 'dependents', style: 'width:90px' });
+    const st = sel('state', d.states, s.state);
+    const rateRow = h('label', { class: 'f' }, 'State rate %', rate), depRow = h('label', { class: 'f' }, 'Dependents (New Jersey exemptions)', deps);
+    const show = () => { rateRow.hidden = st.value !== 'flat'; depRow.hidden = st.value !== 'nj'; };
+    st.addEventListener('change', show); show();
+    const form = h('div', { class: 'form taxform' },
+      h('div', { class: 'line' }, h('label', { class: 'f' }, 'Filing status', sel('filing', FILING, s.filing)), h('label', { class: 'f' }, 'State', st)),
+      h('div', { class: 'line' }, rateRow, depRow),
+      h('label', { class: 'f' }, `Other income in ${year} (wages, business, anything outside these accounts)`, num('other_income', s.other_income)),
+      h('div', { class: 'line' }, h('label', { class: 'f' }, 'Federal tax paid so far (withholding and estimates)', num('fed_paid', s.fed_paid)),
+        h('label', { class: 'f' }, 'State tax paid so far', num('state_paid', s.state_paid))),
+      h('label', { class: 'f' }, 'Itemized deductions (blank for the standard deduction)', num('itemized', s.itemized)),
+      h('div', { class: 'line' }, h('label', { class: 'f' }, 'Loss carried in: short-term', num('carry_st', s.carry_st)), h('label', { class: 'f' }, 'long-term', num('carry_lt', s.carry_lt))),
+      h('div', { class: 'line' }, h('label', { class: 'f' }, `Last year’s total tax (for the safe harbor)`, num('last_tax', s.last_tax)), h('label', { class: 'f' }, 'and its AGI', num('last_agi', s.last_agi))),
+      h('div', {}, h('button', { class: 'btn primary', text: 'Save and work it out again', onclick: async (e) => {
+        const b = { year };
+        form.querySelectorAll('[data-k]').forEach((x) => { b[x.dataset.k] = x.value; });
+        e.target.disabled = true; msg.textContent = 'Saving';
+        try { await api('/api/tax', { json: b }); render(); } catch (er) { e.target.disabled = false; msg.textContent = er.message; }
+      } })), msg);
+    return card('Settings for the estimate', h('p', { class: 'dim', style: 'margin:0 0 12px;font-size:13.5px', text: 'Basis can’t see your paycheck or what you have paid. Fill these in once and the estimate becomes your real bill; the dollar amounts are kept per year.' }), form);
+  }
+  function taxLiveCard(d) {
+    const hv = d.harvest || [], soon = d.soon_long || [];
+    const sellAll = d.unrealized.st + d.unrealized.lt;
+    return h('section', { class: 'block' }, card('Selling now', h('div', { class: 'mstrip', style: 'margin-bottom:14px' },
+        mcell('Gains you are sitting on', smoney(sellAll, 0), tone(sellAll), `short-term ${smoney(d.unrealized.st, 0)}, long-term ${smoney(d.unrealized.lt, 0)}`),
+        mcell('If you sold everything today', smoney(d.sell_all, 0), d.sell_all > 0 ? 'down' : 'up', 'more tax this year (less, when negative)'),
+        mcell('Losses you could take', money(hv.reduce((a, x) => a + x.loss, 0), 0), '', `${hv.length} holdings under their cost`),
+        mcell('Tax they would save', money(hv.reduce((a, x) => a + Math.max(x.saves, 0), 0), 0), 'up', 'each one counted on its own')),
+      hv.length ? h('div', {}, h('div', { class: 'osub' }, h('h3', {}, 'Cut this year’s bill', helpIcon('Cut this year’s bill')), h('em', { text: 'sell a loss to offset gains, rebuy after 30 days' })),
+        moreList(hv, 8, (rs) => h('div', { class: 'opt-table' }, table([
+          { label: 'Stock', get: (x) => h('div', {}, h('span', { class: 'sym', text: x.symbol }), fsub(`${x.term === 'lt' ? 'long-term' : 'short-term'}, ${x.account}`)) },
+          { label: 'Shares', r: true, m: true, get: (x) => qty(x.qty) },
+          { label: 'Worth', r: true, get: (x) => money(x.value, 0) },
+          { label: 'Loss', r: true, cls: () => 'down', get: (x) => money(x.loss, 0) },
+          { label: 'Tax saved', r: true, cls: (x) => tone(x.saves), get: (x) => money(x.saves, 0) },
+          { label: 'Watch out for', cls: () => 'why', sort: false, get: (x) => [
+            x.bought.length ? `You bought it ${x.bought.map((b) => `${shortDate(b.date)} in ${b.account}`).join(' and ')}: a loss sale now is a wash sale for that many shares.` : '',
+            x.open_put ? 'An open put on it could be assigned within 30 days, which would make it a wash sale.' : '',
+            `Rebuy on ${shortDate(x.rebuy_after)} or later.`].filter(Boolean).join(' ') }], rs)), 'holdings')) : null,
+      soon.length ? h('div', { style: 'margin-top:16px' }, h('div', { class: 'osub' }, h('h3', {}, 'Wait for long-term', helpIcon('Wait for long-term')), h('em', { text: 'gains that turn long-term within 60 days' })),
+        h('div', { class: 'opt-table' }, table([
+          { label: 'Stock', get: (x) => h('div', {}, h('span', { class: 'sym', text: x.symbol }), fsub(`bought ${shortDate(x.acquired)}, ${x.account}`)) },
+          { label: 'Gain', r: true, cls: () => 'up', get: (x) => money(x.gain, 0) },
+          { label: 'Long-term on', r: true, get: (x) => `${shortDate(x.turns)} (${x.days} days)` },
+          { label: 'Tax if sold now', r: true, get: (x) => money(x.tax_now, 0) },
+          { label: 'After', r: true, get: (x) => money(x.tax_then, 0) },
+          { label: 'Waiting saves', r: true, cls: (x) => tone(x.saves), get: (x) => money(x.saves, 0) }], soon))) : null,
+      !hv.length && !soon.length ? h('p', { class: 'dim', style: 'margin:0;font-size:13.5px', text: 'No losses to take and no gains about to turn long-term.' }) : null));
+  }
+  function taxWashCard(d) {
+    const w = d.income.washes || [];
+    if (!w.length) return null;
+    const held = w.reduce((a, x) => a + x.held_back, 0), lost = w.reduce((a, x) => a + x.lost, 0);
+    return h('section', { class: 'block' }, h('div', { class: 'card' }, ht('Wash sales this year', 'Wash sale'),
+      h('p', { class: 'dim', style: 'margin:0 0 12px;font-size:13.5px', text: `${w.length} sales at a loss had the same stock bought within 30 days. ${money(held, 0)} of those losses is held back this year${lost > 0 ? `, ${money(lost, 0)} of it for good (bought back in an IRA)` : ''}; the rest came back when the new shares were sold. Your broker only adjusts a wash sale inside one account, so its 1099-B can show less.` }),
+      moreList(w, 8, (rows) => h('div', { class: 'opt-table' }, table([
+        { label: 'Sold', get: (x) => h('div', {}, h('span', { class: 'sym', text: x.symbol }), fsub(`${shortDate(x.date)}, ${x.account}`)) },
+        { label: 'Loss', r: true, get: (x) => money(x.loss, 0) },
+        { label: 'Replaced', r: true, m: true, get: (x) => `${qty(x.replaced)} of ${qty(x.shares)}` },
+        { label: 'Held back', r: true, get: (x) => money(x.held_back, 0) },
+        { label: 'Bought again', cls: () => 'why', sort: false, get: (x) => x.by.map((b) => b.replace(/^(\d{4}-\d\d-\d\d)/, (q) => shortDate(q))).join('; ') + (x.lost > 0 ? '. In an IRA: this part is lost for good.' : x.still_held ? '. Still held: the loss waits in their cost.' : '. Sold since: the loss came back.') }], rows)), 'wash sales')));
+  }
+  function taxDivCard(d, year) {
+    const rows = d.income.dividends || [];
+    const set = async (sym, kind) => { try { await api('/api/tax', { json: { year, dividend: { symbol: sym, kind } } }); render(); } catch (er) { alert(er.message); } };
+    return h('div', { class: 'card' }, ht('Dividends', 'Dividends, qualified or not'), rows.length ? moreList(rows, 10, (rs) => h('div', { class: 'opt-table' }, table([
+      { label: 'Stock', get: (x) => h('div', {}, h('span', { class: 'sym', text: x.symbol }), fsub(x.why || (x.kind === 'qualified' ? 'held over 60 days' : ''))) },
+      { label: 'Paid', r: true, get: (x) => money(x.amount, 0) },
+      { label: 'Qualified', r: true, get: (x) => money(x.qualified, 0) },
+      { label: 'Ordinary', r: true, get: (x) => money(x.ordinary + (x.exempt || 0), 0) },
+      { label: 'Treat as', sort: false, get: (x) => h('div', { class: 'chips' },
+        h('button', { class: 'chip' + (/you marked/.test(x.why || '') && x.kind === 'qualified' ? ' on' : ''), text: 'Qualified', onclick: () => set(x.symbol, /you marked/.test(x.why || '') && x.kind === 'qualified' ? null : 'qualified') }),
+        h('button', { class: 'chip' + (/you marked/.test(x.why || '') && x.kind === 'ordinary' ? ' on' : ''), text: 'Ordinary', onclick: () => set(x.symbol, /you marked/.test(x.why || '') && x.kind === 'ordinary' ? null : 'ordinary') })) }], rs)), 'dividends')
+      : h('p', { class: 'dim', style: 'margin:0', text: 'No dividends in taxable accounts this year.' }));
+  }
+  function taxBySymbolCard(d) {
+    const rows = (d.income.by_symbol || []).map((x) => ({ ...x, total: x.st + x.lt + x.options }));
+    return card('Gains by stock', rows.length ? moreList(rows, 10, (rs) => h('div', { class: 'opt-table' }, table([
+      { label: 'Stock', get: (x) => h('div', {}, h('span', { class: 'sym', text: x.symbol }), fsub(`${x.sales} sale${x.sales === 1 ? '' : 's'}`)) },
+      { label: 'Short-term', r: true, cls: (x) => tone(x.st), get: (x) => smoney(x.st, 0) },
+      { label: 'Long-term', r: true, cls: (x) => tone(x.lt), get: (x) => smoney(x.lt, 0) },
+      { label: 'Options', r: true, cls: (x) => tone(x.options), get: (x) => smoney(x.options, 0) },
+      { label: 'Total', r: true, cls: (x) => tone(x.total), get: (x) => smoney(x.total, 0) }], rs)), 'stocks')
+      : h('p', { class: 'dim', style: 'margin:0', text: 'Nothing sold in taxable accounts this year.' }));
+  }
+
   // ---- symbol sheet -------------------------------------------------------------------------------------------
   const sheet = $('#sheet'), back = $('#sheetBack');
   function closeSheet() { sheet.hidden = true; back.hidden = true; hideTip(); }
@@ -4731,7 +5015,7 @@
   }
   function openMore() {
     openSheet(h('h2', { text: 'More' }), h('div', { class: 'more-list' },
-      [['/analysis', 'Analysis'], ['/market', 'Market'], ['/risk', 'Margin'], ['/assets', 'Assets dashboard'], ['/doom', 'Doom dashboard'], ['/euphoria', 'Euphoria dashboard'], ['/stock', 'Stock analysis'], ['/crystal', 'Crystal Ball'], ['/activity', 'Activity'], ['/settings', 'Data and settings'], ['/customize', 'Customize']].map(([href, t]) => h('a', { href, text: t }))));
+      [['/analysis', 'Analysis'], ['/market', 'Market'], ['/risk', 'Margin'], ['/tax', 'Taxes'], ['/assets', 'Assets dashboard'], ['/doom', 'Doom dashboard'], ['/euphoria', 'Euphoria dashboard'], ['/stock', 'Stock analysis'], ['/crystal', 'Crystal Ball'], ['/activity', 'Activity'], ['/settings', 'Data and settings'], ['/customize', 'Customize']].map(([href, t]) => h('a', { href, text: t }))));
   }
   async function openSymbol(sym) {
     openSheet(h('div', { class: 'loading', text: 'Loading ' + sym }));
@@ -4772,7 +5056,7 @@
     if (document.hidden) return;
     const session = ST.model && ST.model.sync && ST.model.sync.session;
     timer = setTimeout(async () => {
-      if (!document.hidden && sheet.hidden && ['home', 'positions'].includes(ST.page) && !document.activeElement.matches('input,select,textarea')) { await load(); render(); }
+      if (!document.hidden && sheet.hidden && ['home', 'positions', 'tax'].includes(ST.page) && !document.activeElement.matches('input,select,textarea')) { await load(); render(); }
       schedule();
     }, session === 'regular' || (['Live', '1D'].includes(ST.range) && session !== 'closed') ? 30000 : 300000);
   }

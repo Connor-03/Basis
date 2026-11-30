@@ -255,23 +255,26 @@ def crystal_math():
 
 
 def buyback_math():
-    """Getting called-away shares back, offline: a call-away is asked about once, a yes starts a plan, puts sold since
-    count toward it, puts assigned and 100-share buys bring the shares back, and the menu never pitches a put above the
-    price they went for (or above today's price)."""
+    """Covered calls, offline: a call-away is asked about once, a yes starts a plan, puts sold since count toward it, puts
+    assigned and 100-share buys bring the shares back; a call-away at a loss opens a wash sale window. The menu pitches
+    only puts one account's free cash secures (never with a margin loan), never above the price the shares went for or
+    today's price, and rolls a call in the money for a credit."""
     import tempfile
-    from datetime import datetime, timezone
+    from datetime import date, datetime, timedelta, timezone
     from fin import buyback, db as fdb, options
     folder = tempfile.mkdtemp(prefix='basis-buyback-')
     d = fdb.DB(os.path.join(folder, 'b.db'))
     d.set_setting('sells_options', True)
     call_row = lambda k: {'date': '2026-11-20', 'key': f'ABC 2026-11-20 C {k}', 'underlying': 'ABC', 'qty': 1.0, 'pnl': 120.0,
                           'premium': 120.0, 'how': 'assignment (in stock basis)', 'known': True, 'short': True, 'right': 'C'}
-    acct = {'id': 1, 'name': 'Brokerage', 'options': [], 'opt_realized': [call_row(50), call_row(52)],
-            'trades': [{'date': '2026-11-20', 'symbol': 'ABC', 'side': 'sell', 'qty': 100, 'price': k, 'amount': 100 * k, 'sub': 'assignment'} for k in (50, 52)]}
+    acct = {'id': 1, 'name': 'Brokerage', 'kind': 'taxable', 'options': [], 'opt_realized': [call_row(50), call_row(52)],
+            'trades': [{'date': '2026-11-20', 'symbol': 'ABC', 'side': 'sell', 'qty': 100, 'price': k, 'amount': 100 * k, 'sub': 'assignment'} for k in (50, 52)],
+            'realized': [{'date': '2026-11-20', 'symbol': 'ABC', 'qty': 100, 'proceeds': 100 * k + 120, 'cost': 5600, 'gain': 100 * k + 120 - 5600} for k in (50, 52)]}
     model = {'accounts': [acct]}
     pend = buyback.pending(d, model, '2026-11-25')
     ok(len(pend) == 1 and pend[0]['contracts'] == 2 and pend[0]['strike'] == 50 and pend[0]['avg_strike'] == 51,
        'two calls assigned the same day are one call-away: 200 shares, lowest strike $50, average $51')
+    ok(pend[0]['loss'] == 760 and pend[0]['wash_until'] == '2026-12-20', 'sold at a $760 loss, so a wash sale window runs to 12/20')
     ok(not buyback.pending(d, model, '2026-12-31'), 'an old call-away is not asked about')
     buyback.answer(d, model, pend[0]['key'], True, '2026-11-25')
     plan = buyback.active(d, model, '2026-11-25')[0]
@@ -286,40 +289,122 @@ def buyback_math():
     acct['trades'] += [{'date': '2026-11-27', 'symbol': 'ABC', 'side': 'buy', 'qty': 100, 'price': 48, 'amount': -4800, 'sub': 'assignment'},
                        {'date': '2026-12-01', 'symbol': 'ABC', 'side': 'buy', 'qty': 10, 'price': 47, 'amount': -470, 'sub': None}]
     p = buyback.plans(d, model, '2026-12-02')[0]
-    ok(p['status'] == 'part' and p['back'] == 100 and p['via_put'] == 100 and p['kept'] == 90,
-       'an assigned put brings 100 back; a 10-share buy does not count')
+    ok(p['status'] == 'part' and p['back'] == 100 and p['via_put'] == 100 and p['kept'] == 90 and p['washed'],
+       'an assigned put brings 100 back (inside the wash window); a 10-share buy does not count')
     acct['trades'].append({'date': '2026-12-04', 'symbol': 'ABC', 'side': 'buy', 'qty': 100, 'price': 47, 'amount': -4700, 'sub': None})
     p = buyback.plans(d, model, '2026-12-05')[0]
     ok(p['status'] == 'back' and p['avg_back'] == 47.5 and p['round_trip'] == 790 and not buyback.active(d, model, '2026-12-05'),
        f"a 100-share buy finishes it: back at $47.50 against $51, {p['round_trip']:+.0f} with the put premium")
-    ok(not buyback.plans(d, model, '2027-02-01'), 'a finished plan leaves the page after 30 days')
-    try:
-        buyback.set_mode(d, 'ABC', 'max', 0)
-        bad = False
-    except ValueError:
-        bad = True
-    ok(bad and buyback.set_mode(d, 'ABC', 'any')['mode'] == 'any', 'a strike limit must be a price; any strike has no limit')
+    buyback.stop(d, model, 'ABC')
+    ok(not buyback.plans(d, model, '2026-12-05') and buyback.record(d, model)[0]['round_trip'] == 790,
+       'clearing a finished plan takes it off the page and keeps it in the record')
 
+    # a call that finished in the money, then the broker's report a day later: one call-away; let go: not asked
+    acct2 = {'id': 2, 'name': 'Other', 'kind': 'taxable', 'opt_realized': [], 'trades': [], 'realized': [],
+             'options': [{'key': 'XYZ 2026-11-27 C 30', 'underlying': 'XYZ', 'right': 'C', 'strike': 30.0, 'expiry': '2026-11-27',
+                          'qty': -1.0, 'cost': -50.0, 'status': 'probably assigned'}]}
+    m2 = {'accounts': [acct2]}
+    ok([e['probable'] for e in buyback.pending(d, m2, '2026-11-28')] == [True], 'a call that finished in the money is asked about as probable')
+    acct2['opt_realized'].append({'date': '2026-11-30', 'key': 'XYZ 2026-11-27 C 30', 'underlying': 'XYZ', 'qty': 1.0, 'pnl': 50.0, 'premium': 50.0,
+                                  'how': 'assignment (in stock basis)', 'known': True, 'short': True, 'right': 'C'})
+    ev = buyback.events(m2)
+    ok(len(ev) == 1 and not ev[0]['probable'], "the broker's report three days later is the same call-away, not a second one")
+    buyback.keep_answer(d, '2:XYZ 2026-11-27 C 30', False)
+    ok(not buyback.pending(d, m2, '2026-11-30'), 'letting the shares go before expiry means no question after')
+    acct2['options'] = [{'key': 'XYZ 2026-12-04 C 30', 'underlying': 'XYZ', 'right': 'C', 'strike': 30.0, 'expiry': '2026-12-04',
+                         'qty': -1.0, 'cost': -60.0, 'status': 'open', 'underlying_price': 33.0}]
+    ok([c['symbol'] for c in buyback.itm_calls(d, m2, '2026-12-03')] == ['XYZ'] and not buyback.itm_calls(d, m2, '2026-11-30'),
+       'a covered call in the money asks whether to keep the shares in its last two days')
+
+    # the menu: puts sized to free cash, never with margin; a put after the wash window; rolls for a call in the money
     fri = options.target_friday()
-    ts = int(datetime(fri.year, fri.month, fri.day, tzinfo=timezone.utc).timestamp())
+    exps = [fri + timedelta(days=7 * i) for i in range(0, 9)]
+    stamp = lambda x: int(datetime(x.year, x.month, x.day, tzinfo=timezone.utc).timestamp())
 
     class Chains:
         def options(self, sym, exp=None):
-            puts = [{'strike': float(k), 'bid': 0.4 + (k - 45) * 0.3, 'ask': 0.5 + (k - 45) * 0.3, 'impliedVolatility': 0.5,
-                     'openInterest': 500, 'contractSymbol': f'ABC{k}'} for k in range(45, 56)]
-            return {'expirations': [ts], 'expiration': ts, 'calls': [], 'puts': puts}
+            e = exp or stamp(fri)
+            wk = max(1, (datetime.fromtimestamp(e, timezone.utc).date() - fri).days // 7 + 1)
+            puts = [{'strike': float(k), 'bid': (0.4 + (k - 45) * 0.3) * wk, 'ask': (0.5 + (k - 45) * 0.3) * wk, 'impliedVolatility': 0.5,
+                     'openInterest': 500, 'contractSymbol': f'{sym}P{k}'} for k in range(45, 56)]
+            calls = [{'strike': float(k), 'bid': max(0.05, 53 - k) + 0.6 * wk, 'ask': max(0.05, 53 - k) + 0.7 * wk, 'impliedVolatility': 0.5,
+                      'openInterest': 500, 'contractSymbol': f'{sym}C{k}'} for k in range(45, 60)]
+            return {'expirations': [stamp(x) for x in exps], 'expiration': e, 'calls': calls, 'puts': puts}
 
     class Bars:
         bars = {}
     menu = options.Menu(Chains(), d)
-    base = {'positions': [], 'options': {'open': []}, 'margin': []}
-    plan = {'symbol': 'ABC', 'mode': 'below', 'cap': 50.0, 'strike': 50.0, 'to_sell': 2, 'puts_open': [], 'price': None}
-    top = lambda px, pl: menu.build(base, {'ABC': {'regularMarketPrice': px}}, Bars(), {'watch': ['ABC']}, [pl])['buyback']['ABC']['rows'][0]
-    r1, r2, r3 = top(53, plan), top(48.6, plan), top(53, {**plan, 'mode': 'any', 'cap': None})
+    cash = lambda c, margin=False: {'positions': [], 'options': {'open': []}, 'margin': [],
+                                    'accounts': [{'id': 1, 'name': 'Brokerage', 'kind': 'taxable', 'is_margin': margin, 'cash': c, 'options': []}]}
+    plan = {'symbol': 'ABC', 'mode': 'below', 'cap': 50.0, 'strike': 50.0, 'to_sell': 2, 'puts_open': [], 'price': None, 'account_id': 1}
+    rows = lambda model, px, pl: menu.build(model, {'ABC': {'regularMarketPrice': px}}, Bars(), {'watch': ['ABC']}, [pl])['buyback']['ABC']
+    r1, r2, r3 = rows(cash(20000), 53, plan)['rows'][0], rows(cash(20000), 48.6, plan)['rows'][0], rows(cash(20000), 53, {**plan, 'mode': 'any', 'cap': None})['rows'][0]
     ok(r1['strike'] == 50 and r1['contracts'] == 2 and r2['strike'] == 48 and r3['strike'] == 53,
-       f"the menu pitches the highest strike allowed: $50 at a $53 price, $48 at $48.60, $53 with any strike")
-    built = menu.build(base, {'ABC': {'regularMarketPrice': 53}}, Bars(), {'watch': ['ABC']}, [plan])
+       'the menu pitches the highest strike allowed: $50 at a $53 price, $48 at $48.60, $53 with any strike')
+    ok(rows(cash(7000), 53, plan)['rows'][0]['contracts'] == 1, 'with cash for one contract, it pitches one')
+    mg = lambda excess: {**cash(-3000, True), 'margin': [{'account': 'Brokerage', 'excess': excess, 'equity': 0, 'requirement': 0, 'rows': [], 'cash_confirmed': True}]}
+    rule = {'watch': ['ABC'], 'margin_floor': 2000}
+    on_margin = lambda excess: menu.build(mg(excess), {'ABC': {'regularMarketPrice': 53}}, Bars(), rule, [plan])['buyback']['ABC']
+    ok([r['contracts'] for r in on_margin(8000)['rows']][:1] == [1] and not on_margin(6000)['rows'] and 'room' in on_margin(6000)['note'],
+       'a margin account secures a put from its buffer over the alert line: $8,000 holds one $50 put, $6,000 none')
+    wash = rows(cash(20000), 53, {**plan, 'loss': 760.0, 'wash_until': (fri + timedelta(days=10)).isoformat()})['rows']
+    ok(any(r['pick'] == 'after_wash' and r['expiry'] > (fri + timedelta(days=10)).isoformat() for r in wash),
+       'inside a wash sale window it also offers a put that expires after it')
+    built = menu.build(cash(20000), {'ABC': {'regularMarketPrice': 53}}, Bars(), {'watch': ['ABC']}, [plan])
     ok(not any(x['symbol'] == 'ABC' for x in built['puts'] + built['skips']), 'and keeps it out of the regular put list')
+    itm = cash(0)
+    itm['accounts'][0]['options'] = [{'key': 'ABC C 50', 'underlying': 'ABC', 'right': 'C', 'strike': 50.0, 'expiry': fri.isoformat(),
+                                      'qty': -1.0, 'cost': -80.0, 'status': 'open', 'underlying_price': 53.0}]
+    rl = menu.build(itm, {'ABC': {'regularMarketPrice': 53}}, Bars(), {}, [])['rolls']
+    up = next((c for c in rl[0]['choices'] if c['kind'] == 'up'), None) if rl else None
+    ok(up and up['net'] >= 0 and up['strike'] > 50 and up['expiry'] > fri.isoformat(),
+       f"a covered call in the money gets a roll up and out for a credit ({up and up['strike']} call {up and up['expiry']})")
+    shutil.rmtree(folder, ignore_errors=True)
+
+def tax_math():
+    """The tax center, offline: a made-up year with every kind of item, checked against the return worked by hand."""
+    import tempfile
+    from fin import db as fdb, tax
+    ok(round(tax.federal(2026, 'single', 50000, 0, 30000, 0)['total'], 2) == 5987.5,
+       '2026 single: $50,000 of wages and $30,000 long-term: $3,820 ordinary tax plus 15% on what passes the 0% band')
+    f = tax.federal(2026, 'single', 50000, -10000, 2000, 0)
+    ok(f['loss_deduction'] == 3000 and f['carry_st'] == 5000 and f['agi'] == 47000, 'a net loss: $3,000 deducted, the rest carried')
+    ok(round(tax.federal(2026, 'mfj', 300000, 50000, 100000, 20000, nii_base=20000)['niit'], 2) == 6460, 'the 3.8% NIIT on investment income over the threshold')
+    ok(tax.state('nj', 'single', 60000, 0, 0, 0, 0, {})[0] == 1767.25 and tax.al_standard('mfs', 17500) == 2578,
+       "New Jersey's schedule and Alabama's standard deduction chart")
+    folder = tempfile.mkdtemp(prefix='basis-tax-')
+    d = fdb.DB(os.path.join(folder, 't.db'))
+    d.x("INSERT INTO symbols(symbol, name) VALUES('INCM', 'YieldMax Something Option Income Strategy ETF')")
+    d.set_setting('tax', {'filing': 'single', 'state': 'none', 'other_income': {'2026': 100000}})
+    sale = lambda dt, sym, q, g, long=False, acq='2026-01-02': {'date': dt, 'symbol': sym, 'qty': q, 'proceeds': 0, 'cost': 0 if g is not None else None,
+                                                               'gain': g, 'long_term': long, 'acquired': acq}
+    brk = {'id': 1, 'name': 'Brokerage', 'kind': 'taxable', 'options': [],
+           'realized': [sale('2026-03-01', 'AAA', 10, 1000), sale('2026-04-01', 'BBB', 10, 2000, True), sale('2026-06-10', 'CCC', 100, -500, acq='2026-01-05'),
+                        sale('2026-07-01', 'DDD', 5, -300), sale('2026-07-02', 'EEE', 1, None)],
+           'trades': [{'date': '2026-01-05', 'symbol': 'CCC', 'side': 'buy', 'qty': 100}, {'date': '2026-06-20', 'symbol': 'CCC', 'side': 'buy', 'qty': 100}],
+           'opt_realized': [{'date': '2026-05-01', 'key': 'AAA 2026-05-01 P 10', 'underlying': 'AAA', 'qty': 1, 'pnl': 200, 'how': 'expired', 'short': True, 'right': 'P'},
+                            {'date': '2026-03-10', 'key': 'BBB 2026-03-20 C 50', 'underlying': 'BBB', 'qty': 1, 'pnl': -100, 'how': 'sold', 'short': False, 'right': 'C', 'opened': '2025-02-01'},
+                            {'date': '2026-05-15', 'key': 'SPX 2026-05-15 P 5000', 'underlying': 'SPX', 'qty': 1, 'pnl': 1000, 'how': 'expired', 'short': True, 'right': 'P'},
+                            {'date': '2026-05-20', 'key': 'AAA 2026-05-20 P 9', 'underlying': 'AAA', 'qty': 1, 'pnl': 300, 'how': 'assignment (in stock basis)', 'short': True, 'right': 'P', 'to_basis': True}],
+           'income_rows': [{'date': '2026-03-15', 'symbol': 'VOOX', 'amount': 100, 'sub': 'dividend'}, {'date': '2026-03-15', 'symbol': 'INCM', 'amount': 50, 'sub': 'dividend'},
+                           {'date': '2026-04-01', 'symbol': None, 'amount': 40, 'sub': 'interest'}, {'date': '2026-04-01', 'symbol': 'VOOX', 'amount': 30, 'sub': 'return_of_capital'}],
+           'expense_rows': [{'date': '2026-04-01', 'amount': -20, 'sub': 'margin_interest'}]}
+    roth = {'id': 2, 'name': 'Roth', 'kind': 'roth', 'options': [], 'trades': [], 'opt_realized': [], 'income_rows': [], 'expense_rows': [],
+            'realized': [sale('2026-03-01', 'ZZZ', 10, 5000)]}
+    model = {'today': '2026-07-10', 'accounts': [brk, roth], 'positions': [
+        {'symbol': 'CCC', 'price': 10, 'accounts': [{'id': 1, 'qty': 100}], 'lots': [{'date': '2026-06-20', 'qty': 100, 'cost': 1500, 'account': 'Brokerage'}]},
+        {'symbol': 'VOOX', 'price': 50, 'accounts': [{'id': 1, 'qty': 10}], 'lots': [{'date': '2025-01-01', 'qty': 10, 'cost': 300, 'account': 'Brokerage'}]},
+        {'symbol': 'INCM', 'price': 10, 'accounts': [{'id': 1, 'qty': 10}], 'lots': [{'date': '2025-01-01', 'qty': 10, 'cost': 100, 'account': 'Brokerage'}]}]}
+    t = tax.build(d, model)
+    g = t['income']
+    ok(abs(g['st'] - 1300) < 1e-6 and abs(g['lt'] - 2500) < 1e-6,
+       f"short-term $1,300 and long-term $2,500: stock sales, the sold put, SPX 40/60, the long call held over a year, the IRA and the assigned put left out ({g['st']:.0f}, {g['lt']:.0f})")
+    ok(len(g['washes']) == 1 and g['washes'][0]['held_back'] == 500 and len(g['unknown']) == 1,
+       "the CCC loss is a wash sale (bought again 10 days later, still held), the buy that made the lot isn't; a sale with no cost is listed, not counted")
+    ok(g['qualified'] == 100 and g['ordinary_div'] == 50 and g['interest'] == 40, 'qualified, ordinary (an option-income fund) and interest; return of capital is not income')
+    ok(abs(t['investing'] - 695.8) < 0.01, f"with $100,000 of wages, the investing adds ${t['investing']:,.2f} (worked by hand: $695.80)")
+    h = t['harvest'][0] if t['harvest'] else {}
+    ok(h.get('symbol') == 'CCC' and h.get('loss') == 500 and h.get('bought'), 'the CCC loss can be taken, with a warning that it was bought in the last 30 days')
     shutil.rmtree(folder, ignore_errors=True)
 
 
@@ -329,6 +414,7 @@ def main():
     congress_math()
     crystal_math()
     buyback_math()
+    tax_math()
     stage = os.path.abspath(sys.argv[sys.argv.index('--stage') + 1]) if '--stage' in sys.argv else None
     if not stage:                                       # no built files handed over: build them now
         from tools import build_release
@@ -389,7 +475,7 @@ def main():
         ok(all(not a['gaps']['shares'] for a in m['accounts']), 'share counts match the broker')
         types = {p.get('type') for p in m['positions']}
         ok('Bitcoin & Equivalents' in types and 'Crypto & Equivalents' in types, 'Bitcoin and crypto are grouped on their own')
-        for p in ('/api/setup', '/api/snaptrade', '/api/agent', '/api/update', '/api/doom?brief=1', '/api/euphoria?brief=1', '/api/dip', '/api/activity', '/api/stocks', '/api/crystal', '/api/buyback'):
+        for p in ('/api/setup', '/api/snaptrade', '/api/agent', '/api/update', '/api/doom?brief=1', '/api/euphoria?brief=1', '/api/dip', '/api/activity', '/api/stocks', '/api/crystal', '/api/buyback', '/api/tax'):
             ok(call(p, timeout=120)[0] == 200, f'{p} answers')
         ok(call('/api/congress', timeout=60)[0] == 200, '/api/congress answers')
         code, st = call('/api/stock?s=VOO', timeout=120)

@@ -34,6 +34,39 @@ def bs(s, k, t, iv, r, right):
     return k * math.exp(-r * t) * _ncdf(-d2) - s * _ncdf(-d1), _ncdf(-d1)
 
 
+def _px(v, dp=None):
+    """A public price in a reason (a strike, a support level): the word joiner after the $ keeps hidden amounts from
+    dotting it out."""
+    return '$\u2060' + (f'{v:,.{dp}f}' if dp is not None else f'{v:g}')
+
+
+def put_room(model, floor=0.0):
+    """What each account has free to secure a short put. The broker sets aside the strike times 100 until the put ends
+    (Robinhood: enough money "to buy the underlying stock at the contract's strike price").
+    - A cash account or IRA: its cash, less the cash already holding open puts.
+    - A margin account: its margin buffer (what it holds over maintenance), less `floor` (the margin alert line), since
+      Basis's margin estimate already counts each open put at its full strike. A margin loan doesn't stop a put there:
+      the buffer is the limit.
+    Either way the buying power from the last sync caps it. Crypto accounts can't sell options."""
+    excess = {mg['account']: mg['excess'] for mg in model.get('margin') or ()}
+    out = []
+    for a in model['accounts']:
+        if a.get('kind') == 'crypto':
+            continue
+        held = sum(o['strike'] * 100 * -o['qty'] for o in a.get('options') or ()
+                   if o['qty'] < 0 and o['right'] == 'P' and o.get('status') == 'open')
+        bb = a.get('broker_balance') or {}
+        cash = bb['cash'] if bb.get('cash') is not None else a['cash']
+        ex = excess.get(a['name']) if a.get('is_margin') else None
+        free = (ex - floor) if ex is not None else cash - held
+        if bb.get('buying_power') is not None:
+            free = min(free, bb['buying_power'])
+        out.append({'id': a['id'], 'name': a['name'], 'kind': a.get('kind'), 'margin': bool(a.get('is_margin')),
+                    'cash': round(cash, 2), 'held': round(held, 2), 'buffer': ex, 'floor': floor if ex is not None else None,
+                    'free': round(max(free, 0.0), 2), 'from': 'broker' if bb else 'history'})
+    return out
+
+
 def target_friday(now=None):
     """Monday to Thursday: this Friday. Friday after the close and weekends: next Friday."""
     n = now or eastern_now()
@@ -71,14 +104,18 @@ class Menu:
         self.cache[key] = (time.time(), ch)
         return ch
 
-    def _expiry_near(self, sym, lo_days, hi_days, today):
-        base = self._chain(sym)
+    def _expiries(self, sym):
+        return sorted(datetime.fromtimestamp(e, timezone.utc).date() for e in self._chain(sym)['expirations'])
+
+    def _expiry_near(self, sym, lo_days, hi_days, today, after=None):
+        """The expiry nearest 38 days out inside the window (Fridays first); with after, the first one past that day."""
+        days = [d for d in self._expiries(sym) if lo_days <= (d - today).days <= hi_days]
+        if after:
+            return next((d for d in days if d > after), None)
         best = None
-        for e in base['expirations']:
-            d = datetime.fromtimestamp(e, timezone.utc).date()
+        for d in days:
             dd = (d - today).days
-            if lo_days <= dd <= hi_days and (best is None or d.weekday() == 4 and best.weekday() != 4 or
-                                             abs(dd - 38) < abs((best - today).days - 38)):
+            if best is None or d.weekday() == 4 and best.weekday() != 4 or abs(dd - 38) < abs((best - today).days - 38):
                 best = d
         return best
 
@@ -245,6 +282,19 @@ class Menu:
                                                     f"({(put[0]['strike'] / s - 1) * 100:.0f}%) and caps at ${cl[0]['strike']:g} for "
                                                     f"{'a credit' if net >= 0 else 'a cost'} of ${abs(net) * 100 * n:,.0f}"})
 
+        # ---- cash to secure puts: each idea is checked against one account's free cash ------------------------
+        room = put_room(model, rules.get('margin_floor') or 0.0)
+
+        def fund(strike, want, prefer=None):
+            """(account, contracts) for a put at this strike: the preferred account if it can secure one, else the one
+            with the most free cash, cut to the contracts its cash secures. (None, 0) when no account can."""
+            need = strike * 100
+            ok = [a for a in room if a['free'] >= need]
+            if not ok:
+                return None, 0
+            a = next((x for x in ok if x['id'] == prefer), None) or max(ok, key=lambda x: x['free'])
+            return a, min(want, int(a['free'] // need))
+
         # ---- cash-secured puts at support -------------------------------------------------------------------
         back_syms = {p['symbol'] for p in buyback or ()}
         watch = [s for s in dict.fromkeys(rules.get('watch') or []) if s not in back_syms]      # those get their own puts below
@@ -293,6 +343,11 @@ class Menu:
                 continue
             hit = [x for x in pp if x[1] / x[0]['strike'] >= lo]
             o, prem, pk, delta, iv, bid, ask = max(hit or pp, key=lambda x: x[0]['strike'])
+            acct = fund(o['strike'], 1)[0]
+            if not acct:
+                skips.append({'symbol': sym, 'side': 'put', 'reason': f"Not enough room to secure one: the {o['strike']:g} put needs ${o['strike'] * 100:,.0f}, "
+                                                                      f"the most free in one account is ${max((a['free'] for a in room), default=0):,.0f}"})
+                continue
             ret = prem / o['strike']
             why = [f"{near[1]} ${near[0]:.2f}" + (', dipped to it and held' if at_support else '')]
             if not hit:
@@ -304,49 +359,71 @@ class Menu:
                 why.append(f"you own {own['qty']:g}" + (f" @ ${own['avg_cost']:.2f}" if own.get('avg_cost') else ''))
             puts.append(row(sym, 'P', o, fri, s, prem, pk, delta, iv, o['strike'] * 100, 1, '; '.join(why),
                             {'setup': 'at support' if at_support else 'near support', 'support': near[0],
-                             'support_name': near[1], 'meets_target': bool(hit)}))
+                             'support_name': near[1], 'meets_target': bool(hit), 'account': acct['name'], 'account_id': acct['id']}))
         puts.sort(key=lambda x: (x['setup'] != 'at support', not x['meets_target'], -(x['return_pct'] or 0)))
 
         # ---- getting called-away shares back (fin/buyback.py) ----------------------------------------------------
         # A put here is meant to be assigned: the highest strike the plan allows pays the most and is the likeliest to
         # bring the shares back; a strike at support is a cheaper way in; a 30-45 day put pays while waiting when the
-        # price is far above the plan's limit.
+        # price is far above the plan's limit. Inside a wash sale window, a put that expires after it is offered too.
         back = {}
         for plan in buyback or ():
             sym = plan['symbol']
-            out = back[sym] = {'rows': [], 'note': None}
+            out = back[sym] = {'rows': [], 'note': None, 'short': None}
             tch = tech(sym)
             s = (quotes.get(sym) or {}).get('regularMarketPrice') or (tch or {}).get('px') or plan.get('price')
             if not s:
                 out['note'] = 'No price for it yet. The puts show once one comes in.'
                 continue
-            n = plan['to_sell']
-            if n <= 0:
+            want = plan['to_sell']
+            if want <= 0:
                 held = ', '.join(f"{o['strike']:g} put {o['expiry'][5:].replace('-', '/')}" for o in plan['puts_open'])
                 out['note'] = f"Your open puts cover it ({held}). Nothing more to sell until they finish."
                 continue
             cap = plan['cap']
             top = s if cap is None else min(cap, s)           # never in the money: the premium would be mostly the gap
             sold = plan.get('strike')
-            limit = None if cap is None else f"your ${cap:g} limit" if plan['mode'] == 'max' else f"the ${cap:g} the shares went for"
+            limit = None if cap is None else f"your {_px(cap)} limit" if plan['mode'] == 'max' else f"the {_px(cap)} the shares went for"
+            wash = plan.get('wash_until') if plan.get('loss') and (plan.get('wash_until') or '') >= today.isoformat() else None
             er = earnings_inside(sym)
-            notes = []
+            flags = []
             if er:
-                notes.append(f"earnings {er.month}/{er.day} before Friday: more premium, and a bigger gap either way")
+                flags.append(f"earnings {er.month}/{er.day} before Friday: more premium, and a bigger gap either way")
             if tch and s < tch['lo60']:
-                notes.append('at a new 60-day low')
+                flags.append('at a new 60-day low')
 
             def pitch(o, prem, pk, delta, iv, bid, ask, exp, kind, why):
-                days = max((exp - today).days, 1)
-                net = o['strike'] - prem
+                acct, n = fund(o['strike'], want, plan.get('account_id'))
+                if not n:
+                    out['short'] = max(out['short'] or 0, o['strike'] * 100)
+                    return
                 q = []
                 if bid and ask and (ask - bid) / ((ask + bid) / 2) > 0.25:
                     q.append('wide bid/ask, start near the middle')
                 if (o.get('openInterest') or 0) < 10:
                     q.append('few contracts open')
-                return row(sym, 'P', o, exp, s, prem, pk, delta, iv, o['strike'] * 100, n, '; '.join([why] + q + notes),
-                           {'pick': kind, 'net': net, 'vs_sold': net / sold - 1 if sold else None, 'days': days if kind == 'longer' else None,
-                            'quality': q})
+                if n < want:
+                    q.append(f"{n} of {want} contracts: that is what {acct['name']} has room to secure")
+                if wash and exp.isoformat() <= wash:
+                    q.append(f"assigned by {wash[5:].replace('-', '/')}, it makes the ${plan['loss']:,.0f} loss a wash sale")
+                net = o['strike'] - prem
+                out['rows'].append(row(sym, 'P', o, exp, s, prem, pk, delta, iv, o['strike'] * 100, n, '; '.join([why] + q + flags),
+                                       {'pick': kind, 'net': net, 'vs_sold': net / sold - 1 if sold else None,
+                                        'days': (exp - today).days if kind in ('longer', 'after_wash') else None,
+                                        'account': acct['name'], 'account_id': acct['id'], 'quality': q}))
+
+            def later_put(lo_days, hi_days, after=None):
+                try:
+                    exp = self._expiry_near(sym, lo_days, hi_days, today, after)
+                    ch2 = self._chain(sym, exp) if exp else None
+                except Exception:
+                    return None, None
+                if not ch2:
+                    return None, None
+                ty = max((exp - today).days, 1) / 365.0
+                lp = [(o, *price_of(o, s, 'P', ty)) for o in ch2['puts'] if o['strike'] <= top * 1.0005]
+                lp = [x for x in lp if x[1] and x[1] >= 0.05]
+                return exp, max(lp, key=lambda x: x[0]['strike'], default=None)
 
             try:
                 ch = self._chain(sym, fri)
@@ -360,8 +437,8 @@ class Menu:
                 if pp:
                     weekly = max(pp, key=lambda x: x[0]['strike'])
                     under = 1 - weekly[0]['strike'] / s
-                    out['rows'].append(pitch(*weekly, fri, 'closest', 'the strike nearest today’s price' if limit is None
-                                             else f"the highest strike at or under {limit}" + (f", {under * 100:.1f}% under today’s price" if under > 0.005 else '')))
+                    pitch(*weekly, fri, 'closest', 'the strike nearest today’s price' if limit is None
+                          else f"the highest strike at or under {limit}" + (f", {under * 100:.1f}% under today’s price" if under > 0.005 else ''))
                     levels = [(v, nm) for v, nm in [((tch or {}).get('sma50'), '50-day average'), ((tch or {}).get('sma200'), '200-day average'),
                                                     ((tch or {}).get('lo20'), 'swing low'), ((tch or {}).get('lo60'), '60-day swing low')]
                               if v and v <= min(top, s) * 1.001]
@@ -369,26 +446,119 @@ class Menu:
                         lv, nm = max(levels, key=lambda x: x[0])
                         sup = max((x for x in pp if x[0]['strike'] <= lv * 1.002), key=lambda x: x[0]['strike'], default=None)
                         if sup and sup[0]['strike'] < weekly[0]['strike']:
-                            out['rows'].append(pitch(*sup, fri, 'support', f"at the {nm} (${lv:.2f}): a cheaper way back in"))
+                            pitch(*sup, fri, 'support', f"at the {nm} ({_px(lv, 2)}): a cheaper way back in")
                 else:
                     out['note'] = f"Nothing bid at or under {limit or 'today’s price'} for {fri.month}/{fri.day}."
             else:
                 out['note'] = f'No {fri.month}/{fri.day} weekly expiry.'
             # when the weekly pays little (the price is well above the limit), a month out pays more while waiting
             if weekly is None or weekly[1] * 100 / (weekly[0]['strike'] * 100) < lo / 2:
+                exp, o = later_put(28, 50)
+                if o:
+                    pitch(*o, exp, 'longer', f"{(exp - today).days} days: pays more while waiting for a pullback to {_px(o[0]['strike'])}")
+            # a put that can only be assigned after the wash sale window closes
+            if wash:
+                exp, o = later_put(1, 75, after=date.fromisoformat(wash))
+                if o and not any(r['expiry'] == exp.isoformat() and r['strike'] == o[0]['strike'] for r in out['rows']):
+                    pitch(*o, exp, 'after_wash', f"expires {exp.month}/{exp.day}, after the wash sale window closes on {wash[5:].replace('-', '/')}")
+            if out['rows']:
+                out['note'] = None
+            elif out['short']:
+                best = max((a['free'] for a in room), default=0)
+                out['note'] = (f"Not enough room to secure a put: one contract needs ${out['short']:,.0f} and the most any account "
+                               f"has free is ${best:,.0f} (cash, or a margin buffer over your alert line).")
+
+        # ---- covered calls in the money: rolls, for keeping the shares -------------------------------------------
+        # Buy the call back and sell a later one in the same trade. Up and out for a credit moves the strike as high as
+        # the new premium pays for; same strike buys time for a credit; out of the money moves the strike over today's
+        # price, for a credit or the smallest debit.
+        rolls = []
+        for a in model['accounts']:
+            for oc in a.get('options') or ():
+                if not (oc['qty'] < 0 and oc['right'] == 'C' and oc.get('status') == 'open'):
+                    continue
+                sym = oc['underlying']
+                s = (quotes.get(sym) or {}).get('regularMarketPrice') or oc.get('underlying_price')
+                exp0 = date.fromisoformat(oc['expiry'])
+                days = (exp0 - today).days
+                if not s or s <= oc['strike'] or not 0 <= days <= 45:
+                    continue
+                n = int(round(-oc['qty']))
+                basis = (positions.get(sym) or {}).get('avg_cost')
+                item = {'key': oc['key'], 'symbol': sym, 'account': a['name'], 'account_id': a['id'], 'strike': oc['strike'],
+                        'expiry': oc['expiry'], 'qty': n, 'days': days, 'price': s, 'itm': s - oc['strike'],
+                        'sold_for': -(oc['cost'] or 0), 'choices': [], 'notes': [], 'close': None}
+                rolls.append(item)
                 try:
-                    exp = self._expiry_near(sym, 28, 50, today)
-                    ch2 = self._chain(sym, exp) if exp else None
-                except Exception:
-                    ch2 = None
-                if ch2:
-                    ty = max((exp - today).days, 1) / 365.0
-                    lp = [(o, *price_of(o, s, 'P', ty)) for o in ch2['puts'] if o['strike'] <= top * 1.0005]
-                    lp = [x for x in lp if x[1] and x[1] >= 0.05]
-                    if lp:
-                        o = max(lp, key=lambda x: x[0]['strike'])
-                        out['rows'].append(pitch(*o, exp, 'longer', f"{(exp - today).days} days: pays more while waiting for a pullback to ${o[0]['strike']:g}"))
-                        out['note'] = None
+                    cur = self._chain(sym, exp0)
+                except Exception as e:
+                    item['notes'].append(f'Chain unavailable ({str(e)[:40]}).')
+                    continue
+                c0 = next((c for c in (cur or {}).get('calls') or () if abs(c['strike'] - oc['strike']) < 1e-6), None)
+                t0 = max(days, 0.5) / 365.0
+                if c0:
+                    close, ck = price_of(c0, s, 'C', t0)[:2]
+                    if ck == 'quote' and c0.get('ask'):
+                        item['close_ask'] = c0['ask'] * 100 * n
+                elif oc.get('mark'):
+                    close, ck = oc['mark'], 'last'
+                else:
+                    close, ck = bs(s, oc['strike'], t0, 0.5, r, 'C')[0], 'estimate'
+                if not close:
+                    item['notes'].append('No price to buy it back with yet.')
+                    continue
+                item['close'], item['close_kind'] = close * 100 * n, ck
+                item['time_value'] = max(close - (s - oc['strike']), 0.0) * 100 * n
+                exps = [d for d in self._expiries(sym) if exp0 < d <= exp0 + timedelta(days=42)][:3]
+                cands = []
+                for e2 in exps:
+                    try:
+                        ch2 = self._chain(sym, e2)
+                    except Exception:
+                        continue
+                    ty = max((e2 - today).days, 1) / 365.0
+                    for c in (ch2 or {}).get('calls') or ():
+                        if c['strike'] < oc['strike'] - 1e-6:
+                            continue
+                        prem, pk, delta, iv = price_of(c, s, 'C', ty)[:4]
+                        if prem and prem >= 0.02:
+                            cands.append((e2, c, prem, pk, delta, prem - close))
+                if not cands:
+                    item['notes'].append('No later expiries with prices to roll into within six weeks.')
+                    continue
+                er_q = (quotes.get(sym) or {}).get('earningsTimestamp')
+                er_d = datetime.fromtimestamp(er_q, timezone.utc).date() if er_q else None
+
+                def choice(kind, x, why):
+                    e2, c, prem, pk, delta, net = x
+                    extra = []
+                    if er_d and today <= er_d <= e2:
+                        extra.append(f"earnings {er_d.month}/{er_d.day} before it expires")
+                    if basis and c['strike'] < basis:
+                        extra.append(f"still under your ${basis:,.2f} cost")
+                    item['choices'].append({'kind': kind, 'strike': c['strike'], 'expiry': e2.isoformat(), 'days': (e2 - today).days,
+                                            'added': (e2 - exp0).days, 'premium': prem, 'premium_kind': pk, 'delta': delta,
+                                            'distance': c['strike'] / s - 1, 'net': net * 100 * n, 'net_each': net,
+                                            'contract': c.get('contractSymbol'), 'reason': '; '.join([why] + extra)})
+                credit = [x for x in cands if x[5] >= 0]
+                up = max(credit, key=lambda x: (x[1]['strike'], -x[0].toordinal()), default=None)
+                if up:
+                    choice('up', up, f"up {_px(up[1]['strike'] - oc['strike'], 2)} and out {(up[0] - exp0).days} days for a credit")
+                same = min((x for x in credit if abs(x[1]['strike'] - oc['strike']) < 1e-6), key=lambda x: x[0], default=None)
+                if same and (not up or same[0] != up[0] or same[1]['strike'] != up[1]['strike']):
+                    choice('same', same, f"same strike, {(same[0] - exp0).days} more days, for a credit")
+                over = [x for x in cands if x[1]['strike'] > s]
+                if over:
+                    k = min(x[1]['strike'] for x in over)
+                    o2 = max((x for x in over if x[1]['strike'] == k), key=lambda x: x[5])
+                    if not up or up[1]['strike'] < k:
+                        choice('over', o2, f"over today’s price, {'for a credit' if o2[5] >= 0 else 'for the smallest debit'}")
+                if not credit:
+                    item['notes'].append('No roll pays a credit: buying the call back costs more than any later one pays.')
+                exd = (quotes.get(sym) or {}).get('exDividendDate')
+                exd = datetime.fromtimestamp(exd, timezone.utc).date() if exd else None
+                if exd and today <= exd <= exp0 and item['time_value'] < 0.05 * 100 * n * s:
+                    item['notes'].append(f"ex-dividend {exd.month}/{exd.day}: a call this far in the money is often exercised the day before")
 
         # margin cushion and what a 10% move in the biggest holding does to it
         cushion = None
@@ -407,4 +577,4 @@ class Menu:
             notes.append('Market is closed, so quotes are the last bid/ask or estimates from IV. Check your broker\'s mid before selling.')
         return {'generated': datetime.now().isoformat(timespec='seconds'), 'expiry': fri.isoformat(), 'market': state,
                 'target': [rules['target_low'], rules['target_high']], 'calls': calls, 'puts': puts, 'long': longs,
-                'skips': skips, 'notes': notes, 'cushion': cushion, 'macro': macro, 'buyback': back}
+                'skips': skips, 'notes': notes, 'cushion': cushion, 'macro': macro, 'buyback': back, 'rolls': rolls, 'cash': room}
