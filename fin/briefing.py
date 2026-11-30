@@ -76,7 +76,8 @@ EVENTS = [
     ('Deal', 1.0, r'\b(acquir\w*|merger|merge|buyout|takeover|agrees? to buy|to buy .{0,40} for \$|deal to buy|bid for|spin-?off|divest\w*|go private)\b'),
     ('Offering', 0.9, r'\b(stock offering|share offering|public offering|secondary offering|private placement|convertible|dilut\w*|at-the-market|share sale|raises \$[\d.]+ ?(billion|million))\b'),
     ('Legal', 0.9, r'\b(lawsuit|sues|sued|probe|investigation|antitrust|subpoena|indict\w*|fraud|settle\w*|fined?|class action|sec charges|doj)\b'),
-    ('Leadership', 0.9, r'\b(ceo|cfo|chief executive|chairman|resigns?|steps? down|ousted|fired|appoints?|names new|successor)\b'),
+    ('Leadership', 0.9, r'\b(resigns?|resignation|steps? down|stepping down|ousted|fired|appoints?|appointed|names (a )?new|successor|new (ceo|cfo|chief executive)|'
+                        r'(ceo|cfo|chief executive|chairman) (exit|departure|change|to leave|leaves|retires?|returns?))\b'),
     ('Short report', 0.9, r'\b(short sellers?|short report|hindenburg|citron|muddy waters|spruce point)\b'),
     ('Downgrade', 0.85, r'\b(downgrades?|downgraded|cut to (sell|neutral|underweight|underperform|hold))\b'),
     ('Upgrade', 0.85, r'\b(upgrades?|upgraded|raised to (buy|outperform|overweight))\b'),
