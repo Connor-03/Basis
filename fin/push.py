@@ -28,7 +28,7 @@ except ImportError:
 
 DATA = paths.DATA
 KEY_PATH = os.path.join(DATA, 'vapid.json')
-SUBJECT = 'mailto:basis@localhost'
+SUBJECT = 'https://github.com/Connor-03/Basis'      # Apple answers 403 BadJwtToken to a mailto: at localhost
 PUSH_HOSTS = ("push.apple.com", "fcm.googleapis.com", "notify.windows.com", "push.services.mozilla.com")
 
 _lock = threading.Lock()
