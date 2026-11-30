@@ -416,7 +416,42 @@ def tax_math():
     ok(g['qualified'] == 100 and g['ordinary_div'] == 50 and g['interest'] == 40, 'qualified, ordinary (an option-income fund) and interest; return of capital is not income')
     ok(abs(t['investing'] - 695.8) < 0.01, f"with $100,000 of wages, the investing adds ${t['investing']:,.2f} (worked by hand: $695.80)")
     h = t['harvest'][0] if t['harvest'] else {}
-    ok(h.get('symbol') == 'CCC' and h.get('loss') == 500 and h.get('bought'), 'the CCC loss can be taken, with a warning that it was bought in the last 30 days')
+    ok(h.get('symbol') == 'CCC' and h.get('every') and h.get('loss') == 1000 and h.get('freed') == 500 and not h.get('bought'),
+       'selling every CCC share frees the $500 its wash sale held back, and the lot is not its own wash sale')
+
+    # the new parts of the return, each worked by hand
+    f = tax.federal(2026, 'single', 50000, 0, 0, 0, x={'se': 50000})
+    ok(round(f['se_tax'], 2) == 7064.77 and round(f['qbi'], 2) == 6073.52 and round(f['total'], 2) == 9732.07,
+       '$50,000 of business profit: SE tax $7,064.77, half off income, QBI held to 20% of taxable income, $9,732.07 in all')
+    f = tax.federal(2026, 'single', 20000, 0, 0, 0, x={'wages': 20000, 'roth': 2000})
+    ok(f['savers_rate'] == 0.5 and f['savers'] == 390 and f['total'] == 0, "the Saver's Credit at 50%, cut to the $390 of tax owed")
+    ok(tax.federal(2026, 'single', 86000, 0, 0, 0, x={'wages': 86000, 'trad': 7500, 'workplace': True})['ira'] == 3750,
+       'covered by a plan at work, half the IRA deduction is left halfway through the phase-out')
+    ok(tax.federal(2026, 'single', 40000, 0, 0, 0, x={'wages': 40000, 'charity': 1500})['deduction'] == 17100
+       and tax.federal(2026, 'single', 3000, 0, 0, 0, x={'wages': 3000, 'dependent': True})['standard'] == 3450,
+       'charity without itemizing ($1,000 of it), and a dependent\'s standard deduction (wages plus $450)')
+    f = tax.federal(2026, 'single', 151000, 0, 0, 10000, nii_base=11000, itemized=20000, x={'wages': 150000, 'inv_interest': 8000, 'inv_base': 1000})
+    ok(f['elect'] == 7000 and f['inv_interest'] == 8000 and round(f['elect_saves'], 2) == 1050,
+       'margin interest over investment income: the Form 4952 election is made because it saves $1,050')
+
+    # coins: no wash sales, first in the losses and bought straight back; the running total adds up
+    coin = {'id': 3, 'name': 'Coins', 'kind': 'crypto', 'options': [], 'income_rows': [], 'expense_rows': [], 'opt_realized': [],
+            'realized': [sale('2026-06-01', 'ETH-USD', 1, -400, acq='2026-02-01')],
+            'trades': [{'date': '2026-02-01', 'symbol': 'ETH-USD', 'side': 'buy', 'qty': 1}, {'date': '2026-06-02', 'symbol': 'ETH-USD', 'side': 'buy', 'qty': 1}]}
+    model['accounts'].append(coin)
+    model['positions'].append({'symbol': 'ETH-USD', 'price': 2000, 'accounts': [{'id': 3, 'qty': 1}], 'lots': [{'date': '2026-06-02', 'qty': 1, 'cost': 2600, 'account': 'Coins'}]})
+    t = tax.build(d, model)
+    ok(not any(w['symbol'] == 'ETH-USD' for w in t['income']['washes']) and abs(t['income']['st'] - 900) < 1e-6,
+       'a coin sold at a loss and bought back the next day: no wash sale, the $400 loss counts')
+    h = t['harvest'][0]
+    ok(h['symbol'] == 'ETH-USD' and h['coin'] and h['rebuy'] == '2026-07-10', 'the coin at a loss comes first, to buy straight back')
+    lm = next(x for x in t['plan']['moves'] if x['key'] == 'losses')
+    ok(abs(sum(r['saves'] for r in lm['rows']) - lm['rows'][-1]['running']) < 0.05 and abs(lm['saves'] - lm['rows'][lm['enough'] - 1]['running']) < 0.05,
+       'the running total adds up, and the move saves what the rows up to enough save')
+    d.set_setting('tax', {'filing': 'single', 'state': 'none', 'wages': {'2026': 20000}})
+    mv = {x['key']: x for x in tax.build(d, model)['plan']['moves']}
+    ok(mv.get('zero', {}).get('amount') == 200 and mv['zero']['cost_now'] == 0 and mv.get('ira', {}).get('saves', 0) > 0 and mv.get('savers', {}).get('saves', 0) > 0,
+       "$20,000 of wages: the $200 long-term gain fits in the 0% band, and a traditional IRA and the Saver's Credit both save")
     shutil.rmtree(folder, ignore_errors=True)
 
 

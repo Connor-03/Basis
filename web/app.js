@@ -879,10 +879,27 @@
       'Up and out moves the strike as high as the new premium pays for, for a credit. Same strike buys more time for a credit. Over today\u2019s price moves the strike above the price, for a credit or the smallest debit. Net is what the roll pays (credit) or costs (debit) in all; Chance is the new call\u2019s delta, about the odds it ends in the money too.',
       'Time value left is what the call is worth over its in-the-money gap. When it is close to zero, the call can be exercised early, most often the day before an ex-dividend date.'],
     'Taxes': [
-      'This year\u2019s tax on your investing, worked out from what your brokers report and updated as they do. It counts taxable accounts only: an IRA, Roth or HSA is left out. Sales use each lot\u2019s cost first in, first out, short-term when held a year or less. Options: a sold contract that expired or was bought back is a short-term gain or loss; premium on an assigned one is already in the shares\u2019 cost or sale. Index options (SPX, XSP, NDX, RUT, VIX) are 60% long-term, 40% short-term.',
-      'The return adds your other income (from the settings), takes the standard deduction or your itemized total, limits a net capital loss to $3,000 a year ($1,500 filing separately) and carries the rest, taxes long-term gains and qualified dividends at 0%, 15% or 20% on top of your ordinary income, and adds the 3.8% Net Investment Income Tax over $200,000 ($250,000 joint). Your investing adds is the bill minus the bill on your other income alone.',
-      'Federal figures are the IRS\u2019s own: Rev. Proc. 2024-40 for 2025 and Rev. Proc. 2025-32 for 2026, with the standard deductions as changed in 2025. New Jersey and Alabama use their own schedules; any other state is a flat rate you enter. Your 1099s are the record: this is an estimate, not tax advice.'],
-    'Cut this year\u2019s bill': ['Holdings in taxable accounts worth less than they cost. Selling one turns the paper loss into a real one that offsets your gains (and up to $3,000 of other income). Tax saved is worked out for each one on its own, at your rates. Buying the same stock back within 30 days makes it a wash sale and the loss waits, so rebuy after the date shown, or buy something similar but not the same.'],
+      'This year\u2019s tax on your investing, worked out from what your brokers report and updated as they do. It counts taxable accounts only: an IRA, Roth or HSA is left out. Sales use each lot\u2019s cost first in, first out, short-term when held a year or less. Options: a sold contract that expired or was bought back is a short-term gain or loss; premium on an assigned one is already in the shares\u2019 cost or sale. Index options (SPX, XSP, NDX, XND, RUT, VIX) are 60% long-term, 40% short-term. Coins are outside the wash sale rule.',
+      'The return adds your wages, business profit and other income from the settings, with self-employment tax (half of it deducted) and the 20% business income deduction (QBI). It takes the standard deduction or your itemized total (margin interest counts there, as investment interest), and from 2026 up to $\u20601,000 of cash given to charity without itemizing ($\u20602,000 joint). It limits a net capital loss to $\u20603,000 a year ($\u20601,500 filing separately) and carries the rest, taxes long-term gains and qualified dividends at 0%, 15% or 20% on top of your ordinary income, adds the 3.8% Net Investment Income Tax over $\u2060200,000 ($\u2060250,000 joint), and takes off the foreign tax credit and the Saver\u2019s Credit. Your investing adds is the bill minus the bill on everything else alone.',
+      'Federal figures are the IRS\u2019s own: Rev. Proc. 2024-40 and Notice 2024-80 for 2025, Rev. Proc. 2025-32 and Notice 2025-67 for 2026, with the changes made in 2025. New Jersey and Alabama use their own schedules; any other state is a flat rate you enter. Your 1099s are the record: this is an estimate, not tax advice.'],
+    'Ways to pay less': [
+      'Every move Basis can see that would make your tax smaller, each priced by working your return again with it done, at your own rates. Moves marked this year have a deadline: sales have to trade by December 31, IRA money is due by the April filing deadline. Could save this year counts the losses, the IRA (or the Saver\u2019s Credit) and a business plan done together, so nothing is counted twice. Moves for next year show what this year cost done the other way.',
+      'Every number depends on the settings: with no income entered, Basis assumes your investing is all the income you have.'],
+    'Take losses': [
+      'A holding worth less than it cost is a loss on paper. Sold, it offsets your gains, and up to $\u20603,000 of other income ($\u20601,500 married filing separately); what is left carries into next year. The list runs in the order to sell: coins first, then holdings with no wash sale risk, then the rest, biggest first, with a running total. Once this year\u2019s gains are wiped out and the $\u20603,000 is used, more losses save nothing this year and carry forward.',
+      'Only the lots at a loss are listed, so tell your broker which lots to sell (specific lots); left alone it sells the oldest first. Buying the same stock or fund back within 30 days, in any account, makes it a wash sale and the loss waits; bought in an IRA, it is gone. Coins are not stock or securities, so the wash sale rule does not reach them: sell and buy back the same day. A holding marked every share also frees losses this year\u2019s wash sales held back in its cost, once every share is sold.'],
+    'Gains at 0%': [
+      'Long-term gains and qualified dividends are taxed at 0% while your taxable income stays under $\u206049,450 ($\u206098,900 joint) in 2026. If your income leaves room, sell long-term winners up to that room and buy them straight back: the gain is taxed at nothing, and the higher cost means less tax when you sell for real. The wash sale rule only stops losses, so buying back right away is fine.',
+      'Basis takes the lots with the most gain for each dollar sold first, and stops before the gains would use up a loss you could carry forward. Your state may still tax the gain, and a higher income can change aid or credits tied to it.'],
+    'Traditional IRA': [
+      'Money put in a traditional IRA for a year, by the April filing deadline, comes off that year\u2019s income; it grows untaxed and is taxed as income when taken out in retirement. A Roth works the other way: no deduction now, nothing owed when it comes out. Both together are capped at $\u20607,500 for 2026 ($\u20607,000 for 2025), and never more than your wages and business profit.',
+      'Covered by a retirement plan at work, the deduction shrinks between $\u206081,000 and $\u206091,000 of income in 2026 (single; $\u2060129,000 to $\u2060149,000 joint). With a low top rate today the Roth usually wins; with a high one, the traditional IRA.'],
+    'Saver\u2019s Credit': ['A credit of 50%, 20% or 10% on up to $\u20602,000 a person put in an IRA (Roth included) or a 401(k), for incomes up to $\u206040,250 single, $\u206060,375 head of household or $\u206080,500 joint in 2026. It only cuts tax you owe, and it is not for anyone under 18, a full-time student or someone claimed as a dependent.'],
+    'Business retirement plan': ['Self-employed profit can go into a retirement plan before tax. A SEP IRA takes up to 20% of net profit after half the self-employment tax, and can be opened and funded until your filing deadline, extensions included. A solo 401(k) takes the same 20% plus your own deferral of up to $\u206024,500 (2026), so it holds more at lower profits; it has to exist by December 31 for that year\u2019s deferrals, except a first plan for a business with no employees, which can be set up until the April deadline. Both top out at $\u206072,000 for 2026.'],
+    'Extra IRA money': ['IRA contributions can\u2019t pass the year\u2019s limit, your wages and business profit, or for a Roth, the income limit ($\u2060153,000 to $\u2060168,000 single in 2026). Money over is taxed 6% for every year it stays in. Taken out with what it earned before the filing deadline (October with an extension), the 6% never applies.'],
+    'Where to sell options': ['Gains in a Roth IRA are never taxed, so the trades that make the most short-term profit (selling options, high-yield and option-income funds) save the most there. Losses work the other way: in a Roth they don\u2019t count, so a stock that might be sold at a loss is better kept in a taxable account.'],
+    'Index options': ['Options on a broad index (SPX, XSP, NDX, XND, RUT, VIX) are Section 1256 contracts: 60% of the gain or loss is long-term and 40% short-term, however long they were held. Options on ETFs like QQQ or SPY are taxed like stock options: short-term when held a year or less. Index options settle in cash (no shares change hands, so they can\u2019t be wheeled), are European style (no early assignment), and open ones are counted at their December 31 price.'],
+    'Trader tax status': ['The tax law treats a trader, whose trading is a business (frequent, regular, all year, short holds), differently from an investor. A trader can deduct trading expenses and can elect mark-to-market (section 475(f)): every position counts as sold at its year-end price, gains and losses are ordinary, and the wash sale rule and the $\u20603,000 loss limit stop applying; long-term rates go too. The election for a year has to be made by the April 15 deadline of the year before, and undoing it later takes a filing too. Have a tax professional look first.'],
     'Wait for long-term': ['Shares held a year or less are taxed at your ordinary rate when sold; after a year and a day the gain is long-term, at 0%, 15% or 20%. These lots turn long-term within 60 days: selling after that date saves the difference shown.'],
     'Dividends, qualified or not': ['Qualified dividends are taxed like long-term gains; ordinary ones like wages. Basis counts a dividend as qualified unless the payer is a REIT, a bond, money market or option-income fund (YieldMax and the like pay mostly ordinary income or return of capital), or you held the shares 60 days or less around it. Your 1099-DIV says for sure: mark any stock here to override.'],
     'Paying during the year': ['Tax is owed as income comes in. You avoid an underpayment penalty if withholding and estimated payments cover the smaller of 90% of this year\u2019s tax and 100% of last year\u2019s (110% when last year\u2019s AGI was over $150,000), or if you owe under $1,000 at filing. The last estimated payment for a year is due in mid-January.'],
@@ -4849,11 +4866,11 @@
     const year = ST.taxYear || +String(m.today || new Date().toISOString()).slice(0, 4);
     const body = h('div', {}, h('div', { class: 'loading', text: 'Working out the year' }));
     page.append(h('div', { class: 'head' }, h('div', {}, h('h1', {}, 'Taxes', helpIcon('Taxes')),
-      h('p', { class: 'sub', text: 'Your tax on investing this year, worked out live from what your brokers report: sales, options, dividends and interest in your taxable accounts. An estimate, not tax advice.' }))), body);
+      h('p', { class: 'sub', text: 'Your tax on investing this year, worked out live from what your brokers report, and every move that would make it smaller. An estimate, not tax advice.' }))), body);
     const d = await api('/api/tax?year=' + year).catch((e) => ({ error: e.message }));
     if (!body.isConnected) return;
     if (d.error) { fill(body, h('div', { class: 'alert bad', text: d.error })); return; }
-    const g = d.income, f = d.federal, s = d.settings;
+    const g = d.income, s = d.settings;
     const years = h('div', { class: 'chips', style: 'margin:-6px 0 16px' }, d.years.map((y) => h('button', { class: 'chip' + (y === d.year ? ' on' : ''), text: String(y), onclick: () => { ST.taxYear = y; render(); } })));
     const gains = g.st + g.lt, income = g.qualified + g.ordinary_div + g.interest;
     const owe = d.owe.federal + d.owe.state, paid = s.fed_paid + s.state_paid;
@@ -4862,10 +4879,14 @@
       tile('Net capital gains', smoney(gains, 0), tone(gains), `short-term ${smoney(g.st, 0)}, long-term ${smoney(g.lt, 0)}`),
       tile('Dividends and interest', money(income, 0), '', `${money(g.qualified, 0)} qualified dividends`),
       paid > 0 ? tile(owe >= 0 ? 'Owe at filing' : 'Refund at filing', money(Math.abs(owe), 0), owe > 0 ? 'down' : 'up', `after ${money(paid, 0)} paid`)
-        : tile('Whole bill', money(d.total, 0), '', s.other_income ? 'federal and state, all income' : 'add your other income below'));
-    fill(body, years, tiles,
-      h('div', { class: 'odash split' }, h('div', { class: 'col' }, taxReturnCard(d)), h('div', { class: 'col' }, taxSettingsCard(d, year))),
-      taxLiveCard(d), taxWashCard(d),
+        : tile('Whole bill', money(d.total, 0), '', s.saved ? 'federal and state, all income' : 'add your income in the settings'));
+    const settings = taxSettingsCard(d, year);
+    const ask = s.saved ? null : h('div', { class: 'alert' }, icon(WARN_ICON), h('div', {}, h('b', { text: 'Basis doesn’t know your income yet. ' }),
+      'Every number on this page depends on it: what a loss saves, whether gains can be taken at 0%, what an IRA is worth. ',
+      h('a', { href: '#', text: 'Fill in the settings', onclick: (e) => { e.preventDefault(); settings.scrollIntoView({ behavior: 'smooth', block: 'start' }); } }), '.'));
+    fill(body, years, ask, tiles, taxPlanCard(d),
+      h('div', { class: 'odash split' }, h('div', { class: 'col' }, taxReturnCard(d)), h('div', { class: 'col' }, settings)),
+      taxWashCard(d),
       h('div', { class: 'odash split' }, h('div', { class: 'col' }, taxDivCard(d, year)), h('div', { class: 'col' }, taxBySymbolCard(d))),
       d.notes.length ? h('section', { class: 'block' }, card('Notes', h('ul', { class: 'taxnotes' }, d.notes.map((t) => h('li', { text: t }))))) : null);
   }
@@ -4873,10 +4894,14 @@
     const g = d.income, f = d.federal, s = d.settings;
     const line = (label, v, opts = {}) => h('div', { class: 'tline' + (opts.total ? ' total' : '') + (opts.sub ? ' tsub' : '') },
       h('span', { text: label }), h('b', { class: opts.cls || '', text: opts.signed ? smoney(v, 0) : money(v, 0) }));
+    const opt = (label, v, opts) => (Math.abs(v || 0) >= 0.5 ? line(label, v, opts) : null);
     const bands = f.cg_bands, rate = (r) => `${Math.round(r * 100)}%`;
+    const pay = s.wages || s.se_profit;
     return card('The return, estimated',
       h('div', { class: 'tlines' },
-        line('Other income (wages and the rest)', s.other_income),
+        pay ? opt('Wages', s.wages) : null,
+        pay ? opt('Business profit', s.se_profit) : null,
+        line(pay ? 'Other income' : 'Other income (wages and the rest)', s.other_income),
         line('Interest', g.interest),
         line('Ordinary dividends', g.ordinary_div),
         line('Qualified dividends', g.qualified),
@@ -4886,12 +4911,22 @@
         g.wash_lt ? line('of which wash sales held back', g.wash_lt, { sub: true }) : null,
         s.carry_st || s.carry_lt ? line('Losses carried in from last year', -(s.carry_st + s.carry_lt), { signed: true }) : null,
         f.loss_deduction ? line('Capital loss deducted (the yearly limit)', -f.loss_deduction, { signed: true }) : null,
+        opt('Half of self-employment tax', -f.half_se, { signed: true }),
+        opt('SEP or solo 401(k)', -f.plan, { signed: true }),
+        opt('Traditional IRA', -f.ira, { signed: true }),
         line('Adjusted gross income', f.agi, { total: true }),
-        line(f.itemized ? 'Itemized deductions' : 'Standard deduction', -f.deduction, { signed: true }),
+        line(f.itemized ? 'Itemized deductions' : 'Standard deduction', -(f.deduction - (f.charity_std || 0)), { signed: true }),
+        f.itemized && f.inv_interest ? line('of which margin interest', f.inv_interest, { sub: true }) : null,
+        opt('Charity, without itemizing', -f.charity_std, { signed: true }),
+        opt('Business income deduction (QBI)', -f.qbi, { signed: true }),
         line('Taxable income', f.taxable, { total: true }),
         line(`Tax on ordinary income (top rate ${rate(f.ordinary_rate)})`, f.ordinary_tax),
         line(`Tax on long-term gains and qualified dividends (${[['0', '0%'], ['15', '15%'], ['20', '20%']].filter(([k]) => bands[k] > 0.5).map(([, l]) => l).join(', ') || 'none'})`, f.cg_tax),
+        opt('Foreign tax credit', -f.ftc, { signed: true }),
+        opt('Saver’s Credit', -f.savers, { signed: true }),
         f.niit ? line('Net Investment Income Tax (3.8%)', f.niit) : null,
+        opt('Self-employment tax', f.se_tax),
+        opt('Additional Medicare Tax', f.addl_medicare),
         line('Federal tax', f.total, { total: true }),
         line(d.state.code === 'none' ? 'State tax' : `${d.state.name} tax`, d.state_tax),
         line('Total', d.total, { total: true }),
@@ -4906,65 +4941,134 @@
   }
   function taxSafeText(d) {
     const sh = d.safe_harbor;
-    if (sh.under_1000) return 'You owe under $1,000 after what you have paid, so there is no underpayment penalty.';
+    if (sh.under_1000) return 'You owe under $⁠1,000 after what you have paid, so there is no underpayment penalty.';
     if (sh.short <= 0) return `What you have paid covers the safe harbor (${money(sh.required, 0)}${sh.uses_last_year ? ', from last year’s tax' : ', 90% of this year’s'}), so there is no underpayment penalty.`;
     return `To avoid an underpayment penalty, about ${money(sh.short, 0)} more is due by the fourth-quarter estimated payment in mid-January (safe harbor ${money(sh.required, 0)}${sh.uses_last_year ? ', from last year’s tax' : ', 90% of this year’s; add last year’s tax below for the lower target'}).`;
   }
   function taxSettingsCard(d, year) {
     const s = d.settings, msg = h('div', { class: 'msg' });
-    const num = (k, v) => h('input', { type: 'number', step: '1', min: '0', inputmode: 'decimal', value: v || '', placeholder: '0', 'data-k': k });
+    const num = (k, v, ph) => h('input', { type: 'number', step: '1', min: '0', inputmode: 'decimal', value: v || '', placeholder: ph || '0', 'data-k': k });
     const sel = (k, opts, v) => h('select', { 'data-k': k }, Object.entries(opts).map(([val, label]) => h('option', { value: val, selected: val === v, text: label })));
+    const box = (k, label) => h('label', { class: 'tcheck' }, h('input', { type: 'checkbox', checked: !!s[k], 'data-k': k }), h('span', { text: label }));
+    const f = (label, input) => h('label', { class: 'f' }, label, input);
     const rate = h('input', { type: 'number', step: '0.01', min: '0', value: s.state_rate || '', placeholder: '5.0', 'data-k': 'state_rate', style: 'width:90px' });
     const deps = h('input', { type: 'number', step: '1', min: '0', value: s.dependents || '', placeholder: '0', 'data-k': 'dependents', style: 'width:90px' });
     const st = sel('state', d.states, s.state);
-    const rateRow = h('label', { class: 'f' }, 'State rate %', rate), depRow = h('label', { class: 'f' }, 'Dependents (New Jersey exemptions)', deps);
+    const rateRow = f('State rate %', rate), depRow = f('Dependents (New Jersey exemptions)', deps);
     const show = () => { rateRow.hidden = st.value !== 'flat'; depRow.hidden = st.value !== 'nj'; };
     st.addEventListener('change', show); show();
+    const roth = h('input', { type: 'number', step: '1', min: '0', inputmode: 'decimal', value: s.has.roth_ira ? s.roth_ira || '0' : '', placeholder: d.roth_seen && !CENSOR ? String(Math.round(d.roth_seen)) : '0', 'data-k': 'roth_ira' });
     const form = h('div', { class: 'form taxform' },
-      h('div', { class: 'line' }, h('label', { class: 'f' }, 'Filing status', sel('filing', FILING, s.filing)), h('label', { class: 'f' }, 'State', st)),
+      h('div', { class: 'line' }, f('Filing status', sel('filing', FILING, s.filing)), f('State', st)),
       h('div', { class: 'line' }, rateRow, depRow),
-      h('label', { class: 'f' }, `Other income in ${year} (wages, business, anything outside these accounts)`, num('other_income', s.other_income)),
-      h('div', { class: 'line' }, h('label', { class: 'f' }, 'Federal tax paid so far (withholding and estimates)', num('fed_paid', s.fed_paid)),
-        h('label', { class: 'f' }, 'State tax paid so far', num('state_paid', s.state_paid))),
-      h('label', { class: 'f' }, 'Itemized deductions (blank for the standard deduction)', num('itemized', s.itemized)),
-      h('div', { class: 'line' }, h('label', { class: 'f' }, 'Loss carried in: short-term', num('carry_st', s.carry_st)), h('label', { class: 'f' }, 'long-term', num('carry_lt', s.carry_lt))),
-      h('div', { class: 'line' }, h('label', { class: 'f' }, `Last year’s total tax (for the safe harbor)`, num('last_tax', s.last_tax)), h('label', { class: 'f' }, 'and its AGI', num('last_agi', s.last_agi))),
+      h('div', { class: 'line' }, f(`Wages in ${year} (W-2 box 1)`, num('wages', s.wages)), f('Business profit (self-employed, after expenses)', num('se_profit', s.se_profit))),
+      f('Other income (anything else outside these accounts)', num('other_income', s.other_income)),
+      h('div', { class: 'line' }, f('Federal tax paid so far (withholding and estimates)', num('fed_paid', s.fed_paid)), f('State tax paid so far', num('state_paid', s.state_paid))),
+      h('div', { class: 'line' }, f(`Traditional IRA put in for ${year}`, num('trad_ira', s.trad_ira)), f(`Roth IRA put in for ${year}`, roth)),
+      d.roth_seen ? h('p', { class: 'faint tfhint', text: `Basis saw ${money(d.roth_seen, 0)} deposited into Roth accounts in ${year} and counts it until you enter your own figure. A deposit made before April 15 can be for the year before.` }) : null,
+      h('div', { class: 'line' }, f('SEP IRA or solo 401(k) put in', num('se_plan', s.se_plan)), f('Cash given to charity', num('charity', s.charity))),
+      f('Itemized deductions besides margin interest and charity (mortgage interest, state and property taxes); blank for the standard deduction', num('itemized', s.itemized)),
+      h('div', { class: 'line' }, f('Loss carried in: short-term', num('carry_st', s.carry_st)), f('long-term', num('carry_lt', s.carry_lt))),
+      h('div', { class: 'line' }, f(`Last year’s total tax (for the safe harbor)`, num('last_tax', s.last_tax)), f('and its AGI', num('last_agi', s.last_agi))),
+      h('div', { class: 'tchecks' }, box('workplace_plan', 'Covered by a retirement plan at work'), box('student', 'Full-time student this year'),
+        box('dependent', 'Someone can claim me as a dependent')),
       h('div', {}, h('button', { class: 'btn primary', text: 'Save and work it out again', onclick: async (e) => {
         const b = { year };
-        form.querySelectorAll('[data-k]').forEach((x) => { b[x.dataset.k] = x.value; });
+        form.querySelectorAll('[data-k]').forEach((x) => { b[x.dataset.k] = x.type === 'checkbox' ? x.checked : x.value; });
         e.target.disabled = true; msg.textContent = 'Saving';
         try { await api('/api/tax', { json: b }); render(); } catch (er) { e.target.disabled = false; msg.textContent = er.message; }
       } })), msg);
     return card('Settings for the estimate', h('p', { class: 'dim', style: 'margin:0 0 12px;font-size:13.5px', text: 'Basis can’t see your paycheck or what you have paid. Fill these in once and the estimate becomes your real bill; the dollar amounts are kept per year.' }), form);
   }
-  function taxLiveCard(d) {
-    const hv = d.harvest || [], soon = d.soon_long || [];
+
+  // the plan: every move, priced by the server working the return again with it in place
+  const MOVE_HELP = { losses: 'Take losses', zero: 'Gains at 0%', wait: 'Wait for long-term', ira: 'Traditional IRA', savers: 'Saver’s Credit', plan: 'Business retirement plan',
+    excess: 'Extra IRA money', where: 'Where to sell options', index: 'Index options', trader: 'Trader tax status', estimate: 'Paying during the year' };
+  const MOVE_KIND = { now: 'This year', if: 'If you sell', habit: 'For next year', info: 'Worth a look' };
+  function taxPlanCard(d) {
+    const p = d.plan, mv = p.moves || [];
+    const dated = mv.filter((x) => x.by && x.kind !== 'info').sort((a, b) => (a.by < b.by ? -1 : 1));
+    const later = mv.reduce((a, x) => a + (x.later || 0), 0);
     const sellAll = d.unrealized.st + d.unrealized.lt;
-    return h('section', { class: 'block' }, card('Selling now', h('div', { class: 'mstrip', style: 'margin-bottom:14px' },
-        mcell('Gains you are sitting on', smoney(sellAll, 0), tone(sellAll), `short-term ${smoney(d.unrealized.st, 0)}, long-term ${smoney(d.unrealized.lt, 0)}`),
-        mcell('If you sold everything today', smoney(d.sell_all, 0), d.sell_all > 0 ? 'down' : 'up', 'more tax this year (less, when negative)'),
-        mcell('Losses you could take', money(hv.reduce((a, x) => a + x.loss, 0), 0), '', `${hv.length} holdings under their cost`),
-        mcell('Tax they would save', money(hv.reduce((a, x) => a + Math.max(x.saves, 0), 0), 0), 'up', 'each one counted on its own')),
-      hv.length ? h('div', {}, h('div', { class: 'osub' }, h('h3', {}, 'Cut this year’s bill', helpIcon('Cut this year’s bill')), h('em', { text: 'sell a loss to offset gains, rebuy after 30 days' })),
-        moreList(hv, 8, (rs) => h('div', { class: 'opt-table' }, table([
-          { label: 'Stock', get: (x) => h('div', {}, h('span', { class: 'sym', text: x.symbol }), fsub(`${x.term === 'lt' ? 'long-term' : 'short-term'}, ${x.account}`)) },
-          { label: 'Shares', r: true, m: true, get: (x) => qty(x.qty) },
-          { label: 'Worth', r: true, get: (x) => money(x.value, 0) },
-          { label: 'Loss', r: true, cls: () => 'down', get: (x) => money(x.loss, 0) },
-          { label: 'Tax saved', r: true, cls: (x) => tone(x.saves), get: (x) => money(x.saves, 0) },
-          { label: 'Watch out for', cls: () => 'why', sort: false, get: (x) => [
-            x.bought.length ? `You bought it ${x.bought.map((b) => `${shortDate(b.date)} in ${b.account}`).join(' and ')}: a loss sale now is a wash sale for that many shares.` : '',
-            x.open_put ? 'An open put on it could be assigned within 30 days, which would make it a wash sale.' : '',
-            `Rebuy on ${shortDate(x.rebuy_after)} or later.`].filter(Boolean).join(' ') }], rs)), 'holdings')) : null,
-      soon.length ? h('div', { style: 'margin-top:16px' }, h('div', { class: 'osub' }, h('h3', {}, 'Wait for long-term', helpIcon('Wait for long-term')), h('em', { text: 'gains that turn long-term within 60 days' })),
-        h('div', { class: 'opt-table' }, table([
-          { label: 'Stock', get: (x) => h('div', {}, h('span', { class: 'sym', text: x.symbol }), fsub(`bought ${shortDate(x.acquired)}, ${x.account}`)) },
-          { label: 'Gain', r: true, cls: () => 'up', get: (x) => money(x.gain, 0) },
-          { label: 'Long-term on', r: true, get: (x) => `${shortDate(x.turns)} (${x.days} days)` },
-          { label: 'Tax if sold now', r: true, get: (x) => money(x.tax_now, 0) },
-          { label: 'After', r: true, get: (x) => money(x.tax_then, 0) },
-          { label: 'Waiting saves', r: true, cls: (x) => tone(x.saves), get: (x) => money(x.saves, 0) }], soon))) : null,
-      !hv.length && !soon.length ? h('p', { class: 'dim', style: 'margin:0;font-size:13.5px', text: 'No losses to take and no gains about to turn long-term.' }) : null));
+    return h('section', { class: 'block' }, h('div', { class: 'card' }, ht('Ways to pay less'),
+      h('div', { class: 'mstrip', style: 'margin-bottom:6px' },
+        mcell('Could save this year', money(p.combined, 0), p.combined > 0.5 ? 'up' : '', 'every move marked this year, done together'),
+        mcell('Less tax later', money(later, 0), later > 0.5 ? 'up' : '', 'from gains taken at 0% now'),
+        mcell('Gains you are sitting on', smoney(sellAll, 0), tone(sellAll), p.sell_all >= 0 ? `selling it all adds ${money(p.sell_all, 0)} of tax` : `selling it all takes ${money(-p.sell_all, 0)} off the bill`),
+        mcell('Next deadline', dated.length ? shortDate(dated[0].by) : '-', '', dated.length ? dated[0].title : 'nothing due')),
+      mv.length ? h('div', { class: 'tmoves' }, mv.map((x) => taxMove(x, d)))
+        : h('p', { class: 'dim', style: 'margin:14px 0 0;font-size:13.5px', text: p.open ? 'Nothing to do right now: no losses to take, no gains about to turn long-term, nothing due.' : `The deadlines for ${d.year} have passed.` })));
+  }
+  function taxMove(x, d) {
+    const amt = x.saves > 0.5 ? [x.kind === 'if' ? 'saves, if you sell' : x.kind === 'habit' ? 'would have saved' : 'saves', money(x.saves, 0), 'up']
+      : x.later > 0.5 ? ['less tax later, up to', money(x.later, 0), 'up']
+        : x.cost > 0.5 ? ['cost you this year', money(x.cost, 0), 'down']
+          : x.amount > 0.5 ? [x.key === 'estimate' ? 'to pay' : 'amount', money(x.amount, 0), ''] : null;
+    const when = [MOVE_KIND[x.kind], x.by && x.kind !== 'info' ? `by ${longDate(x.by)}` : x.by ? `decide by ${longDate(x.by)}` : ''].filter(Boolean).join(', ');
+    const more = taxMoveDetail(x, d);
+    const wrap = h('div', { class: 'tmdetail', hidden: true });
+    let open = false;
+    const btn = more ? h('button', { class: 'btn small', text: more.label, onclick: () => { open = !open; wrap.hidden = !open; if (open && !wrap.firstChild) wrap.append(more.make()); btn.textContent = open ? 'Hide' : more.label; } }) : null;
+    return h('div', { class: 'tmove ' + x.kind },
+      h('div', { class: 'tmhead' }, h('div', {}, h('h3', {}, x.title, helpIcon(MOVE_HELP[x.key])), h('div', { class: 'tmwhen', text: when })),
+        amt ? h('div', { class: 'tmamt' }, h('span', { text: amt[0] }), h('b', { class: amt[2], text: amt[1] })) : null),
+      h('p', { text: x.do }),
+      x.key === 'zero' && x.cost_now > 0.5 ? h('p', { class: 'faint', style: 'font-size:12.5px', text: `This year it costs ${money(x.cost_now, 0)} in state tax.` }) : null,
+      btn, wrap);
+  }
+  function taxMoveDetail(x, d) {
+    if (x.key === 'losses' && x.rows.length) {
+      const now = x.rows.slice(0, x.enough), rest = x.rows.slice(x.enough);
+      const cols = (carry) => [
+        { label: 'Sell', get: (r) => h('div', {}, h('span', { class: 'sym', text: r.symbol }), fsub(r.every ? `every share, ${r.accounts.join(' and ')}` : `${r.term === 'lt' ? 'long-term' : 'short-term'}, ${r.accounts[0]}`),
+          r.lots.length ? fsub(`lots bought ${r.lots.slice(0, 3).map(shortDate).join(', ')}${r.lots.length > 3 ? ` and ${r.lots.length - 3} more` : ''}`) : null) },
+        { label: 'Shares', r: true, m: true, get: (r) => qty(r.qty) },
+        { label: 'Worth', r: true, m: true, get: (r) => money(r.value, 0) },
+        { label: 'Loss', r: true, cls: () => 'down', get: (r) => money(r.loss, 0) },
+        carry ? null : { label: 'Saves', r: true, cls: (r) => tone(r.saves), get: (r) => money(r.saves, 0) },
+        carry ? null : { label: 'Running total', r: true, m: true, get: (r) => money(r.running, 0) },
+        { label: 'Watch out for', cls: () => 'why', sort: false, get: (r) => lossWatch(r) }].filter(Boolean);
+      // a table on wide screens, a list of rows on a phone
+      const both = (rs, carry) => h('div', {}, h('div', { class: 'opt-table tlwide' }, table(cols(carry), rs, { sort: false })), lossList(rs, carry));
+      return { label: `Show the ${x.rows.length} holding${x.rows.length === 1 ? '' : 's'}`, make: () => h('div', {},
+        now.length ? both(now, false) : null,
+        rest.length ? h('div', {}, h('div', { class: 'osub' }, h('h3', { text: now.length ? 'Past this year’s savings: these carry forward' : 'These carry forward' }), h('em', { text: 'losses to use against next year’s gains' })),
+          moreList(rest, 10, (rs) => both(rs, true), 'holdings')) : null) };
+    }
+    if (x.key === 'zero') {
+      return { label: `Show the ${x.rows.length} lot${x.rows.length === 1 ? '' : 's'}`, make: () => h('div', { class: 'opt-table' }, table([
+        { label: 'Sell and buy back', get: (r) => h('div', {}, h('span', { class: 'sym', text: r.symbol }), fsub(`bought ${shortDate(r.acquired)}, ${r.account}`)) },
+        { label: 'Shares', r: true, get: (r) => qty(r.qty) + (r.all ? '' : ' of the lot') },
+        { label: 'Worth', r: true, m: true, get: (r) => money(r.value, 0) },
+        { label: 'Gain', r: true, cls: () => 'up', get: (r) => money(r.gain, 0) }], x.rows, { sort: false })) };
+    }
+    if (x.key === 'wait') {
+      return { label: `Show the ${x.rows.length} lot${x.rows.length === 1 ? '' : 's'}`, make: () => h('div', { class: 'opt-table' }, table([
+        { label: 'Stock', get: (r) => h('div', {}, h('span', { class: 'sym', text: r.symbol }), fsub(`bought ${shortDate(r.acquired)}, ${r.account}`)) },
+        { label: 'Gain', r: true, cls: () => 'up', get: (r) => money(r.gain, 0) },
+        { label: 'Long-term on', r: true, get: (r) => `${shortDate(r.turns)} (${r.days} days)` },
+        { label: 'Tax if sold now', r: true, m: true, get: (r) => money(r.tax_now, 0) },
+        { label: 'After', r: true, m: true, get: (r) => money(r.tax_then, 0) },
+        { label: 'Waiting saves', r: true, cls: (r) => tone(r.saves), get: (r) => money(r.saves, 0) }], x.rows)) };
+    }
+    return null;
+  }
+  function lossList(rows, carry) {
+    return h('div', { class: 'tlrows' }, rows.map((r) => h('div', { class: 'tlrow' },
+      h('div', { class: 'tltop' },
+        h('div', {}, h('span', { class: 'sym', text: r.symbol }), fsub(r.every ? `every share, ${r.accounts.join(' and ')}` : `${r.term === 'lt' ? 'long-term' : 'short-term'}, ${r.accounts[0]}`),
+          r.lots.length ? fsub(`lots bought ${r.lots.slice(0, 3).map(shortDate).join(', ')}${r.lots.length > 3 ? ` and ${r.lots.length - 3} more` : ''}`) : null),
+        h('div', { class: 'tlnum' }, h('b', { class: 'down', text: money(r.loss, 0) }), carry ? h('span', { text: 'loss' }) : h('span', { class: 'up', text: `saves ${money(r.saves, 0)}` }))),
+      h('div', { class: 'tlwhy', text: lossWatch(r) }))));
+  }
+  function lossWatch(r) {
+    if (r.coin) return 'A coin: the wash sale rule doesn’t cover it, so buy it back right away to keep it.';
+    return [
+      r.every ? `Sell every share in every taxable account: that also frees ${money(r.freed, 0)} wash sales held back.` : '',
+      r.bought.length ? `Bought ${r.bought.map((b) => `${shortDate(b.date)} in ${b.account}`).join(' and ')}: a loss sale now is a wash sale for that many shares${r.bought.some((b) => b.ira) ? ', and in an IRA the loss is gone for good' : ''}.` : '',
+      r.open_put ? 'An open put on it could be assigned within 30 days, which would make it a wash sale.' : '',
+      r.in_ira ? 'You hold it in an IRA too: don’t buy more there (dividend reinvesting counts) for 31 days.' : '',
+      `Rebuy on ${shortDate(r.rebuy)} or later.`].filter(Boolean).join(' ');
   }
   function taxWashCard(d) {
     const w = d.income.washes || [];

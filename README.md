@@ -63,7 +63,8 @@ folder yourself.
   once it has, it asks whether you want them back and pitches cash-secured puts on that stock each week until they
   are. Every put is sized to what an account can secure.
 - Taxes: this year's federal and state tax on your investing, live from your brokers' activity (gains lot by lot,
-  options, wash sales, dividends, the safe harbor), with losses you could take and gains about to turn long-term.
+  options, wash sales, dividends, the safe harbor), and every move that lowers it, priced at your rates: losses to
+  take, gains to take at 0%, IRA and business retirement plans, and the deadline for each.
 - Analysis: Sharpe, drawdown, diversification, and letter grades.
 - Market: S&P 500 and Nasdaq-100 valuation, M2, the Doom score and its history.
 - The Doom dashboard with your war chest and liquidation line, the Euphoria dashboard, and the Assets dashboard.
