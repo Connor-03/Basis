@@ -497,6 +497,70 @@ def briefing_math():
     shutil.rmtree(folder, ignore_errors=True)
 
 
+def sellfirst_math():
+    """What to sell first, offline: the weakest grade goes first, a sale frees its maintenance rate of cushion, the last
+    sale is only what the goal needs, a fall-it-can-take goal lands on it, covered shares stay, a wash sale saves nothing."""
+    from fin import sellfirst as sf
+    model = {'today': '2026-11-30', 'accounts': [{'id': 1, 'name': 'M', 'options': [{'status': 'open', 'right': 'C', 'qty': -1, 'underlying': 'AAA'}]}],
+             'positions': [
+                 {'symbol': 'AAA', 'name': 'A', 'price': 100, 'accounts': [{'id': 1, 'qty': 200}], 'lots': [{'account': 'M', 'qty': 200, 'cost': 10000, 'date': '2026-01-02'}]},
+                 {'symbol': 'BBB', 'name': 'B', 'price': 50, 'accounts': [{'id': 1, 'qty': 100}], 'lots': [{'account': 'M', 'qty': 100, 'cost': 8000, 'date': '2026-02-01'}]},
+                 {'symbol': 'CCC', 'name': 'C', 'price': 10, 'accounts': [{'id': 1, 'qty': 1000}], 'lots': [{'account': 'M', 'qty': 1000, 'cost': 10000, 'date': '2024-01-01'}]}]}
+    mg = {'account': 'M', 'long_value': 35000, 'debt': 20000, 'equity': 15000, 'requirement': 9500, 'excess': 5500, 'rate': 0.05,
+          'rows': [{'symbol': 'AAA', 'pct': 0.25, 'req': 5000}, {'symbol': 'BBB', 'pct': 0.4, 'req': 2000}, {'symbol': 'CCC', 'pct': 0.25, 'req': 2500}]}
+    grades = {'AAA': 'A', 'BBB': 'F', 'CCC': 'C'}
+    taxer = lambda st, lt: 0.2 * st + 0.1 * lt          # noqa: E731
+    r = sf.plan(model, mg, 'cushion', 6500, grades, taxer, set())
+    st = r['steps']
+    ok(r['met'] and len(st) == 1 and st[0]['symbol'] == 'BBB' and st[0]['shares'] == 50 and abs(st[0]['frees'] - 1000) < 0.01
+       and abs(r['after']['cushion'] - 6500) < 0.01 and abs(st[0]['tax'] + 300) < 0.01,
+       'a $1,000 cushion: 50 shares of the F stock at 40% maintenance, and its loss takes $300 off the tax')
+    r = sf.plan(model, mg, 'drop', 50, grades, taxer, set())
+    ok([x['symbol'] for x in r['steps']] == ['BBB', 'CCC'] and r['steps'][1]['shares'] == 600 and abs(r['after']['drop'] - 0.5) < 1e-6
+       and r['left_out'] == [{'symbol': 'AAA', 'shares': 100}],
+       f"to take a 50% fall: all the F stock, then 600 shares of the C stock lands on it; the 100 covered shares stay ({[(x['symbol'], x['shares']) for x in r['steps']]})")
+    r = sf.plan(model, mg, 'cushion', 6500, grades, taxer, {'BBB'})
+    ok(r['steps'][0]['wash'] and abs(r['steps'][0]['tax']) < 0.01, 'a loss inside the wash sale window saves nothing this year')
+    r = sf.plan(model, mg, 'leverage', 2.0, grades, taxer, set())
+    ok(r['met'] and len(r['steps']) == 1 and abs(r['after']['leverage'] - 2.0) < 1e-6, 'leverage down to 2x: $5,000 of holdings sold')
+    ok(sf.plan(model, mg, 'cushion', 5000, grades, taxer, set())['steps'] == [], 'a goal already met sells nothing')
+
+
+def week_math():
+    """The weekly review, offline: a deposit is not a gain, the week's return chains the days, and the holdings plus the
+    rest add up to the change in net worth."""
+    from fin import week as wk
+
+    class Px:
+        bars = {'XYZ': {'2026-11-20': 100, '2026-11-23': 110, '2026-11-24': 105, '2026-11-25': 105, '2026-11-27': 120, '2026-11-30': 120},
+                'VOO': {'2026-11-20': 500, '2026-11-27': 510}, 'QQQM': {'2026-11-20': 200, '2026-11-27': 210}}
+
+        def px(self, s, d):
+            b = self.bars.get(s, {})
+            ks = [k for k in sorted(b) if k <= d]
+            return b[ks[-1]] if ks else None
+
+        def _factor(self, s, d):
+            return 1.0
+    dates = ['2026-11-20', '2026-11-23', '2026-11-24', '2026-11-25', '2026-11-27', '2026-11-30']
+    value = [1000, 1100, 1575, 1585, 1810, 1810]
+    m = {'today': '2026-11-30', 'margin': [],
+         'history': {'dates': dates, 'value': value, 'flow': [0, 0, 525, 0, 0, 0], 'loan': [0] * 6, 'accounts': [{'account': 'A', 'value': value}]},
+         'positions': [{'symbol': 'XYZ', 'name': 'X', 'accounts': [{'id': 1, 'qty': 15, 'value': 1800}]}],
+         'accounts': [{'id': 1, 'name': 'A', 'options': [], 'expense_rows': [],
+                       'trades': [{'date': '2026-11-24', 'symbol': 'XYZ', 'side': 'buy', 'qty': 5, 'price': 105, 'amount': -525}],
+                       'income_rows': [{'date': '2026-11-25', 'symbol': 'XYZ', 'sub': 'dividend', 'amount': 10}]}]}
+    weeks, dflt = wk.weeks(dates, '2026-11-30')
+    ok(weeks[:2] == ['2026-11-30', '2026-11-23'] and str(dflt) == '2026-11-23', 'on a Monday the review opens on the week just ended')
+    d = wk.review(m, Px(), '2026-11-23', '2026-11-30', m2_yoy=0.06)
+    ret = 1.1 * (1 - 50 / 1100) * (1 + 10 / 1575) * (1 + 225 / 1585) - 1
+    ok(abs(d['gain'] - 285) < 0.01 and abs(d['ret'] - ret) < 1e-9 and d['net_in'] == 525,
+       f"the $525 put in is not a gain: $285 made, {d['ret'] * 100:.2f}% chained")
+    ok(len(d['movers']) == 1 and abs(d['movers'][0]['gain'] - 285) < 0.01 and abs(d['rest']) < 0.01 and d['money']['dividends'] == 10
+       and d['money']['bought'] == 525 and abs(d['bench'][0]['ret'] - 0.02) < 1e-9,
+       'the holding (bought more, paid a dividend) is the whole gain, and the S&P 500 is read over the same closes')
+
+
 def main():
     estimates()
     stocks()
@@ -505,6 +569,8 @@ def main():
     buyback_math()
     tax_math()
     briefing_math()
+    sellfirst_math()
+    week_math()
     stage = os.path.abspath(sys.argv[sys.argv.index('--stage') + 1]) if '--stage' in sys.argv else None
     if not stage:                                       # no built files handed over: build them now
         from tools import build_release
@@ -565,8 +631,12 @@ def main():
         ok(all(not a['gaps']['shares'] for a in m['accounts']), 'share counts match the broker')
         types = {p.get('type') for p in m['positions']}
         ok('Bitcoin & Equivalents' in types and 'Crypto & Equivalents' in types, 'Bitcoin and crypto are grouped on their own')
-        for p in ('/api/setup', '/api/snaptrade', '/api/agent', '/api/update', '/api/doom?brief=1', '/api/euphoria?brief=1', '/api/dip', '/api/activity', '/api/stocks', '/api/crystal', '/api/buyback', '/api/tax', '/api/briefing'):
+        for p in ('/api/setup', '/api/snaptrade', '/api/agent', '/api/update', '/api/doom?brief=1', '/api/euphoria?brief=1', '/api/dip', '/api/activity', '/api/stocks', '/api/crystal', '/api/buyback', '/api/tax', '/api/briefing', '/api/briefing?s=VOO'):
             ok(call(p, timeout=120)[0] == 200, f'{p} answers')
+        code, sfp = call('/api/sellfirst?goal=drop&target=30', timeout=120)
+        ok(code == 200 and sfp.get('before') and isinstance(sfp.get('steps'), list), f"what to sell first answers ({len(sfp.get('steps') or [])} sales)")
+        code, wkp = call('/api/week', timeout=120)
+        ok(code == 200 and wkp.get('weeks') and 'ret' in wkp, 'the weekly review answers')
         ok(call('/api/congress', timeout=60)[0] == 200, '/api/congress answers')
         code, st = call('/api/stock?s=VOO', timeout=120)
         ok(code == 200 and st.get('symbol') == 'VOO' and st.get('performance'), 'a stock analysis is pulled from Yahoo')

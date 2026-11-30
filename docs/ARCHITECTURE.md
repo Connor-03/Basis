@@ -34,6 +34,8 @@ data in the background.
 | `fin/buyback.py` | Covered calls: in-the-money calls near expiry (keep or let go), call-aways and the once-only question, each stock's buy-back plan, wash sale windows, the record |
 | `fin/briefing.py` | Briefing: news from free feeds for the market and each holding, stories matched to holdings, pictures and opening lines from the article pages (kept on disk and served by Basis), significance, clustering and the ranking by significance and holding size |
 | `fin/tax.py` | Taxes: the year's gains, options, wash sales, dividends and interest from the accounts, the federal and state return (self-employment, QBI, IRA, investment interest, credits), the safe harbor, and the plan: every move that lowers the bill, priced by working the return again |
+| `fin/sellfirst.py` | What to sell first: the sales that bring a margin account to a goal (a fall it can take, a cushion, a leverage, cash), weakest grade first, then least tax per dollar of cushion freed, lots chosen for tax, covered shares left out |
+| `fin/week.py` | Weekly review: a week's return chained from daily net worth less money in and out, against VOO, QQQM and M2, each holding's part, money in and out, the cushion and loan at both ends, the week's top stories |
 | `fin/wheel.py` | Wheel trades: an assigned put, the contracts sold on its shares and the shares themselves, as one trade; the Selling options switch |
 | `fin/doom.py` | The Doom score, its cycles, each day's highest and lowest reading |
 | `fin/dip.py` | The Doom dashboard's dip ranking per stock |

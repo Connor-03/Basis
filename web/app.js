@@ -90,7 +90,7 @@
   const ST = { model: null, page: 'home', range: 'All', mode: 'value', sort: ['value', -1], filter: '', acct: null,
                actFilter: { kind: '', symbol: '', account: '' }, menu: null, setup: null };
   const PAGES = { '/': 'home', '/positions': 'positions', '/options': 'options', '/income': 'income', '/analysis': 'analysis',
-                  '/risk': 'risk', '/activity': 'activity', '/settings': 'settings', '/market': 'market', '/doom': 'doom', '/euphoria': 'euphoria', '/assets': 'assets', '/customize': 'customize', '/stock': 'stock', '/crystal': 'crystal', '/tax': 'tax', '/briefing': 'briefing' };
+                  '/risk': 'risk', '/activity': 'activity', '/settings': 'settings', '/market': 'market', '/doom': 'doom', '/euphoria': 'euphoria', '/assets': 'assets', '/customize': 'customize', '/stock': 'stock', '/crystal': 'crystal', '/tax': 'tax', '/briefing': 'briefing', '/week': 'week' };
   const main = $('#main');
 
   function go(path, push = true) {
@@ -185,8 +185,8 @@
         : loadingView('Opening Basis', 'Working through your history. The first load after a start takes the longest; after that pages open at once.'));
       return;
     }
-    const fn = { home, positions, options, income, analysis, risk, activity, settings, market, doom: doomPage, euphoria: euphoriaPage, assets: assetsPage, customize: customizePage, stock: stockPage, crystal: crystalPage, tax: taxPage, briefing: briefingPage }[ST.page] || home;
-    const page = h('div', { class: 'page' + (['market', 'analysis', 'income', 'options', 'tax', 'briefing'].includes(ST.page) ? ' mid-w' : '') });
+    const fn = { home, positions, options, income, analysis, risk, activity, settings, market, doom: doomPage, euphoria: euphoriaPage, assets: assetsPage, customize: customizePage, stock: stockPage, crystal: crystalPage, tax: taxPage, briefing: briefingPage, week: weekPage }[ST.page] || home;
+    const page = h('div', { class: 'page' + (['market', 'analysis', 'income', 'options', 'tax', 'briefing', 'week'].includes(ST.page) ? ' mid-w' : '') });
     fill(main, page);
     desktopHooks();
     if (m.app && m.app.mode === 'desktop' && (!m.app.ready || ST.welcome) && ST.page !== 'customize') { welcomePage(page); return; }
@@ -888,6 +888,15 @@
     'Latest on your positions': [
       'Ranked by significance and by the size of the holding. Significance is what happened (earnings, guidance, a deal, a lawsuit, an analyst\u2019s upgrade or downgrade, a big move) against round-ups, lists, fund filings and law-firm ads that only mention the stock, raised for the bigger outlets, for a story many outlets ran, and for the stock\u2019s move that day. It is squared, so a real event on a small holding beats filler on a big one; the holding\u2019s share of your portfolio counts to the 0.7 power, so on an even match the bigger holding wins by a long shot. Newer counts more, halving every two and a half days.',
       'Funds that hold the whole market are left out (their news is the market\u2019s). After two stories on one stock, the next ones move down the list, so one name doesn\u2019t fill the page; pick a stock above the list to see all of its stories.'],
+    'Weekly review': [
+      'One week, Monday to Friday, from the close before its Monday. Your return chains each day\u2019s change in net worth after money put in or taken out, so a deposit isn\u2019t a gain; it is set against the S&P 500 (VOO) and the Nasdaq-100 (QQQM) over the same closes, and against M2 at its last 12 months\u2019 pace. With leverage, your weeks swing wider than either index both ways.',
+      'On Monday at 9:45 (Eastern) the alert sums up the week just ended, with the options menu for Friday in the same message when you sell options.'],
+    'What moved it': [
+      'Each holding\u2019s part of the week: its value at the end, less its value at the start, plus what selling it brought in, less what buying it cost, plus its dividends. Shares sent in or out count at that day\u2019s price. Options, interest, cash and rounding are the last line.'],
+    'What to sell first': [
+      'The sales that bring this account to a goal: a fall it can take before a margin call (everything falling together), a cushion over maintenance, a leverage, or an amount of cash. A sale pays down the loan by what it brings in, so your equity stays the same while the maintenance falls by the holding\u2019s rate: selling $\u20601,000 of a stock at 25% maintenance frees $\u2060250 of cushion, at 40% it frees $\u2060400.',
+      'The order: the weakest-graded holdings first (F, then D, then C and the ungraded, then B, then A, from Stock analysis), and within a grade the sale that costs the least tax this year for each dollar of cushion it frees, then the higher maintenance rate. Each sale is priced on top of the ones before it, by working your return again, so losses that wipe out this year\u2019s gains come up as the saving they are. The lots are losses first, then long-term gains, then short-term gains.',
+      'Shares that back a covered call are left out: sold, they would leave the call uncovered. The last sale is only as many shares as the goal needs.'],
     'Ways to pay less': [
       'Every move Basis can see that would make your tax smaller, each priced by working your return again with it done, at your own rates. Moves marked this year have a deadline: sales have to trade by December 31, IRA money is due by the April filing deadline. Could save this year counts the losses, the IRA (or the Saver\u2019s Credit) and a business plan done together, so nothing is counted twice. Moves for next year show what this year cost done the other way.',
       'Every number depends on the settings: with no income entered, Basis assumes your investing is all the income you have.'],
@@ -4027,6 +4036,93 @@
       h('p', { class: 'note', text: 'Trailing P/E jumps when earnings collapse (the S&P 500 read 123 in May 2009), so charts cap those spikes and the typical level is the median, not the average. Valuation says little about the next few months; it is a better guide to the next ten years.' }));
   }
 
+  // ---- what to sell first (fin/sellfirst.py): the sales that bring a margin account to a goal, cheapest first ------
+  const SF_GOALS = [['drop', 'Take a fall of', '%', 25], ['cushion', 'Cushion of', '$', 5000], ['leverage', 'Leverage down to', 'x', 1.5], ['cash', 'Raise', '$', 5000]];
+  function sellFirstCard(acctId) {
+    const st = ST.sellFirst || (ST.sellFirst = { goal: 'drop', target: {} });
+    const box = h('div', { class: 'sfbody' }, h('div', { class: 'loading', text: 'Working out the sales' }));
+    const chips = h('div', { class: 'chips' });
+    const input = h('input', { type: 'number', step: 'any', min: '0', inputmode: 'decimal', 'aria-label': 'Goal' });
+    const unit = h('span', { class: 'sfunit' });
+    let timer = 0, seq = 0;
+    const go = async () => {
+      const n = ++seq, goal = st.goal;
+      const q = new URLSearchParams({ goal, account: acctId });
+      if (input.value !== '') q.set('target', input.value);
+      const d = await api('/api/sellfirst?' + q).catch((e) => ({ error: e.message }));
+      if (n !== seq || !box.isConnected) return;
+      fill(box, sfView(d, goal));
+    };
+    const pick = (k) => {
+      st.goal = k;
+      const g = SF_GOALS.find((x) => x[0] === k);
+      fill(chips, SF_GOALS.map(([key, label]) => h('button', { class: 'chip' + (key === k ? ' on' : ''), text: label, onclick: () => pick(key) })));
+      unit.textContent = g[2];
+      unit.className = 'sfunit ' + (g[2] === '$' ? 'pre' : 'post');
+      input.value = st.target[k] != null ? st.target[k] : g[3];
+      input.step = k === 'leverage' ? '0.05' : k === 'drop' ? '1' : '500';
+      go();
+    };
+    input.addEventListener('input', () => { st.target[st.goal] = input.value; clearTimeout(timer); timer = setTimeout(go, 450); });
+    const c = card('What to sell first',
+      h('p', { class: 'dim sfsub', text: 'Pick a goal and Basis lists the sales that reach it: the weakest-graded holdings first, then the ones that cost the least tax for each dollar of cushion they free.' }),
+      h('div', { class: 'sfgoal' }, chips, h('label', { class: 'sfin' }, unit, input)), box);
+    c.classList.add('sfcard');
+    pick(st.goal);
+    return c;
+  }
+  function sfView(d, goal) {
+    if (d.error) return h('div', { class: 'alert bad', text: d.error });
+    if (d.none) return h('p', { class: 'dim', text: 'No margin account.' });
+    const b = d.before, a = d.after, n = d.steps.length;
+    const x = (v) => (isNum(v) ? v.toFixed(2) + 'x' : '-');
+    const now = (t) => 'now ' + t;
+    const taxNote = !isNum(d.tax) ? 'not worked out' : Math.abs(d.tax) < 0.5 ? 'no change' : d.tax < 0 ? 'less than without these sales' : 'more than without these sales';
+    const tiles = h('div', { class: 'grid g6 sftiles' },
+      tile('A call only after a fall of', pct(a.drop, 0), goal === 'drop' ? 'hi' : '', now(pct(b.drop, 0))),
+      tile('Cushion', money(a.cushion, 0), goal === 'cushion' ? 'hi' : '', now(money(b.cushion, 0))),
+      tile('Leverage', x(a.leverage), goal === 'leverage' ? 'hi' : '', now(x(b.leverage))),
+      tile('Margin loan', money(a.debt, 0), '', d.interest_saved >= 1 ? `${money(d.interest_saved, 0)} a year less interest` : now(money(b.debt, 0))),
+      tile('Sell', money(d.sold, 0), goal === 'cash' ? 'hi' : '', `${n} sale${n === 1 ? '' : 's'}`),
+      tile('Tax this year', isNum(d.tax) ? smoney(d.tax, 0) : '-', isNum(d.tax) ? tone(-d.tax) : '', taxNote));
+    if (!n) {
+      return h('div', {}, tiles, h('p', { class: 'sfdone', text: d.met ? 'Already there. Nothing to sell for this goal.' : 'Nothing in this account can be sold toward this goal.' }));
+    }
+    const thenOf = (r) => (goal === 'drop' ? pct(r.after.drop, 0) : goal === 'cushion' ? money(r.after.cushion, 0) : goal === 'leverage' ? x(r.after.leverage) : null);
+    const lotText = (r) => {
+      const ls = r.lots.filter((l) => l.date).sort((a, b) => (a.date < b.date ? -1 : 1));
+      return ls.length ? 'lots bought ' + ls.slice(0, 3).map((l) => `${shortDate(l.date)} (${qty(l.shares)})`).join(', ') + (ls.length > 3 ? ` and ${ls.length - 3} more` : '') : '';
+    };
+    const sharesText = (r) => (r.all ? `all ${qty(r.shares)} shares` : `${qty(r.shares)} shares`);
+    const rows = d.steps.map((r, i) => ({ ...r, i: i + 1 }));
+    const cols = [
+      { label: '#', get: (r) => h('span', { class: 'faint mono', text: String(r.i) }) },
+      { label: 'Sell', get: (r) => h('div', {},
+        h('div', { class: 'sfsym' }, h('span', { class: 'sym', text: r.symbol }), h('span', { class: 'faint', text: sharesText(r) }),
+          r.wash ? h('span', { class: 'tag est', text: 'wash sale' }) : null, r.cost_unknown ? h('span', { class: 'tag est', text: 'cost unknown' }) : null),
+        r.name ? fsub(r.name) : null, lotText(r) ? fsub(lotText(r)) : null) },
+      { label: 'Brings in', r: true, get: (r) => money(r.value, 0) },
+      { label: 'Frees', r: true, m: true, get: (r) => h('div', {}, h('div', { text: money(r.frees, 0) }), fsub(`${pct(r.rate, 0)} maintenance`)) },
+      { label: 'Tax this year', r: true, cls: (r) => tone(-(r.tax || 0)), get: (r) => (isNum(r.tax) ? (Math.abs(r.tax) < 0.5 ? '0' : smoney(r.tax, 0)) : '-') },
+      { label: 'Grade', r: true, get: (r) => h('span', { class: 'letter s g-' + (r.grade || ''), style: 'font-size:18px', text: r.grade || '-' }) }];
+    if (thenOf(rows[0]) != null) cols.push({ label: goal === 'drop' ? 'Then a call after' : 'Then', r: true, m: true, get: (r) => thenOf(r) });
+    const notes = [];
+    if (!d.met) notes.push(n >= 60 ? 'The list stops at 60 sales. The goal is still out of reach at that point.' : 'Even all of these sales don’t reach the goal: nothing else in this account can be sold.');
+    if (d.left_out.length) notes.push(`Left out, because they back covered calls: ${d.left_out.map((l) => `${qty(l.shares)} ${l.symbol}`).join(', ')}.`);
+    if (d.steps.some((r) => r.wash)) notes.push('Wash sale: bought in the last 30 days or with a put open, so its loss would wait in the new shares and saves nothing this year.');
+    if (!d.graded) notes.push('Stock grades aren’t ready yet, so the order goes by tax and maintenance rate alone.');
+    notes.push('Tax is this year’s federal and state change, worked out with your Taxes page settings. Tell your broker which lots to sell; otherwise it sells the oldest first.');
+    return h('div', {}, tiles,
+      moreList(rows, 10, (rs) => h('div', {}, h('div', { class: 'opt-table sftable tlwide' }, table(cols, rs, { sort: false })),
+        h('div', { class: 'tlrows' }, rs.map((r) => h('div', { class: 'tlrow' }, h('div', { class: 'tltop' },
+          h('div', {}, h('div', { class: 'sfsym' }, h('span', { class: 'faint mono', text: r.i + '.' }), h('span', { class: 'sym', text: r.symbol }),
+            h('span', { class: 'letter s g-' + (r.grade || ''), style: 'font-size:15px', text: r.grade || '' }), r.wash ? h('span', { class: 'tag est', text: 'wash sale' }) : null),
+          fsub(sharesText(r) + `, frees ${money(r.frees, 0)}`), lotText(r) ? fsub(lotText(r)) : null),
+          h('div', { class: 'tlnum' }, h('b', { text: money(r.value, 0) }),
+            h('span', { class: isNum(r.tax) ? tone(-r.tax) : '', text: isNum(r.tax) ? (Math.abs(r.tax) < 0.5 ? 'no tax' : `tax ${smoney(r.tax, 0)}`) : '' }))))))), 'sales'),
+      notes.map((t) => h('p', { class: 'faint sfnote', text: t })));
+  }
+
   function risk(page, m) {
     page.append(h('h1', { text: 'Margin' }));
     if (!m.margin.length) { page.append(h('p', { class: 'sub', text: 'No margin account. Mark an account as margin in Data and settings.' })); return; }
@@ -4041,6 +4137,7 @@
           tile('Margin rate', pct(mg.rate, 2), isNum(mg.vs_m2) ? (mg.vs_m2 <= 0 ? 'up' : 'down') : '', (isNum(mg.vs_m2) ? `${Math.abs(mg.vs_m2 * 100).toFixed(2)} pts ${mg.vs_m2 <= 0 ? 'under' : 'over'} M2’s ${pct(mg.m2_yoy, 2)}. ` : '') + (mg.rate_change_at && mg.rate_below ? `${pct(mg.rate_below, 2)} if the loan drops under ${price(mg.rate_change_at, 0)}` : (mg.rate_source || ''))),
           tile('Interest at this loan', money(-mg.interest_year, 0) + ' a year', 'down', `${money(-mg.interest_year / 12, 0)} a month` + (mg.free ? `; the first ${price(mg.free, 0)} is free` : '')),
           tile('Last month’s charge implies', isNum(mg.rate_implied) ? pct(mg.rate_implied, 2) : '-', '', 'last charge over the average loan before it')) : null);
+      page.append(h('section', { class: 'block' }, sellFirstCard(acct.id)));
       const form = h('div', { class: 'form' });
       const bufIn = h('input', { type: 'number', step: '0.01', placeholder: 'e.g. -700' });
       const cashIn = h('input', { type: 'number', step: '0.01', placeholder: 'e.g. 61250' });
@@ -4393,7 +4490,9 @@
         h('div', { class: 'chips' }, h('button', { class: 'btn small', text: 'Test', onclick: async () => { const r = await api('/api/push/test', { json: { id: v.id } }); msg.textContent = r.sent ? 'Sent.' : 'Not delivered; see the error above.'; notifCard(box); } }),
           h('button', { class: 'btn small danger', text: 'Remove', onclick: async () => { await api('/api/push/remove', { json: { id: v.id } }); notifCard(box); } }))))) : null,
       h('div', { class: 'form', style: 'margin-top:10px' },
-        chk('monday_menu', 'The options menu, Monday at 9:45 (Eastern)'),
+        chk('weekly', 'The weekly review, Monday at 9:45 (Eastern)' + (ST.model && ST.model.sells_options ? ', with the options menu' : '')),
+        chk('monday_menu', ST.model && ST.model.sells_options ? 'The options menu, Monday at 9:45 (Eastern), on its own when the weekly review is off' : 'The options menu, Monday at 9:45 (Eastern)'),
+        chk('news', 'Big news on your 10 largest holdings (earnings, guidance, deals, lawsuits, rating changes, big moves)'),
         ST.model && ST.model.sells_options ? chk('called_away', 'Shares called away (asks if you want them back)') : null,
         h('div', { class: 'line' }, chk('margin', 'Margin cushion under'), thr),
         h('div', { class: 'line' }, h('span', { style: 'font-size:14px', text: 'A day up or down more than' }), mv, h('span', { style: 'font-size:14px', text: '%' }))),
@@ -4716,7 +4815,7 @@
     const ago = (t) => { const hrs = (Date.now() / 1000 - t) / 3600; return hrs < 1 ? 'just now' : hrs < 24 ? `${Math.round(hrs)} h ago` : `${Math.round(hrs / 24)} d ago`; };
     const aboutCard = s.summary || news.length ? h('div', { class: 'card' }, ht('About and news'),
       s.summary ? h('p', { class: 'dim', style: 'font-size:13.5px;line-height:1.55;margin:0 0 12px', text: s.summary }) : null,
-      news.length ? h('div', { class: 'snews' }, news.map((n) => h('a', { href: n.link, target: '_blank', rel: 'noopener noreferrer' },
+      news.length ? h('div', { class: 'snews', id: 'snews' }, news.map((n) => h('a', { href: n.link, target: '_blank', rel: 'noopener noreferrer' },
         h('span', { text: n.title }), h('span', { class: 'faint', text: [n.publisher, n.at ? ago(n.at) : ''].filter(Boolean).join(' · ') })))) : null) : null;
     const side = [healthCard, anCard, riskCard, posCard].filter(Boolean);
     fill(body, head,
@@ -4727,6 +4826,11 @@
       yrCard ? h('div', { class: 'block' }, yrCard) : null,
       h('div', { class: 'block grid g2 stack' }, side),
       d.kind === 'stock' ? h('div', { class: 'block' }, smartCard(d)) : null,
+      pos ? bfStories(d.symbol, 5, 'Latest on your holding', () => {
+        const y = $('#snews'), c = y && y.closest('.card'), t = c && c.querySelector('h2');
+        if (y) y.remove();
+        if (t && t.firstChild && t.firstChild.nodeType === 3) t.firstChild.nodeValue = 'About';
+      }) : null,
       aboutCard ? h('div', { class: 'block' }, aboutCard) : null,
       h('p', { class: 'faint', style: 'font-size:12px;margin:14px 0 0', text: 'From Yahoo and the Doom and Euphoria scores. These are yardsticks, not advice. Hover a grade for its rule.' }));
   }
@@ -5129,6 +5233,27 @@
       x.also && x.also.length ? h('span', { text: `also ${x.also.slice(0, 2).join(', ')}${x.also.length > 2 ? ` and ${x.also.length - 2} more` : ''}` }) : null);
   }
   function bfLink(x, cls, ...kids) { return h('a', { class: cls, href: x.url, target: '_blank', rel: 'noopener noreferrer' }, ...kids); }
+  // one story on a holding; pos: its rank and share of your money; compact: no opening lines
+  function bfRow(x, opts = {}) {
+    return bfLink(x, 'bfrow' + (opts.compact ? ' compact' : ''), bfImg(x, 'thumb'), h('div', { class: 'bftext' },
+      h('div', { class: 'bftags' }, h('span', { class: 'sym', text: x.symbol }), opts.pos ? h('span', { class: 'bfpos', text: `your #${x.rank} holding, ${pct(x.share, 1)}` }) : null,
+        x.label !== 'News' ? h('span', { class: 'bftag ' + (BF_BAD.has(x.label) ? 'down' : ''), text: x.label }) : null,
+        x.move != null && Math.abs(x.move) >= 0.005 ? h('span', { class: 'bfmove ' + tone(x.move), text: `${spct(x.move, 1)} that day` }) : null),
+      h('h3', { text: x.title }), opts.compact ? null : h('p', { text: x.excerpt }), bfMeta(x)));
+  }
+  // a holding's stories from the Briefing, on the holding sheet and the stock page; hidden when there are none
+  function bfStories(sym, n, title, found) {
+    const box = h('section', { class: 'block', hidden: true });
+    api('/api/briefing?s=' + encodeURIComponent(sym)).then((d) => {
+      const list = d.stories || [];
+      if (!list.length) return;
+      fill(box, card(title, h('div', { class: 'bflist' }, list.slice(0, n).map((x) => bfRow(x, { compact: true }))),
+        h('div', { class: 'cardfoot' }, h('a', { class: 'btn small', href: '/briefing?s=' + encodeURIComponent(sym), text: list.length > n ? `All ${list.length} on the Briefing` : 'Open the Briefing' }))));
+      box.hidden = false;
+      if (found) found();
+    }).catch(() => {});
+    return box;
+  }
   async function briefingPage(page) {
     const body = h('div', {}, h('div', { class: 'loading', text: 'Gathering the news' }));
     const stamp = h('span', { class: 'faint bfstamp' });
@@ -5136,7 +5261,7 @@
     page.append(h('div', { class: 'head' }, h('div', {}, h('h1', {}, 'Briefing', helpIcon('Briefing')),
       h('p', { class: 'sub', text: 'What is moving the market and what you own this week, ranked by how much it matters and how much of your money it touches.' })),
       h('div', { class: 'bfhead' }, stamp, again)), body);
-    let filter = null, shown = 24, timer = null;
+    let filter = (new URLSearchParams(location.search).get('s') || '').toUpperCase() || null, shown = 24, timer = null, jump = !!filter;
     async function show() {
       clearTimeout(timer);
       const d = await api('/api/briefing').catch((e) => ({ error: e.message }));
@@ -5161,16 +5286,99 @@
           h('section', { class: 'bfsec' }, h('div', { class: 'bfsechead' }, h('h2', { class: 'bfh2', text: 'Latest on your positions' }), helpIcon('Latest on your positions')),
             d.tickers.length > 1 ? h('div', { class: 'chips bfchips' }, h('button', { class: 'chip' + (filter ? '' : ' on'), text: 'All', onclick: () => { filter = null; shown = 24; draw(); } }),
               d.tickers.map((t) => h('button', { class: 'chip' + (filter === t.symbol ? ' on' : ''), text: `${t.symbol} ${t.n}`, onclick: () => { filter = t.symbol; draw(); } }))) : null,
-            list.length ? h('div', { class: 'bflist' }, list.slice(0, filter ? list.length : shown).map((x) => bfLink(x, 'bfrow', bfImg(x, 'thumb'), h('div', { class: 'bftext' },
-              h('div', { class: 'bftags' }, h('span', { class: 'sym', text: x.symbol }), h('span', { class: 'bfpos', text: `your #${x.rank} holding, ${pct(x.share, 1)}` }),
-                x.label !== 'News' ? h('span', { class: 'bftag ' + (BF_BAD.has(x.label) ? 'down' : ''), text: x.label }) : null,
-                x.move != null && Math.abs(x.move) >= 0.005 ? h('span', { class: 'bfmove ' + tone(x.move), text: `${spct(x.move, 1)} that day` }) : null),
-              h('h3', { text: x.title }), h('p', { text: x.excerpt }), bfMeta(x))))) : h('p', { class: 'dim', text: 'Nothing on your holdings yet.' }),
+            list.length ? h('div', { class: 'bflist' }, list.slice(0, filter ? list.length : shown).map((x) => bfRow(x, { pos: true })))
+              : h('p', { class: 'dim', text: filter ? `No stories on ${filter} this week.` : 'Nothing on your holdings yet.' }),
             !filter && list.length > shown ? h('button', { class: 'btn morerows', text: `Show ${Math.min(24, list.length - shown)} more`, onclick: () => { shown += 24; draw(); } }) : null));
       };
       draw();
+      if (jump) { jump = false; const sec = body.querySelectorAll('.bfsec'); const t = sec[sec.length - 1]; if (t) requestAnimationFrame(() => t.scrollIntoView({ block: 'start' })); }
     }
     await show();
+  }
+
+  // ---- weekly review (fin/week.py): how the week went, what moved it, the money in and out, the margin, the news ----
+  const wkDay = (iso) => new Date(iso + 'T12:00:00').toLocaleDateString('en-US', { weekday: 'short' });
+  const wkSpan = (a, b) => {
+    const d1 = new Date(a + 'T12:00:00'), d2 = new Date(b + 'T12:00:00');
+    const m1 = MON[d1.getMonth()], m2 = MON[d2.getMonth()];
+    if (a === b) return `${m1} ${d1.getDate()}`;
+    return m1 === m2 ? `${m1} ${d1.getDate()} to ${d2.getDate()}` : `${m1} ${d1.getDate()} to ${m2} ${d2.getDate()}`;
+  };
+  async function weekPage(page, m) {
+    const want = new URLSearchParams(location.search).get('week') || ST.week || '';
+    const body = h('div', {}, h('div', { class: 'loading', text: 'Going over the week' }));
+    const nav = h('div', { class: 'wknav' });
+    const sub = h('p', { class: 'sub', text: 'How the week went against the market and M2, what moved it, what came in and went out, and the news that mattered.' });
+    page.append(h('div', { class: 'head' }, h('div', {}, h('h1', {}, 'Weekly review', helpIcon('Weekly review')), sub), nav), body);
+    const d = await api('/api/week' + (want ? '?week=' + encodeURIComponent(want) : '')).catch((e) => ({ error: e.message }));
+    if (ST.page !== 'week' || !body.isConnected) return;
+    if (d.error) { fill(body, h('div', { class: 'alert bad', text: d.error })); return; }
+    if (!d.weeks || !d.weeks.length) { fill(body, h('div', { class: 'card' }, h('p', { class: 'dim', style: 'margin:0', text: 'No full week of history yet.' }))); return; }
+    const go = (w) => { ST.week = w; history.replaceState(null, '', '/week?week=' + w); render(); };
+    const i = d.weeks.indexOf(d.week);
+    const sel = h('select', { 'aria-label': 'Week', onchange: (e) => go(e.target.value) }, d.weeks.map((w) => {
+      const f = new Date(w + 'T12:00:00'); f.setDate(f.getDate() + 4);
+      return h('option', { value: w, selected: w === d.week, text: (w === d.weeks[0] && w !== d.default ? 'This week, ' : '') + wkSpan(w, f.toISOString().slice(0, 10)) });
+    }));
+    fill(nav, h('button', { class: 'btn small', text: 'Older', disabled: i >= d.weeks.length - 1, onclick: () => go(d.weeks[i + 1]) }), sel,
+      h('button', { class: 'btn small', text: 'Newer', disabled: i <= 0, onclick: () => go(d.weeks[i - 1]) }));
+    if (d.empty) { fill(body, h('div', { class: 'card' }, h('p', { class: 'dim', style: 'margin:0', text: 'No closes in this week yet.' }))); return; }
+    sub.textContent = `${d.current ? `This week so far (${wkSpan(d.week, d.end)})` : `The week of ${wkSpan(d.week, d.end)}`}, from the close on ${wkDay(d.start)} ${shortDate(d.start)}.`;
+
+    // the headline numbers
+    const best = d.days.reduce((a, b) => (!a || b.ret > a.ret ? b : a), null), worst = d.days.reduce((a, b) => (!a || b.ret < a.ret ? b : a), null);
+    const vs = (b) => { const gap = d.ret - b.ret; return `you ${Math.abs(gap * 100).toFixed(1)} pts ${gap >= 0 ? 'ahead' : 'behind'}`; };
+    const tiles = h('div', { class: 'grid g6' },
+      tile('Your return', spct(d.ret, 1), tone(d.ret), CENSOR ? 'after money in and out' : `${smoney(d.gain, 0)} after money in and out`),
+      d.bench.map((b) => tile(b.label, spct(b.ret, 1), tone(b.ret), vs(b))),
+      tile('M2', isNum(d.m2) ? spct(d.m2, 2) : '-', '', isNum(d.m2) ? vs({ ret: d.m2 }) : 'no reading'),
+      d.days.length > 1 ? tile('Best day', spct(best.ret, 1), tone(best.ret), `${wkDay(best.d)} ${shortDate(best.d)}`) : null,
+      d.days.length > 1 ? tile('Worst day', spct(worst.ret, 1), tone(worst.ret), `${wkDay(worst.d)} ${shortDate(worst.d)}`) : null);
+
+    // day by day, and what moved it
+    const daysBox = h('div', { class: 'chart' });
+    requestAnimationFrame(() => barChart(daysBox, { labels: d.days.map((x) => wkDay(x.d)), values: d.days.map((x) => x.ret), fmt: (v) => spct(v, 2), yfmt: (t) => spct(t, 0),
+      colorFn: (v) => (v >= 0 ? 'var(--up)' : 'var(--down)'), name: 'Return', toneTip: true, height: 220,
+      tipTitle: (k) => `${wkDay(d.days[k].d)} ${shortDate(d.days[k].d)}`, extraTip: (k) => (CENSOR ? [] : [{ label: 'Gain', value: smoney(d.days[k].gain, 0), cls: tone(d.days[k].gain) }]) }));
+    const up = d.movers.filter((x) => x.gain > 0).slice(0, 6), down = d.movers.filter((x) => x.gain < 0).slice(-6).reverse();
+    const mrow = (x) => h('div', { class: 'row click', onclick: () => openSymbol(x.symbol) },
+      h('div', { class: 'l' }, h('div', { class: 'sym', text: x.symbol }), h('div', { class: 'name', text: x.name || '' })),
+      h('div', { class: 'r' }, h('div', { class: tone(x.gain), text: smoney(x.gain, 0) }), isNum(x.move) ? h('div', { class: 'faint', style: 'font-size:12px', text: `stock ${spct(x.move, 1)}` }) : null));
+    const moved = card('What moved it',
+      h('div', { class: 'wkmovers' },
+        h('div', {}, h('div', { class: 'wkcol', text: 'Helped' }), up.length ? h('div', { class: 'rows' }, up.map(mrow)) : h('p', { class: 'dim', text: 'Nothing rose.' })),
+        h('div', {}, h('div', { class: 'wkcol', text: 'Hurt' }), down.length ? h('div', { class: 'rows' }, down.map(mrow)) : h('p', { class: 'dim', text: 'Nothing fell.' }))),
+      h('div', { class: 'kv wkrest' }, h('span', { text: 'Options, interest and the rest' }), h('span', { class: tone(d.rest), text: smoney(d.rest, 0) })));
+
+    // money in and out, the margin
+    const kv = (a, v, cls) => h('div', { class: 'kv' }, h('span', { text: a }), h('span', { class: cls || '', text: v }));
+    const mo = d.money;
+    const money1 = card('Money in and out',
+      m.sells_options || mo.premium ? kv('Option premium sold', money(mo.premium, 0), mo.premium ? 'up' : '') : null,
+      kv('Dividends', money(mo.dividends, 0), mo.dividends ? 'up' : ''),
+      mo.interest_in ? kv('Interest earned', money(mo.interest_in, 0), 'up') : null,
+      kv('Margin interest', money(mo.margin_interest, 0), mo.margin_interest ? 'down' : ''),
+      kv('Bought', money(mo.bought, 0)), kv('Sold', money(mo.sold, 0)),
+      kv('Money put in or taken out', smoney(d.net_in, 0)));
+    const arrow = (a, b, f) => `${f(a)} to ${f(b)}`;
+    const lev = (v) => (isNum(v) ? v.toFixed(2) + 'x' : '-');
+    const margin1 = card('Margin and leverage',
+      d.margin.map((x) => kv(`Cushion${d.margin.length > 1 ? ', ' + x.account : ''}`, arrow(x.cushion_start, x.cushion_end, (v) => money(v, 0)), tone(x.cushion_end - x.cushion_start))),
+      kv('Margin loan', arrow(d.loan_start, d.loan_end, (v) => money(v, 0)), tone(d.loan_start - d.loan_end)),
+      kv('Leverage, all accounts', arrow(d.leverage_start, d.leverage_end, lev), tone((d.leverage_start || 0) - (d.leverage_end || 0))),
+      d.margin.length ? h('p', { class: 'faint', style: 'font-size:12px;margin:10px 0 0', text: 'The cushion at the start is worked out like the Margin page’s estimate, at today’s maintenance rates.' }) : null,
+      h('div', { class: 'cardfoot' }, h('a', { class: 'btn small', href: '/risk', text: 'What to sell first' })));
+
+    // the news that mattered, and what is coming
+    const stories = card('Top stories that week',
+      d.stories.length ? h('div', { class: 'bflist' }, d.stories.map((x) => bfRow(x, { compact: true })))
+        : h('p', { class: 'dim', style: 'margin:0;font-size:13.5px', text: 'The Briefing keeps a week of news, so older weeks have no stories. Open the Briefing once to start collecting them.' }),
+      h('div', { class: 'cardfoot' }, h('a', { class: 'btn small', href: '/briefing', text: 'Open the Briefing' })));
+    fill(body, tiles,
+      h('section', { class: 'block grid g2 stack' }, card('Day by day', daysBox), moved),
+      h('section', { class: 'block grid g2 stack' }, money1, margin1),
+      h('section', { class: 'block grid g2 stack' }, stories, comingCard(m)),
+      m.sells_options ? h('p', { class: 'wkfoot' }, h('a', { class: 'btn', href: '/options', text: 'This week’s options menu' })) : null);
   }
 
   // ---- symbol sheet -------------------------------------------------------------------------------------------
@@ -5185,7 +5393,7 @@
   }
   function openMore() {
     openSheet(h('h2', { text: 'More' }), h('div', { class: 'more-list' },
-      [['/briefing', 'Briefing'], ['/analysis', 'Analysis'], ['/market', 'Market'], ['/risk', 'Margin'], ['/tax', 'Taxes'], ['/assets', 'Assets dashboard'], ['/doom', 'Doom dashboard'], ['/euphoria', 'Euphoria dashboard'], ['/stock', 'Stock analysis'], ['/crystal', 'Crystal Ball'], ['/activity', 'Activity'], ['/settings', 'Data and settings'], ['/customize', 'Customize']].map(([href, t]) => h('a', { href, text: t }))));
+      [['/briefing', 'Briefing'], ['/week', 'Weekly review'], ['/analysis', 'Analysis'], ['/market', 'Market'], ['/risk', 'Margin'], ['/tax', 'Taxes'], ['/assets', 'Assets dashboard'], ['/doom', 'Doom dashboard'], ['/euphoria', 'Euphoria dashboard'], ['/stock', 'Stock analysis'], ['/crystal', 'Crystal Ball'], ['/activity', 'Activity'], ['/settings', 'Data and settings'], ['/customize', 'Customize']].map(([href, t]) => h('a', { href, text: t }))));
   }
   async function openSymbol(sym) {
     openSheet(h('div', { class: 'loading', text: 'Loading ' + sym }));
@@ -5208,6 +5416,7 @@
         tile('Total gain', isNum(p.gain) ? (CENSOR ? spct(p.gain_pct, 1) : smoney(p.gain, 0)) : 'basis unknown', tone(p.gain), (isNum(p.avg_cost) ? `avg cost ${price(p.avg_cost)}` : '') + (isNum(p.vs_m2) ? `${isNum(p.avg_cost) ? ', ' : ''}${m2Word(p.vs_m2)}` : '')),
         tile('Income / yr', money(inc.annual || 0, 0), '', inc.yield ? `yield ${pct(inc.yield, 2)}` : 'no dividend')),
       h('section', { class: 'block' }, card('Price, last year, with your buys and sells', h('div', { class: 'legend' }, h('span', {}, mkKey('var(--s-blue)'), 'Price'), h('span', {}, mkKey('var(--up)', true), 'Buy'), h('span', {}, mkKey('var(--down)', true), 'Sell')), chartBox)),
+      held.length ? bfStories(sym, 3, 'In the news') : null,
       lots.length ? h('section', { class: 'block' }, card(`Lots you hold: ${qty(p.qty)} ${unit} in ${lots.length} lot${lots.length === 1 ? '' : 's'}`, table([
         { label: 'Acquired', get: (l) => shortDate(l.date) }, { label: 'How', get: (l) => l.src }, { label: 'Shares', r: true, get: (l) => qty(l.qty) },
         { label: 'Cost', r: true, get: (l) => (isNum(l.cost) ? money(l.cost) : 'unknown') }, { label: 'Per share', r: true, get: (l) => (isNum(l.cost) ? price(l.cost / l.qty) : '') }], lots))) : null,

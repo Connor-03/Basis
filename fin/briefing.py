@@ -15,6 +15,7 @@ bigger holding wins by a long shot. Stories that say the same thing are one stor
 The market: stories about the market as a whole from the last three days, grouped by subject (the day's move, the Fed,
 inflation, jobs, trade, the AI trade...). The biggest subject always shows; a second and third only when close to it.
 """
+import functools
 import hashlib
 import html
 import json
@@ -544,6 +545,7 @@ def _src(s):
     return SOURCE_NAMES.get(s.lower(), s)
 
 
+@functools.lru_cache(maxsize=4096)
 def _tier(source):
     s = (source or '').lower()
     for w, keys in TIER:
@@ -552,6 +554,7 @@ def _tier(source):
     return 0.8
 
 
+@functools.lru_cache(maxsize=20000)
 def significance(title, move=None, source=None):
     """(label, significance) of a headline about one holding; move is the stock's move that day, as a fraction."""
     t = title or ''
@@ -599,8 +602,16 @@ def _cluster(items, same):
     return groups
 
 
+def _wordset(r):
+    w = r.get('_w')
+    if w is None or r.get('_wt') != r['title']:
+        w = r['_w'] = frozenset(_words(r['title']))      # kept on the row: clustering compares every pair
+        r['_wt'] = r['title']
+    return w
+
+
 def _similar(a, b):
-    wa, wb = set(_words(a['title'])), set(_words(b['title']))
+    wa, wb = _wordset(a), _wordset(b)
     if not wa or not wb:
         return False
     j = len(wa & wb) / len(wa | wb)
@@ -641,6 +652,16 @@ def _eastern_day(ts):
     while et.weekday() >= 5:
         et += timedelta(days=1)
     return et.date().isoformat()
+
+
+def indexes(quotes):
+    """The strip across the top: each index, rate, oil and Bitcoin with its move today."""
+    idx = []
+    for sym, label in INDEXES:
+        q = quotes.get(sym) or {}
+        if q.get('regularMarketPrice') is not None:
+            idx.append({'symbol': sym, 'name': label, 'price': q['regularMarketPrice'], 'change': q.get('regularMarketChangePercent')})
+    return idx
 
 
 def build(db, model, quotes, enrich_only=False):
@@ -766,11 +787,6 @@ def build(db, model, quotes, enrich_only=False):
     for s in pos:
         h = by[s['symbol']]
         s['rank'], s['share'] = h['rank'], round(h['share'], 4)
-    idx = []
-    for sym, label in INDEXES:
-        q = quotes.get(sym) or {}
-        if q.get('regularMarketPrice') is not None:
-            idx.append({'symbol': sym, 'name': label, 'price': q['regularMarketPrice'], 'change': q.get('regularMarketChangePercent')})
     st = db.setting('briefing', {}) or {}
-    return {'market': market, 'positions': pos[:120], 'tickers': sorted(tick, key=lambda t: t['rank']), 'indexes': idx, 'updated': st.get('at'),
+    return {'market': market, 'positions': pos[:120], 'tickers': sorted(tick, key=lambda t: t['rank']), 'indexes': indexes(quotes), 'updated': st.get('at'),
             'sources': st.get('sources'), 'tried': st.get('tried'), 'stories': len(rows), 'holdings': len(by)}

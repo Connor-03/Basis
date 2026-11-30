@@ -577,6 +577,25 @@ def _return(year, s, g, extra_st=0.0, extra_lt=0.0, investing=True, more=None):
     return f, st_tax, sd
 
 
+def pricer(db, model, today=None):
+    """This year's federal and state tax with extra short- and long-term gains: a function (st, lt) -> dollars, for
+    pricing sales the way the plan prices its moves (fin/sellfirst.py). Also the symbols a loss sold now would be a
+    wash sale on (bought in the last 30 days, or with a short put open), coins left out."""
+    today = today or model.get('today') or date.today().isoformat()
+    year = int(today[:4])
+    s = settings_for(db, year)
+    if not s['has']['roth_ira']:
+        s['roth_ira'] = roth_seen(model, year)
+    g = gather(db, model, year, s, today)
+
+    def total(st=0.0, lt=0.0):
+        f, st_tax, _ = _return(year, s, g, st, lt)
+        return f['total'] + st_tax
+    hv = _holdings(model, today)
+    wash = {sym for sym in set(hv['recent']) | set(hv['open_puts']) if not sym.endswith('-USD')}
+    return total, wash
+
+
 def build(db, model, today=None, year=None):
     today = today or model.get('today') or date.today().isoformat()
     year = int(year or today[:4])

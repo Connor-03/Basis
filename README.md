@@ -54,7 +54,8 @@ folder yourself.
 - Net worth, gain, assets, margin loan and leverage, with returns by period against M2, VOO and QQQM on the same
   deposits.
 - Positions with cost basis (FIFO lots), gain, weight, distance from all-time high, and return against M2.
-- A margin page: maintenance estimate per holding, buffer, what drop triggers a call, loan rate against M2.
+- A margin page: maintenance estimate per holding, buffer, what drop triggers a call, loan rate against M2, and what to
+  sell first to reach a goal (a fall the account can take, a cushion, a leverage or cash), cheapest first.
 - Income: dividends received and projected, interest, and the premium from contracts you sell.
 - An Options dashboard: your open contracts and every contract you have closed, by month, by how it ended and by
   stock. Turn on Selling options (Data and settings) and it adds a weekly menu of covered calls and cash-secured puts
@@ -63,7 +64,10 @@ folder yourself.
   once it has, it asks whether you want them back and pitches cash-secured puts on that stock each week until they
   are. Every put is sized to what an account can secure.
 - Briefing: the week's news on the market and on what you own, from free sources, ranked by how much each story
-  matters and how much of your money it touches, every story with its picture and opening lines.
+  matters and how much of your money it touches, every story with its picture and opening lines. Big news on your 10
+  largest holdings can come as a phone alert.
+- Weekly review: each week against the S&P 500, the Nasdaq-100 and M2, what moved it, money in and out, the margin
+  cushion, the week's top stories and what is coming, with a Monday alert.
 - Taxes: this year's federal and state tax on your investing, live from your brokers' activity (gains lot by lot,
   options, wash sales, dividends, the safe harbor), and every move that lowers it, priced at your rates: losses to
   take, gains to take at 0%, IRA and business retirement plans, and the deadline for each.

@@ -22,7 +22,7 @@ sys.path.insert(0, HERE)
 from fin import paths  # noqa: E402
 
 paths.ensure()
-from fin import agent, analytics, briefing, buyback, congress, crystal, dip, doom, estimate, euphoria, imports, intraday, m2, macro, market, moves, options, push, reconcile, snaptrade, stock, sync, tax, update, valuation, warchest, wheel  # noqa: E402
+from fin import agent, analytics, briefing, buyback, congress, crystal, dip, doom, estimate, euphoria, imports, intraday, m2, macro, market, moves, options, push, reconcile, sellfirst, snaptrade, stock, sync, tax, update, valuation, warchest, week, wheel  # noqa: E402
 from fin.db import DB  # noqa: E402
 
 DESKTOP = paths.MODE == 'desktop'
@@ -49,7 +49,8 @@ db.x('CREATE TABLE IF NOT EXISTS daily(d TEXT PRIMARY KEY, net_worth REAL, accou
 db.x('CREATE TABLE IF NOT EXISTS live_points(ts REAL PRIMARY KEY, value REAL NOT NULL, session TEXT)')
 if 'loan' not in {r['name'] for r in db.q('PRAGMA table_info(live_points)')}:
     db.x('ALTER TABLE live_points ADD COLUMN loan REAL')     # the margin loan at that moment, for the Assets chart
-ALERT_DEFAULTS = {'monday_menu': True, 'margin': True, 'margin_threshold': 2000, 'big_move_pct': 5.0, 'doom': True, 'called_away': True}
+ALERT_DEFAULTS = {'monday_menu': True, 'margin': True, 'margin_threshold': 2000, 'big_move_pct': 5.0, 'doom': True, 'called_away': True,
+                  'weekly': True, 'news': True}
 STATE = {'started': time.time(), 'data_v': 1, 'quote_v': 0, 'model': None, 'model_key': None, 'model_at': 0, 'menu': None, 'menu_at': 0,
          'sync': {}, 'errors': [], 'seen': time.time()}
 JOB = {'running': False, 'step': '', 'error': None, 'done': False, 'waiting': False, 'skip': False}       # the first sync after linking a brokerage
@@ -446,12 +447,31 @@ def start_briefing_refresh():
             log('briefing:', e)
         finally:
             STATE['briefing_running'] = False
+        try:
+            news_alerts()
+        except Exception as e:
+            log('news alerts:', e)
     threading.Thread(target=run, daemon=True).start()
 
 
-def briefing_state():
+def briefing_built():
+    """The ranked news (fin/briefing.py build), kept until a new pull, new data or five minutes on."""
+    key = ((db.setting('briefing', {}) or {}).get('at'), STATE['data_v'], int(time.time() // 300))
+    c = STATE.get('brief_built')
+    if c and c[0] == key:
+        return c[1]
+    d = briefing.build(db, model(stale_ok=True), {})
+    STATE['brief_built'] = (key, d)
+    return d
+
+
+def briefing_state(sym=None):
     """The Briefing page: the indexes (two minutes old at most) and the ranked news; a pull starts when the last is an
-    hour old."""
+    hour old. sym: only the stories on one holding (the holding sheet and the stock page)."""
+    if sym:
+        d = briefing_built()
+        return {'symbol': sym, 'stories': [x for x in d['positions'] if x['symbol'] == sym or sym in (x.get('others') or ())],
+                'updated': d.get('updated')}
     q = STATE.get('brief_q')
     if not q or time.time() - q[0] > 120:
         try:
@@ -459,11 +479,113 @@ def briefing_state():
         except Exception as e:
             log('briefing quotes:', e)
             q = q or (0, {})
-    d = briefing.build(db, model(stale_ok=True), q[1])
+    d = dict(briefing_built())
+    d['indexes'] = briefing.indexes(q[1])
     if time.time() - (d.get('updated') or 0) > 3600:
         start_briefing_refresh()
     d['running'] = bool(STATE.get('briefing_running'))
     return d
+
+
+NEWS_LABELS = {'Bankruptcy', 'Earnings', 'Guidance', 'Deal', 'Offering', 'Legal', 'Leadership', 'Short report', 'Downgrade', 'Upgrade',
+               'Dividend', 'Split', 'Index', 'Layoffs', 'Bitcoin buy', 'Big move'}
+NEWS_TOP, NEWS_SIG, NEWS_HOURS, NEWS_PER_DAY = 10, 0.9, 12, 3
+
+
+def news_alerts():
+    """A phone alert for real news on one of your 10 biggest holdings (an event, not a round-up), from the last 12
+    hours: once per holding, kind of news and day, three a day at most. The first time, what is already out is only
+    marked as seen, so turning alerts on doesn't set off a burst."""
+    cfg = {**ALERT_DEFAULTS, **(db.setting('alerts', {}) or {})}
+    if not cfg.get('news') or not db.one('SELECT id FROM push_subs LIMIT 1'):
+        return 0
+    d = briefing_built()
+    now = time.time()
+    today = market.eastern_now().date().isoformat()
+    st = db.setting('news_alerts', {}) or {}
+    sent = st.get('n', 0) if st.get('day') == today else 0
+    first = not db.one("SELECT key FROM push_sent WHERE key LIKE 'news:%' LIMIT 1")
+    n = 0
+    for x in d['positions']:
+        if not first and sent + n >= NEWS_PER_DAY:
+            break
+        if x['rank'] > NEWS_TOP or x['significance'] < NEWS_SIG or x['label'] not in NEWS_LABELS or now - x['at'] > NEWS_HOURS * 3600:
+            continue
+        key = f"news:{briefing._eastern_day(x['at'])}:{x['symbol']}:{x['label']}"      # the story's own day: no repeat after midnight
+        if first:
+            db.x('INSERT OR IGNORE INTO push_sent(key) VALUES(?)', (key,))
+            continue
+        move = f" ({x['move'] * 100:+.1f}% that day)" if x.get('move') is not None and abs(x['move']) >= 0.01 else ''
+        if push.once(db, key, {
+                'title': f"{x['symbol']}: {x['label'].lower() if x['label'] != 'Big move' else 'big move'}{move}",
+                'body': f"{x['title']} ({x['source']})", 'url': '/briefing?s=' + urllib.parse.quote(x['symbol']), 'tag': 'news:' + x['symbol']}, log=log):
+            n += 1
+    if n:
+        db.set_setting('news_alerts', {'day': today, 'n': sent + n})
+    return n
+
+
+def sell_first(qs):
+    """What to sell first on the Margin page (fin/sellfirst.py): the sales that bring a margin account to a goal."""
+    m = model(stale_ok=True)
+    if not m['margin']:
+        return {'none': True}
+    acct = qs.get('account')
+    mg = next((x for x in m['margin'] if str(next((a['id'] for a in m['accounts'] if a['name'] == x['account']), '')) == acct), m['margin'][0])
+    key = (STATE['data_v'], STATE['quote_v'])
+    c = STATE.get('sell_ctx')
+    if not c or c['key'] != key:
+        try:
+            taxer, wash = tax.pricer(db, m)
+        except Exception as e:
+            log('sell first: tax', e)
+            taxer, wash = None, set()
+        try:
+            grades = {r['symbol']: r['grade'] for r in stocks_state()['rows'] if r.get('grade')}
+        except Exception as e:
+            log('sell first: grades', e)
+            grades = {}
+        c = STATE['sell_ctx'] = {'key': key, 'taxer': taxer, 'wash': wash, 'grades': grades}
+    out = sellfirst.plan(m, mg, qs.get('goal') or 'drop', qs.get('target'), c['grades'], c['taxer'], c['wash'], m['today'])
+    out['accounts'] = [{'id': next((a['id'] for a in m['accounts'] if a['name'] == x['account']), None), 'name': x['account']} for x in m['margin']]
+    out['alert_line'] = float({**ALERT_DEFAULTS, **(db.setting('alerts', {}) or {})}['margin_threshold'])
+    return out
+
+
+def week_state(mon=None):
+    """The Weekly review (fin/week.py) for the week starting mon (a Monday), by default the newest that has ended."""
+    m = model(stale_ok=True)
+    today = m['today']
+    weeks, dflt = week.weeks(m['history']['dates'], today)
+    if not weeks:
+        return {'weeks': [], 'empty': True}
+    mon = mon if mon in weeks else (dflt.isoformat() if hasattr(dflt, 'isoformat') else dflt) or weeks[0]
+    key = STATE['data_v']
+    c = STATE.get('week_px')
+    if not c or c[0] != key:
+        syms = {p['symbol'] for p in m['positions']} | {t['symbol'] for a in m['accounts'] for t in a.get('trades') or ()} | {s for s, _ in week.BENCH}
+        c = STATE['week_px'] = (key, analytics.Prices(db, syms))
+    q = quotes_now()
+    live = {s: analytics.live_price(q[s], est=False)['live'] for s, _ in week.BENCH if q.get(s)}
+    try:
+        rows = briefing_built()['positions']
+    except Exception as e:
+        log('week stories:', e)
+        rows = []
+    fri = (date.fromisoformat(mon) + timedelta(days=4)).isoformat()
+    d = week.review(m, c[1], mon, today, live, (m.get('m2') or {}).get('yoy'), week.top_stories(rows, mon, fri))
+    d['weeks'] = weeks
+    d['default'] = dflt.isoformat() if hasattr(dflt, 'isoformat') else dflt
+    return d
+
+
+def week_line(d):
+    """One line for the phone: the return against the S&P 500, the Nasdaq-100 and M2, and the holdings that moved it."""
+    vs = ', '.join(f"{b['label']} {b['ret'] * 100:+.1f}%" for b in d['bench'])
+    if d.get('m2') is not None:
+        vs += f", M2 {d['m2'] * 100:+.1f}%"
+    big = sorted(d['movers'], key=lambda x: -abs(x['gain']))[:3]
+    return f"You {d['ret'] * 100:+.1f}% ({vs})." + (f" Moved it most: {', '.join(x['symbol'] for x in big)}." if big else '')
 
 
 def crystal_state(m):
@@ -610,7 +732,11 @@ def worker():
                 start_crystal_refresh()
             # Briefing: once it has been opened, the news every 3 hours (a pull also starts when the page is opened an hour on)
             last_brief = max(STATE.get('briefing_at', 0), (db.setting('briefing', {}) or {}).get('at') or 0)
-            if db.setting('briefing') and now - last_brief > briefing.EVERY:
+            every = briefing.EVERY
+            if et.weekday() < 5 and 6 <= et.hour < 20 and {**ALERT_DEFAULTS, **(db.setting('alerts', {}) or {})}.get('news') \
+                    and db.one('SELECT id FROM push_subs LIMIT 1'):
+                every = 3600                                    # news alerts go out within the hour on weekdays
+            if db.setting('briefing') and now - last_brief > every:
                 start_briefing_refresh()
             # stock analysis: holdings, watch list and recent look-ups (each part only when it is stale) in its own thread
             if now - STATE.get('stock_at', 0) > 3600:
@@ -652,6 +778,16 @@ def worker():
         time.sleep(10)
 
 
+def menu_body(mn):
+    """The options menu in one line: shares to get back, the puts and calls that pass your rules, what to wait out."""
+    puts = [f"{r['symbol']} {r['strike']:g}P {r['return_pct'] * 100:.1f}%" for r in mn['puts'] if r.get('meets_target')][:3]
+    calls = [f"{r['symbol']} {r['strike']:g}C {r['return_pct'] * 100:.1f}%" for r in mn['calls'] if r.get('pick') == 'target'][:3]
+    waits = sorted({x['symbol'] for x in mn['skips'] if 'wait' in x['reason'].lower()})
+    back = [f"{s} {v['rows'][0]['strike']:g}P" for s, v in (mn.get('buyback') or {}).items() if v['rows']]
+    return '; '.join(filter(None, [('To get back: ' + ', '.join(back)) if back else '', ('Puts: ' + ', '.join(puts)) if puts else '', ('Calls: ' + ', '.join(calls)) if calls else '',
+                                   ('Wait: ' + ', '.join(waits[:5])) if waits else '', ' '.join(mn['notes'][:1]) if mn['macro'] else '']))
+
+
 def alerts(m, session, et):
     """Phone notifications. Each one is sent at most once per key (day or week), and only to devices that turned
     them on in Settings."""
@@ -671,17 +807,30 @@ def alerts(m, session, et):
     # Monday (or the first trading day of the week) after 9:45: the options menu
     minutes = et.hour * 60 + et.minute
     week = '%d-W%02d' % et.isocalendar()[:2]
-    if cfg['monday_menu'] and m.get('sells_options') and et.weekday() <= 1 and minutes >= 9 * 60 + 45 and \
-            not db.one('SELECT key FROM push_sent WHERE key=?', ('menu:' + week,)):
-        mn = menu(force=True)
-        puts = [f"{r['symbol']} {r['strike']:g}P {r['return_pct'] * 100:.1f}%" for r in mn['puts'] if r.get('meets_target')][:3]
-        calls = [f"{r['symbol']} {r['strike']:g}C {r['return_pct'] * 100:.1f}%" for r in mn['calls'] if r.get('pick') == 'target'][:3]
-        waits = sorted({x['symbol'] for x in mn['skips'] if 'wait' in x['reason'].lower()})
-        back = [f"{s} {v['rows'][0]['strike']:g}P" for s, v in (mn.get('buyback') or {}).items() if v['rows']]
-        body = '; '.join(filter(None, [('To get back: ' + ', '.join(back)) if back else '', ('Puts: ' + ', '.join(puts)) if puts else '', ('Calls: ' + ', '.join(calls)) if calls else '',
-                                        ('Wait: ' + ', '.join(waits[:5])) if waits else '', ' '.join(mn['notes'][:1]) if mn['macro'] else '']))
-        push.once(db, 'menu:' + week, {'title': f"Options for Friday {mn['expiry'][5:].replace('-', '/')}",
-                                        'body': body or 'Nothing passes your rules this week.', 'url': '/options', 'tag': 'menu'}, log=log)
+    def sent(k):
+        return db.one('SELECT key FROM push_sent WHERE key=?', (k,))
+    if et.weekday() <= 1 and minutes >= 9 * 60 + 45:
+        want_menu = cfg['monday_menu'] and m.get('sells_options') and not sent('menu:' + week)
+        want_week = cfg.get('weekly', True) and not sent('week:' + week)
+        mn = menu(force=True) if want_menu else None
+        body = menu_body(mn) if mn else ''
+        if want_week:
+            # the week that just ended and the options menu in one alert
+            try:
+                last = week_state((et.date() - timedelta(days=et.weekday() + 7)).isoformat())
+            except Exception as e:
+                log('weekly review:', e)
+                last = {'empty': True}
+            if not last.get('empty'):
+                text = week_line(last)
+                if mn:
+                    text += f" Options for Friday {mn['expiry'][5:].replace('-', '/')}: {body or 'nothing passes your rules this week.'}"
+                    db.x('INSERT OR IGNORE INTO push_sent(key) VALUES(?)', ('menu:' + week,))
+                push.once(db, 'week:' + week, {'title': f"Last week: {last['ret'] * 100:+.1f}%", 'body': text, 'url': '/week', 'tag': 'week'}, log=log)
+                want_menu = False
+        if want_menu and mn:
+            push.once(db, 'menu:' + week, {'title': f"Options for Friday {mn['expiry'][5:].replace('-', '/')}",
+                                            'body': body or 'Nothing passes your rules this week.', 'url': '/options', 'tag': 'menu'}, log=log)
     # shares called away: ask whether to get them back (the Options page and a pop-up in the app ask too)
     if cfg.get('called_away', True) and m.get('sells_options'):
         for c in buyback.itm_calls(db, m, today):
@@ -1109,7 +1258,7 @@ class H(BaseHTTPRequestHandler):
         if p != '/api/status':
             STATE['seen'] = time.time()                 # the launcher reads this to tell an open window from a closed one
         try:
-            if p == '/' or p in ('/positions', '/income', '/analysis', '/risk', '/options', '/activity', '/settings', '/market', '/doom', '/euphoria', '/assets', '/customize', '/stock', '/crystal', '/tax', '/briefing'):
+            if p == '/' or p in ('/positions', '/income', '/analysis', '/risk', '/options', '/activity', '/settings', '/market', '/doom', '/euphoria', '/assets', '/customize', '/stock', '/crystal', '/tax', '/briefing', '/week'):
                 return self._file('index.html')
             if p == '/recover':
                 return self._file('recover.html')
@@ -1143,7 +1292,11 @@ class H(BaseHTTPRequestHandler):
             if p == '/api/buyback':
                 return self._send(200, buyback_state(model(stale_ok=True)))
             if p == '/api/briefing':
-                return self._send(200, briefing_state())
+                return self._send(200, briefing_state((qs.get('s') or '').upper()[:20] or None))
+            if p == '/api/week':
+                return self._send(200, week_state(qs.get('week')))
+            if p == '/api/sellfirst':
+                return self._send(200, sell_first(qs))
             if p == '/api/briefing/img':
                 try:
                     body, ctype = briefing.image(db, BRIEFING, qs.get('id') or '')
@@ -1666,7 +1819,7 @@ def post_action(p, b):
         return {'sent': n}
     if p == '/api/alerts':
         cur = {**ALERT_DEFAULTS, **(db.setting('alerts', {}) or {})}
-        for k in ('monday_menu', 'margin', 'called_away'):
+        for k in ('monday_menu', 'margin', 'called_away', 'weekly', 'news'):
             if k in b:
                 cur[k] = bool(b[k])
         for k in ('margin_threshold', 'big_move_pct'):

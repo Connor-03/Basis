@@ -1143,3 +1143,39 @@ h1 .qhelp { width: 19px; height: 19px; font-size: 11.5px; vertical-align: 5px; }
   .bfrow h3 { font-size: 14.5px; margin: 6px 0 4px; }
   .bfpos { display: none; }
 }
+
+/* what to sell first (Margin page): a goal, then the sales that reach it */
+.sfsub { margin: -2px 0 14px; font-size: 13.5px; max-width: 760px; }
+.sfgoal { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; margin-bottom: 16px; }
+.sfin { display: inline-flex; align-items: center; gap: 6px; }
+.sfin input[type=number] { width: 104px; font-family: var(--mono); font-size: 15px; padding: 7px 10px; }
+.sfunit { color: var(--dim); font-family: var(--mono); font-size: 14px; }
+.sfunit.post { order: 2; }
+.sftiles { margin-bottom: 14px; }
+.sftiles .val.hi { color: var(--accent-hi); }
+.sfsym { display: flex; flex-wrap: wrap; align-items: baseline; gap: 3px 10px; }
+.sfsym .faint { font-size: 12.5px; }
+.sftable td { vertical-align: top; }
+.sfnote { font-size: 12.5px; margin: 8px 0 0; max-width: 900px; }
+.sfdone { margin: 2px 0 0; color: var(--body); font-size: 14px; }
+
+/* weekly review */
+.wknav { display: flex; align-items: center; gap: 8px; }
+.wknav select { max-width: 220px; }
+.wkmovers { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 22px; }
+.wkcol { font-size: 12px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--faint); margin: 0 0 4px; }
+.wkmovers .rows .row { padding: 8px 0; }
+.wkrest { margin-top: 12px; }
+.wkfoot { margin: 18px 0 0; }
+.bfrow.compact { grid-template-columns: 150px minmax(0, 1fr); }
+.bfrow.compact .bfimg.thumb { min-height: 96px; }
+.bfrow.compact h3 { margin-bottom: 2px; }
+@media (max-width: 700px) {
+  .wknav { width: 100%; }
+  .wknav select { flex: 1; max-width: none; }
+  .wkmovers { grid-template-columns: 1fr; }
+  .bfrow.compact { grid-template-columns: 92px minmax(0, 1fr); }
+}
+a.btn { text-decoration: none; }
+.cardfoot { margin-top: 14px; }
+.cardfoot .btn { display: inline-block; }
