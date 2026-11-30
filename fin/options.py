@@ -9,8 +9,10 @@ import math
 import time
 from datetime import date, datetime, timedelta, timezone
 
+from . import bands as bandlib
 from .market import eastern_now
 
+BAND_DELTA = 0.40                                   # the closer strike offered when a stock is outside its bands
 DEFAULT_RULES = {
     'target_low': 1.0, 'target_high': 1.5,          # % return on collateral per week
     'watch': [],                                    # tickers you do not hold but want on the menu (Settings)
@@ -38,6 +40,45 @@ def _px(v, dp=None):
     """A public price in a reason (a strike, a support level): the word joiner after the $ keeps hidden amounts from
     dotting it out."""
     return '$\u2060' + (f'{v:,.{dp}f}' if dp is not None else f'{v:g}')
+
+
+def vol_of(opt):
+    """The volatility to price a contract with: its own implied volatility, held to 1.3 times the chain's at-the-money
+    volatility (None when there is nothing sane to use)."""
+    iv = opt.get('impliedVolatility') or 0
+    atm = opt.get('_atm')
+    use = iv if iv > 0.05 else atm
+    if atm and use:
+        use = min(use, atm * 1.3)
+    elif use and use >= 3:
+        use = None                         # no sane volatility near the money to check it against
+    return use if use and use > 0.05 else None
+
+
+def _price_of(opt, s, right, tyrs, r, buy=False):
+    """(premium, kind, delta, iv, bid, ask). Selling, a contract is worth the middle of bid and ask when the
+    spread is tight, its bid when the spread is wide, and nothing when nobody bids; buying, the middle or the
+    ask. With no quotes at all (market closed) it is estimated from the chain's at-the-money volatility: a far
+    strike that seldom trades carries an implied volatility in the hundreds of percent, which would price it
+    at dollars when it is worth pennies."""
+    bid, ask, last = opt.get('bid') or 0, opt.get('ask') or 0, opt.get('lastPrice') or 0
+    iv = opt.get('impliedVolatility') or 0
+    est, delta = bs(s, opt['strike'], tyrs, vol_of(opt), r, right)
+    if bid > 0 and ask > 0:
+        mid = (bid + ask) / 2
+        if ask - bid <= max(0.10, 0.25 * mid):
+            return mid, 'quote', delta, iv, bid, ask
+        return (ask, 'ask', delta, iv, bid, ask) if buy else (bid, 'bid', delta, iv, bid, ask)
+    if ask > 0:
+        return (ask, 'ask', delta, iv, bid, ask) if buy else (0.0, 'no bid', delta, iv, bid, ask)
+    if est is not None:
+        return est, 'estimate', delta, iv, bid, ask
+    return last, 'last', delta, iv, bid, ask
+
+
+def _band(bd):
+    """Where a stock sits in its bands, for a menu row."""
+    return {k: bd[k] for k in ('side', 'kind', 'mid', 'up', 'lo', 'pb', 'uptrend', 'days_out')}
 
 
 def put_room(model, floor=0.0):
@@ -118,19 +159,51 @@ class Menu:
     def _expiries(self, sym):
         return sorted(datetime.fromtimestamp(e, timezone.utc).date() for e in self._chain(sym)['expirations'])
 
-    def _expiry_near(self, sym, lo_days, hi_days, today, after=None):
-        """The expiry nearest 38 days out inside the window (Fridays first); with after, the first one past that day."""
+    def _expiry_near(self, sym, lo_days, hi_days, today, after=None, aim=38):
+        """The expiry nearest aim days out inside the window (Fridays first); with after, the first one past that day."""
         days = [d for d in self._expiries(sym) if lo_days <= (d - today).days <= hi_days]
         if after:
             return next((d for d in days if d > after), None)
         best = None
         for d in days:
             dd = (d - today).days
-            if best is None or d.weekday() == 4 and best.weekday() != 4 or abs(dd - 38) < abs((best - today).days - 38):
+            if best is None or d.weekday() == 4 and best.weekday() != 4 or abs(dd - aim) < abs((best - today).days - aim):
                 best = d
         return best
 
-    def build(self, model, quotes, prices, rules=None, buyback=None):
+    def trade(self, sym, right, s, target, r=0.04, today=None, hold=bandlib.HOLD):
+        """A contract to buy for a band trade: the expiry nearest 30 days out (21 to 45) with a strike near today's
+        price, and that strike. What it would be worth if the stock gets back to the target (its middle band) in a week, and if the
+        stock hasn't moved when the hold runs out. None when there is no chain or no price to buy at."""
+        today = today or eastern_now().date()
+        # a weekly can list only a few strikes: take the expiry nearest 30 days that has one within 2.5% of the price
+        best = None
+        for exp in sorted((d for d in self._expiries(sym) if 21 <= (d - today).days <= 45), key=lambda d: abs((d - today).days - bandlib.EXPIRY))[:4]:
+            side = (self._chain(sym, exp) or {}).get('calls' if right == 'C' else 'puts') or ()
+            if not side:
+                continue
+            o = min(side, key=lambda c: abs(c['strike'] - s))
+            if best is None or abs(o['strike'] / s - 1) < abs(best[1]['strike'] / s - 1) - 1e-9:
+                best = (exp, o)
+            if abs(o['strike'] / s - 1) <= 0.025:
+                break
+        if not best:
+            return None
+        exp, o = best
+        days = (exp - today).days
+        prem, kind, delta, iv, bid, ask = _price_of(o, s, right, max(days, 0.5) / 365, r, buy=True)
+        vol = vol_of(o)
+        if not prem or prem <= 0 or not vol:
+            return None
+        stop = bandlib.trading_days(today, hold)
+        at = lambda px, d: bs(px, o['strike'], max((exp - d).days, 0) / 365, vol, r, right)[0] or 0.0
+        return {'contract': o.get('contractSymbol'), 'expiry': exp.isoformat(), 'days': days, 'strike': o['strike'], 'right': right,
+                'premium': prem, 'premium_kind': kind, 'bid': bid, 'ask': ask, 'delta': delta, 'iv': vol, 'oi': o.get('openInterest'),
+                'cost': prem * 100, 'stop': stop.isoformat(), 'target': target,
+                'at_target': at(target, today + timedelta(days=7)) * 100, 'at_stop': at(s, stop) * 100,
+                'spread': (ask - bid) / ((ask + bid) / 2) if bid and ask else None}
+
+    def build(self, model, quotes, prices, rules=None, buyback=None, bands=None, band_test=None):
         rules = {**DEFAULT_RULES, **(rules or {})}
         sym_rules = {**DEFAULT_RULES['symbols'], **(rules.get('symbols') or {})}
         today = eastern_now().date()
@@ -146,7 +219,16 @@ class Menu:
         for o in model['options']['open']:
             if o.get('status') == 'open' and o['qty'] < 0 and o['right'] == 'C':
                 open_short_calls[o['underlying']] = open_short_calls.get(o['underlying'], 0) + int(-o['qty'])
-        calls, puts, longs, skips, notes = [], [], [], [], []
+        calls, puts, longs, skips, notes, band_rows = [], [], [], [], [], []
+        bands = bands or {}
+
+        def tested(cls, right, grp):
+            """'assigned 37% of the time in testing, 37% in other weeks' for a weekly at BAND_DELTA, or None."""
+            st = (((band_test or {}).get('sell') or {}).get(cls) or {}).get(right) or {}
+            a, b = (st.get(grp) or {}).get(f'{BAND_DELTA:.2f}'), (st.get('normal') or {}).get(f'{BAND_DELTA:.2f}')
+            if not a or not b or a['n'] < 200:
+                return None, None
+            return a, b
         stock_value = sum(p['value'] for p in model['positions'] if p['class'] != 'Crypto') or 1
 
         def tech(sym):
@@ -170,30 +252,7 @@ class Menu:
             return d if today <= d <= fri else None
 
         def price_of(opt, s, right, tyrs, buy=False):
-            """(premium, kind, delta, iv, bid, ask). Selling, a contract is worth the middle of bid and ask when the
-            spread is tight, its bid when the spread is wide, and nothing when nobody bids; buying, the middle or the
-            ask. With no quotes at all (market closed) it is estimated from the chain's at-the-money volatility: a far
-            strike that seldom trades carries an implied volatility in the hundreds of percent, which would price it
-            at dollars when it is worth pennies."""
-            bid, ask, last = opt.get('bid') or 0, opt.get('ask') or 0, opt.get('lastPrice') or 0
-            iv = opt.get('impliedVolatility') or 0
-            atm = opt.get('_atm')
-            use = iv if iv > 0.05 else atm
-            if atm and use:
-                use = min(use, atm * 1.3)
-            elif use and use >= 3:
-                use = None                         # no sane volatility near the money to check it against
-            est, delta = bs(s, opt['strike'], tyrs, use if use and use > 0.05 else None, r, right)
-            if bid > 0 and ask > 0:
-                mid = (bid + ask) / 2
-                if ask - bid <= max(0.10, 0.25 * mid):
-                    return mid, 'quote', delta, iv, bid, ask
-                return (ask, 'ask', delta, iv, bid, ask) if buy else (bid, 'bid', delta, iv, bid, ask)
-            if ask > 0:
-                return (ask, 'ask', delta, iv, bid, ask) if buy else (0.0, 'no bid', delta, iv, bid, ask)
-            if est is not None:
-                return est, 'estimate', delta, iv, bid, ask
-            return last, 'last', delta, iv, bid, ask
+            return _price_of(opt, s, right, tyrs, r, buy)
 
         def row(sym, right, opt, exp, s, prem, kind, delta, iv, collateral, contracts, reason, extra=None):
             ret = prem * 100 / collateral if collateral else None
@@ -246,6 +305,8 @@ class Menu:
                             picks.append(('safe', safe))
                         else:
                             no_safe = True                 # nothing at or over the cost pays anything this week
+                    bd = bands.get(sym)
+                    cls = 'stock' if p['class'] == 'Stock' else 'fund'
                     if not rule.get('calls_above_basis') or not underwater:
                         cands = [x for x in priced if (x[3] or 0) <= 0.35 and x[1] * 100 / coll >= lo
                                  and (not rule.get('calls_above_basis') or basis is None or x[0]['strike'] >= basis)]
@@ -253,11 +314,27 @@ class Menu:
                             min(priced, key=lambda x: abs((x[3] or 0) - 0.28), default=None)
                         if tgt and (not picks or tgt[0]['strike'] != picks[0][1][0]['strike']):
                             picks.append(('target', tgt))
+                    # stretched above the upper band (not out of a quiet stretch): a closer strike for more premium
+                    if bd and bd['side'] == 'above' and bd['kind'] != 'quiet':
+                        near = [x for x in priced if x[3] and (not rule.get('calls_above_basis') or basis is None or x[0]['strike'] >= basis)]
+                        bx = min(near, key=lambda x: abs(x[3] - BAND_DELTA), default=None)
+                        if bx and all(bx[0]['strike'] != k[1][0]['strike'] for k in picks):
+                            picks.append(('bands', bx))
+                    below = None
+                    if bd and bd['side'] == 'below':
+                        a, b = tested(cls, 'C', 'below_up' if bd['uptrend'] else 'below_down')
+                        below = f"below its lower band: calls sold there were assigned {a['assigned'] * 100:.0f}% of the time in testing, {b['assigned'] * 100:.0f}% in other weeks" \
+                            if a and a['assigned'] > b['assigned'] + 0.02 else None
                     for kind, (o, prem, pk, delta, iv, bid, ask) in picks:
                         ret = prem * 100 / coll
                         why = []
                         if kind == 'safe':
                             why.append(f"at or above your ${basis:.2f} basis")
+                        elif kind == 'bands':
+                            why.append(f"above its upper band ({_px(bd['up'], 2)})" + (' after a run' if bd['kind'] == 'run' else '') + f": a closer strike, {delta:.2f} delta, for more premium")
+                            a, b = tested(cls, 'C', 'above_run' if bd['kind'] == 'run' else 'above')
+                            if a:
+                                why.append(f"{BAND_DELTA:.2f}-delta calls sold there were assigned {a['assigned'] * 100:.0f}% of the time in testing, {b['assigned'] * 100:.0f}% in other weeks")
                         else:
                             why.append(f"{delta:.2f} delta" if delta else 'nearest to 0.28 delta')
                             if no_safe:
@@ -269,8 +346,11 @@ class Menu:
                             why.append(f"locks in ${-lock:,.0f} loss if called")
                         if rule.get('note') and kind == 'safe':
                             why.append(rule['note'])
-                        calls.append(row(sym, 'C', o, fri, s, prem, pk, delta, iv, coll, free, '; '.join(why),
-                                         {'pick': kind, 'basis': basis, 'locked_loss': lock, 'iv_note': iv}))
+                        if below and kind != 'bands':
+                            why.append(below)
+                        (band_rows if kind == 'bands' else calls).append(row(sym, 'C', o, fri, s, prem, pk, delta, iv, coll, free, '; '.join(why),
+                                         {'pick': kind, 'basis': basis, 'locked_loss': lock, 'iv_note': iv,
+                                          'band': _band(bd) if kind == 'bands' else None}))
             # longer calls and a collar for big holdings
             weight = p['value'] / stock_value
             if rule.get('long_dated') or weight >= 0.10:
@@ -368,6 +448,30 @@ class Menu:
             if not ch:
                 skips.append({'symbol': sym, 'side': 'put', 'reason': f'No {fri.month}/{fri.day} weekly expiry'})
                 continue
+            bd = bands.get(sym)
+            if bd and bd['side'] == 'below':
+                # below the lower band: a closer put while the stock is over its 200-day average, none in a downtrend
+                a, b = tested('stock', 'P', 'below_up' if bd['uptrend'] else 'below_down')
+                if not bd['uptrend']:
+                    skips.append({'symbol': sym, 'side': 'band put', 'reason': 'Below its lower band in a downtrend (under its 200-day average): no closer put'
+                                  + (f"; puts sold there earned {(1 - a['earned'] / b['earned']) * 100:.0f}% less than in other weeks in testing" if a and b['earned'] > 0 and a['earned'] < b['earned'] else '')})
+                else:
+                    bp = [(o, *price_of(o, s, 'P', t_years)) for o in ch['puts'] if o['strike'] < s]
+                    bp = [x for x in bp if x[1] and x[1] >= 0.02 and x[3]]
+                    bx = min(bp, key=lambda x: abs(x[3] - BAND_DELTA), default=None)
+                    acct = fund(bx[0]['strike'], 1)[0] if bx else None
+                    if bx and acct:
+                        o, prem, pk, delta, iv, bid, ask = bx
+                        why = [f"below its lower band ({_px(bd['lo'], 2)})" + (' after a drop' if bd['kind'] == 'run' else '')
+                               + f", over its 200-day average ({_px(bd['sma200'], 2)}): a closer strike, {delta:.2f} delta, for more premium"]
+                        if a:
+                            why.append(f"{BAND_DELTA:.2f}-delta puts sold there were assigned {a['assigned'] * 100:.0f}% of the time in testing, {b['assigned'] * 100:.0f}% in other weeks")
+                        if iv:
+                            why.append(f"IV {iv * 100:.0f}%")
+                        band_rows.append(row(sym, 'P', o, fri, s, prem, pk, delta, iv, o['strike'] * 100, 1, '; '.join(why),
+                                             {'pick': 'bands', 'band': _band(bd), 'account': acct['name'], 'account_id': acct['id']}))
+                    elif bx:
+                        skips.append({'symbol': sym, 'side': 'band put', 'reason': f"Below its lower band, but no account has room to secure the {bx[0]['strike']:g} put"})
             pp = [(o, *price_of(o, s, 'P', t_years)) for o in ch['puts'] if o['strike'] <= near[0] * 1.002]
             pp = [x for x in pp if x[1] and x[1] >= 0.02]
             if not pp:
@@ -609,4 +713,5 @@ class Menu:
             notes.append('Market is closed, so quotes are the last bid/ask or estimates from IV. Check your broker\'s mid before selling.')
         return {'generated': datetime.now().isoformat(timespec='seconds'), 'expiry': fri.isoformat(), 'market': state,
                 'target': [rules['target_low'], rules['target_high']], 'calls': calls, 'puts': puts, 'long': longs,
-                'skips': skips, 'notes': notes, 'cushion': cushion, 'macro': macro, 'buyback': back, 'rolls': rolls, 'cash': room}
+                'skips': skips, 'notes': notes, 'cushion': cushion, 'macro': macro, 'buyback': back, 'rolls': rolls, 'cash': room,
+                'bands': band_rows}

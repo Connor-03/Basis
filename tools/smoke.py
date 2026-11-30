@@ -561,6 +561,48 @@ def week_math():
        'the holding (bought more, paid a dividend) is the whole gain, and the S&P 500 is read over the same closes')
 
 
+def bands_math():
+    """Bollinger bands, offline: the bands are the 20-day average plus and minus two standard deviations, a jump after
+    a run is told apart from one out of a quiet stretch, today's price counts as today's close, and the test adds up."""
+    import math
+    import random
+    from fin import bands as bd
+    px = [100 + (i % 5) for i in range(40)]
+    mid, up, lo = bd.calc(px)
+    w = px[-20:]
+    m = sum(w) / 20
+    sd = math.sqrt(sum((x - m) ** 2 for x in w) / 20)
+    ok(mid[18] is None and abs(mid[-1] - m) < 1e-9 and abs(up[-1] - m - 2 * sd) < 1e-9 and abs(lo[-1] - m + 2 * sd) < 1e-9,
+       'the bands are the 20-day average and two standard deviations each way')
+    k = bd.strike_at(100, 30 / 365, 0.5, 'C', 0.40)
+    ok(abs(bd._ncdf((math.log(100 / k) + (0.04 + 0.125) * 30 / 365) / (0.5 * math.sqrt(30 / 365))) - 0.40) < 1e-6, 'a strike is placed at the delta asked for')
+    ok(bd.kind('above', 1.4, False) == 'run' and bd.kind('above', 0.2, True) == 'quiet' and bd.kind('below', -1.2, False) == 'run'
+       and bd.kind('below', 1.2, False) == 'plain' and bd.kind(None, 2, False) is None, 'a run, a quiet stretch and neither are told apart')
+    random.seed(7)
+    dates, closes = [], []
+    d, p = __import__('datetime').date(2024, 1, 1), 50.0
+    for i in range(400):
+        while d.weekday() >= 5:
+            d += __import__('datetime').timedelta(days=1)
+        p *= math.exp(random.gauss(0.0004, 0.02))
+        dates.append(d.isoformat())
+        closes.append(p)
+        d += __import__('datetime').timedelta(days=1)
+    r = bd.reading(dates, closes, closes)
+    hi = bd.reading(dates, closes, closes, live=r['up'] * 1.1, today='2030-01-02')
+    ok(r and hi and hi['side'] == 'above' and hi['days_out'] >= 1 and hi['chart']['dates'][-1] == '2030-01-02' and hi['live'],
+       "today's price past the upper band reads as above it, as today's bar")
+    same = bd.reading(dates, closes, closes, live=closes[-1], today=dates[-1])
+    ok(same['chart']['dates'][-1] == dates[-1] and len(same['chart']['dates']) == len(r['chart']['dates']), "a price for the last bar's own day replaces that bar")
+    t = bd.test({'AAA': (dates, closes, closes, False), 'FFF': (dates, closes, closes, True)}, '2030-01-02')
+    st = t['buy']['stock']['calls']
+    ok(t['setups'] > 0 and st['all']['n'] == sum(st[x]['n'] for x in ('run', 'quiet', 'plain')) and set(t['sell']) == {'stock', 'fund'},
+       f"the test counts each setup once by kind ({t['setups']} setups)")
+    ok(bd.good({'n': 60, 'avg': 0.02, 'won': 0.5}) and not bd.good({'n': 60, 'avg': -0.01, 'won': 0.6}) and not bd.good({'n': 20, 'avg': 0.3, 'won': 0.7}),
+       'tested well needs money made on average, 45% winners and 50 trades')
+    ok(str(bd.trading_days('2026-12-04', 10)) == '2026-12-18', 'ten trading days on from a Friday is two Fridays later')
+
+
 def main():
     estimates()
     stocks()
@@ -571,6 +613,7 @@ def main():
     briefing_math()
     sellfirst_math()
     week_math()
+    bands_math()
     stage = os.path.abspath(sys.argv[sys.argv.index('--stage') + 1]) if '--stage' in sys.argv else None
     if not stage:                                       # no built files handed over: build them now
         from tools import build_release
@@ -637,6 +680,12 @@ def main():
         ok(code == 200 and sfp.get('before') and isinstance(sfp.get('steps'), list), f"what to sell first answers ({len(sfp.get('steps') or [])} sales)")
         code, wkp = call('/api/week', timeout=120)
         ok(code == 200 and wkp.get('weeks') and 'ret' in wkp, 'the weekly review answers')
+        ok(call('/api/trades', timeout=60)[1].get('on') is False, 'trading options starts off, with no Option trades page')
+        ok(call('/api/trades-options', {'on': True})[0] == 200, 'trading options is switched on')
+        code, trp = call('/api/trades', timeout=180)
+        ok(code == 200 and trp.get('on') and isinstance(trp.get('setups'), list) and trp.get('test') is not None,
+           f"the Option trades page answers ({len(trp.get('setups') or [])} setups, {trp.get('covered')} holdings with bands)")
+        call('/api/trades-options', {'on': False})
         ok(call('/api/congress', timeout=60)[0] == 200, '/api/congress answers')
         code, st = call('/api/stock?s=VOO', timeout=120)
         ok(code == 200 and st.get('symbol') == 'VOO' and st.get('performance'), 'a stock analysis is pulled from Yahoo')

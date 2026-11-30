@@ -62,7 +62,11 @@ folder yourself.
   by rules you set, plus wheel trades: a put that assigned you shares, the calls sold on them and what the shares did,
   counted as one trade until they are sold. When a covered call is about to take your shares it pitches rolls, and
   once it has, it asks whether you want them back and pitches cash-secured puts on that stock each week until they
-  are. Every put is sized to what an account can secure.
+  are. Every put is sized to what an account can secure. Bollinger band picks offer closer strikes while a stock is
+  outside its bands.
+- Option trades (turn on Trading options): Bollinger band setups on what you hold, a call below the lower band or a
+  put above the upper one, with a contract to buy, when to sell, and how that kind of setup has tested on your own
+  holdings since 2010.
 - Briefing: the week's news on the market and on what you own, from free sources, ranked by how much each story
   matters and how much of your money it touches, every story with its picture and opening lines. Big news on your 10
   largest holdings can come as a phone alert.

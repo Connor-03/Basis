@@ -14,7 +14,7 @@ import time
 import traceback
 import urllib.parse
 import webbrowser
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -22,7 +22,7 @@ sys.path.insert(0, HERE)
 from fin import paths  # noqa: E402
 
 paths.ensure()
-from fin import agent, analytics, briefing, buyback, congress, crystal, dip, doom, estimate, euphoria, imports, intraday, m2, macro, market, moves, options, push, reconcile, sellfirst, snaptrade, stock, sync, tax, update, valuation, warchest, week, wheel  # noqa: E402
+from fin import agent, analytics, bands, briefing, buyback, congress, crystal, dip, doom, estimate, euphoria, imports, intraday, m2, macro, market, moves, options, push, reconcile, sellfirst, snaptrade, stock, sync, tax, update, valuation, warchest, week, wheel  # noqa: E402
 from fin.db import DB  # noqa: E402
 
 DESKTOP = paths.MODE == 'desktop'
@@ -50,7 +50,7 @@ db.x('CREATE TABLE IF NOT EXISTS live_points(ts REAL PRIMARY KEY, value REAL NOT
 if 'loan' not in {r['name'] for r in db.q('PRAGMA table_info(live_points)')}:
     db.x('ALTER TABLE live_points ADD COLUMN loan REAL')     # the margin loan at that moment, for the Assets chart
 ALERT_DEFAULTS = {'monday_menu': True, 'margin': True, 'margin_threshold': 2000, 'big_move_pct': 5.0, 'doom': True, 'called_away': True,
-                  'weekly': True, 'news': True}
+                  'weekly': True, 'news': True, 'bands': True}
 STATE = {'started': time.time(), 'data_v': 1, 'quote_v': 0, 'model': None, 'model_key': None, 'model_at': 0, 'menu': None, 'menu_at': 0,
          'sync': {}, 'errors': [], 'seen': time.time()}
 JOB = {'running': False, 'step': '', 'error': None, 'done': False, 'waiting': False, 'skip': False}       # the first sync after linking a brokerage
@@ -104,6 +104,7 @@ def model(force=False, stale_ok=False):
         m = analytics.build(db, quotes_now())
         m['sync'] = STATE['sync']
         m['estimate'] = estimate.summary(m)
+        m['trades_options'] = bool(db.setting('trades_options', False))
         STATE['model'], STATE['model_key'], STATE['model_at'] = m, key, time.time()
         return m
 
@@ -125,7 +126,8 @@ def menu(force=False):
     back = buyback.active(db, m, m['today'], price_now) if m.get('sells_options') else []
     prices = analytics.Prices(db, set(watch) | {p['symbol'] for p in m['positions']} | {b['symbol'] for b in back})
     v = STATE.get('menu_v', 0)
-    built = MENU.build(m, q, prices, rules, back)
+    syms = set(watch) | {p['symbol'] for p in m['positions'] if p['class'] != 'Crypto' and not p['symbol'].endswith('-USD')}
+    built = MENU.build(m, q, prices, rules, back, bands=band_readings(syms, prices), band_test=band_test())
     if STATE.get('menu_v', 0) == v:                  # not when a buy-back answer came in while the chains were read
         STATE['menu'], STATE['menu_at'] = built, time.time()
     return built
@@ -160,6 +162,125 @@ def wheel_trades():
     if STATE.get('wheel_for') is not m:
         STATE['wheel'], STATE['wheel_for'] = wheel.build(db, m), m
     return STATE['wheel']
+
+
+# ---- Bollinger bands (fin/bands.py) --------------------------------------------------------------------------------
+def band_universe(m):
+    """The holdings the bands cover: stocks and funds, no coins. symbol -> is a fund."""
+    return {p['symbol']: p['class'] != 'Stock' for p in m['positions'] if p['class'] != 'Crypto' and not p['symbol'].endswith('-USD')}
+
+
+def band_test(wait=False):
+    """What each band setup has done on the stocks you hold (fin/bands.py test, daily closes since 2009). Worked out
+    again in its own thread once a week, or when a holding with history is new to it; wait: the first one now."""
+    t = db.setting('bands_test')
+    if STATE.get('bands_running'):
+        th = STATE.get('bands_thread')
+        if wait and t is None and th:
+            th.join(120)
+            return db.setting('bands_test')
+        return t
+    m = model(stale_ok=True)
+    have = {r['symbol'] for r in db.q('SELECT DISTINCT symbol FROM stock_daily')}
+    new = (set(band_universe(m)) & have) - set((t or {}).get('syms') or [])
+    if t and time.time() - (t.get('built') or 0) < 7 * 86400 and not new:
+        return t
+    STATE['bands_running'] = True
+
+    def run():
+        try:
+            series = {}
+            for sym, fund in band_universe(m).items():
+                d, c, a = stock.daily(db, sym)
+                if len(d) > bands.START + 30:
+                    series[sym] = (d, c, a, fund)
+            out = bands.test(series, m['today'])
+            out['built'], out['syms'] = time.time(), sorted(series)
+            db.set_setting('bands_test', out)
+            STATE['trades'] = None
+        except Exception as e:
+            log('band test:', e)
+        finally:
+            STATE['bands_running'] = False
+    if t is None and wait:
+        run()
+        return db.setting('bands_test')
+    STATE['bands_thread'] = threading.Thread(target=run, daemon=True)
+    STATE['bands_thread'].start()
+    return t
+
+
+def band_readings(syms, prices=None):
+    """Where each stock sits in its bands now: daily closes with the last regular-session price as its day's bar."""
+    prices = prices or analytics.Prices(db, syms)
+    q = sync.cached_quotes(db)
+    out = {}
+    for sym in syms:
+        b = prices.bars.get(sym)
+        if not b or not b[0]:
+            continue
+        qq = q.get(sym) or {}
+        live, day = qq.get('regularMarketPrice'), None
+        if live and qq.get('regularMarketTime'):
+            day = datetime.fromtimestamp(qq['regularMarketTime'], timezone.utc).date().isoformat()     # a session time is the same day in UTC
+        try:
+            r = bands.reading(b[0], b[1], b[2], live, day)
+        except Exception as e:
+            log(f'bands {sym}:', e)
+            continue
+        if r:
+            out[sym] = r
+    return out
+
+
+def trade_state(force=False):
+    """The Option trades page: holdings outside their bands now, each with how its kind of setup tested and a contract
+    to buy; the holdings closest to a band; and the test. Cached 10 minutes in the session, an hour otherwise."""
+    m = model(stale_ok=True)
+    if not m.get('trades_options'):
+        return {'on': False}
+    t = band_test(wait=True)
+    cached = STATE.get('trades')
+    max_age = 600 if market.session_now() == 'regular' else 3600
+    if cached and not force and time.time() - cached['at'] < max_age:
+        return cached['d']
+    uni = band_universe(m)
+    pos = {p['symbol']: p for p in m['positions']}
+    reads = band_readings(set(uni))
+    r = ((quotes_now().get('^IRX') or {}).get('regularMarketPrice') or 4.0) / 100
+    setups, near = [], []
+    for sym, rd in reads.items():
+        cls = 'fund' if uni[sym] else 'stock'
+        p = pos.get(sym) or {}
+        base = {'symbol': sym, 'name': p.get('name'), 'class': cls, 'weight': p.get('weight'),
+                **{k: rd[k] for k in ('price', 'mid', 'up', 'lo', 'pb', 'side', 'kind', 'days_out', 'quiet', 'uptrend', 'sma200', 'vol', 'live')}}
+        if not rd['side']:
+            if rd['pb'] >= 0.9 or rd['pb'] <= 0.1:
+                near.append(base)
+            continue
+        right = 'P' if rd['side'] == 'above' else 'C'
+        bt = ((t or {}).get('buy') or {}).get(cls) or {}
+        st = (bt.get('puts' if right == 'P' else 'calls') or {})
+        item = {**base, 'right': right, 'tested': st.get(rd['kind']), 'tested_all': st.get('all'), 'any_move': bt.get('move'),
+                'good': bands.good(st.get(rd['kind'])), 'record': (((t or {}).get('per') or {}).get(sym) or {}).get(rd['side']) or [],
+                'chart': rd['chart'], 'contract': None}
+        try:
+            item['contract'] = MENU.trade(sym, right, rd['price'], rd['mid'], r)
+        except Exception as e:
+            item['contract_error'] = str(e)[:80]
+        c = item['contract']
+        if c:
+            c['iv_ratio'] = c['iv'] / rd['vol'] if rd['vol'] else None
+        setups.append(item)
+    setups.sort(key=lambda x: (not x['good'], -((x['tested'] or {}).get('avg') or -9), -(x['weight'] or 0)))
+    near.sort(key=lambda x: -abs(x['pb'] - 0.5))
+    out = {'on': True, 'at': datetime.now().isoformat(timespec='seconds'), 'market': market.session_now(), 'setups': setups,
+           'near': near[:8], 'covered': len(reads), 'test': {k: v for k, v in (t or {}).items() if k != 'per'} if t else None,
+           'testing': bool(STATE.get('bands_running')), 'sells_options': bool(m.get('sells_options')),
+           'rules': {'hold': bands.HOLD, 'expiry': bands.EXPIRY, 'run': bands.RUN, 'iv_over': bands.IV_OVER, 'spread': bands.SPREAD,
+                     'cap': bands.CAP, 'delta': options.BAND_DELTA}}
+    STATE['trades'] = {'at': time.time(), 'd': out}
+    return out
 
 
 # ---- background market data ----------------------------------------------------------------------------------------
@@ -864,6 +985,26 @@ def alerts(m, session, et):
         if last and last['end'] >= (et.date() - timedelta(days=4)).isoformat():
             push.once(db, f"doom-end:{last['start']}", {'title': f"Doom cycle ended (peak {last.get('high') or last['peak']:.0f} on {(last.get('high_date') or last['peak_date'])[5:].replace('-', '/')})",
                       'body': 'Ten trading days in a row under 45. It is now in the list of past cycles.', 'url': '/doom', 'tag': 'doom'}, log=log)
+    # Bollinger band setups that tested well, from 3:30 (Eastern): the close decides a setup, so near it
+    if cfg.get('bands', True) and m.get('trades_options') and minutes >= 15 * 60 + 30:
+        try:
+            ts = trade_state()
+        except Exception as e:
+            log('band alerts:', e)
+            ts = {}
+        n = sum(1 for _ in db.q("SELECT key FROM push_sent WHERE key LIKE ?", (f'band:{today}:%',)))
+        for x in ts.get('setups') or ():
+            if n >= 3:
+                break
+            if not x['good'] or sent(f"band:{today}:{x['symbol']}:{x['side']}"):
+                continue
+            st = x['tested']
+            what = 'calls' if x['right'] == 'C' else 'puts'
+            push.once(db, f"band:{today}:{x['symbol']}:{x['side']}", {
+                'title': f"{x['symbol']} is {x['side']} its {'upper' if x['side'] == 'above' else 'lower'} band",
+                'body': f"Bought {what} on setups like this made {st['avg'] * 100:+.0f}% a trade on average in testing, and {st['won'] * 100:.0f}% made money. "
+                        f"Basis has a contract to look at.", 'url': '/trade', 'tag': 'band'}, log=log)
+            n += 1
     base = m['net_worth'] - m['day_change']
     if base > 0 and abs(m['day_change']) / base * 100 >= cfg['big_move_pct']:
         push.once(db, f'move:{today}', {'title': f"Portfolio {'down' if m['day_change'] < 0 else 'up'} {abs(m['day_change']) / base * 100:.1f}% today",
@@ -1258,7 +1399,7 @@ class H(BaseHTTPRequestHandler):
         if p != '/api/status':
             STATE['seen'] = time.time()                 # the launcher reads this to tell an open window from a closed one
         try:
-            if p == '/' or p in ('/positions', '/income', '/analysis', '/risk', '/options', '/activity', '/settings', '/market', '/doom', '/euphoria', '/assets', '/customize', '/stock', '/crystal', '/tax', '/briefing', '/week'):
+            if p == '/' or p in ('/positions', '/income', '/analysis', '/risk', '/options', '/activity', '/settings', '/market', '/doom', '/euphoria', '/assets', '/customize', '/stock', '/crystal', '/tax', '/briefing', '/week', '/trade'):
                 return self._file('index.html')
             if p == '/recover':
                 return self._file('recover.html')
@@ -1297,6 +1438,8 @@ class H(BaseHTTPRequestHandler):
                 return self._send(200, week_state(qs.get('week')))
             if p == '/api/sellfirst':
                 return self._send(200, sell_first(qs))
+            if p == '/api/trades':
+                return self._send(200, trade_state(force=qs.get('refresh') == '1'))
             if p == '/api/briefing/img':
                 try:
                     body, ctype = briefing.image(db, BRIEFING, qs.get('id') or '')
@@ -1819,7 +1962,7 @@ def post_action(p, b):
         return {'sent': n}
     if p == '/api/alerts':
         cur = {**ALERT_DEFAULTS, **(db.setting('alerts', {}) or {})}
-        for k in ('monday_menu', 'margin', 'called_away', 'weekly', 'news'):
+        for k in ('monday_menu', 'margin', 'called_away', 'weekly', 'news', 'bands'):
             if k in b:
                 cur[k] = bool(b[k])
         for k in ('margin_threshold', 'big_move_pct'):
@@ -1988,6 +2131,15 @@ def post_action(p, b):
         db.set_setting('sells_options', None if on is None else bool(on))
         db.log('selling options turned ' + ('on' if on else 'off'))
         bump()
+        return {'on': on}
+    if p == '/api/trades-options':
+        on = bool(b.get('on'))
+        db.set_setting('trades_options', on)
+        db.log('trading options turned ' + ('on' if on else 'off'))
+        STATE['trades'] = None
+        bump()
+        if on:
+            band_test()
         return {'on': on}
     raise ValueError('unknown action')
 

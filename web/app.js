@@ -90,7 +90,7 @@
   const ST = { model: null, page: 'home', range: 'All', mode: 'value', sort: ['value', -1], filter: '', acct: null,
                actFilter: { kind: '', symbol: '', account: '' }, menu: null, setup: null };
   const PAGES = { '/': 'home', '/positions': 'positions', '/options': 'options', '/income': 'income', '/analysis': 'analysis',
-                  '/risk': 'risk', '/activity': 'activity', '/settings': 'settings', '/market': 'market', '/doom': 'doom', '/euphoria': 'euphoria', '/assets': 'assets', '/customize': 'customize', '/stock': 'stock', '/crystal': 'crystal', '/tax': 'tax', '/briefing': 'briefing', '/week': 'week' };
+                  '/risk': 'risk', '/activity': 'activity', '/settings': 'settings', '/market': 'market', '/doom': 'doom', '/euphoria': 'euphoria', '/assets': 'assets', '/customize': 'customize', '/stock': 'stock', '/crystal': 'crystal', '/tax': 'tax', '/briefing': 'briefing', '/week': 'week', '/trade': 'trade' };
   const main = $('#main');
 
   function go(path, push = true) {
@@ -178,6 +178,7 @@
 
   function render() {
     const m = ST.model;
+    document.querySelectorAll('[data-page="trade"]').forEach((a) => { a.hidden = !(m && m.trades_options); });
     if (!m) {
       fill(main, ST.error
         ? h('div', { class: 'loadview' }, h('div', { class: 'ltext', text: 'Basis could not load your numbers' }), h('div', { class: 'lslow faint', text: ST.error }),
@@ -185,8 +186,8 @@
         : loadingView('Opening Basis', 'Working through your history. The first load after a start takes the longest; after that pages open at once.'));
       return;
     }
-    const fn = { home, positions, options, income, analysis, risk, activity, settings, market, doom: doomPage, euphoria: euphoriaPage, assets: assetsPage, customize: customizePage, stock: stockPage, crystal: crystalPage, tax: taxPage, briefing: briefingPage, week: weekPage }[ST.page] || home;
-    const page = h('div', { class: 'page' + (['market', 'analysis', 'income', 'options', 'tax', 'briefing', 'week'].includes(ST.page) ? ' mid-w' : '') });
+    const fn = { home, positions, options, income, analysis, risk, activity, settings, market, doom: doomPage, euphoria: euphoriaPage, assets: assetsPage, customize: customizePage, stock: stockPage, crystal: crystalPage, tax: taxPage, briefing: briefingPage, week: weekPage, trade: tradePage }[ST.page] || home;
+    const page = h('div', { class: 'page' + (['market', 'analysis', 'income', 'options', 'tax', 'briefing', 'week', 'trade'].includes(ST.page) ? ' mid-w' : '') });
     fill(main, page);
     desktopHooks();
     if (m.app && m.app.mode === 'desktop' && (!m.app.ready || ST.welcome) && ST.page !== 'customize') { welcomePage(page); return; }
@@ -279,7 +280,7 @@
   };
   const dayKeys = (dates) => dates.map((d) => Date.parse(d + 'T12:00:00Z') / 86400000);
   function lineChart(el, cfg) {
-    // cfg: {dates, series:[{name,color,values,dash,dot}], fmt, yfmt, height, marks:[{i, v, color}], extraTip(i)}
+    // cfg: {dates, series:[{name,color,values,dash,dot}], fmt, yfmt, height, marks:[{i, v, color}], areas:[{hi, lo, fill}], extraTip(i)}
     // cfg.sync {group, id, keys, tol, label(i) -> [name, value]}: hovering one chart of a group shows the same moment
     // (nearest key within tol) on the others, with their value in a tag at the top of the line
     // x axis: by default one step per point with calendar ticks from dates; or cfg.x (a number per point, e.g. unix
@@ -339,6 +340,13 @@
     for (const vb of cfg.vbands || []) {
       const x0 = vb.x0 != null ? xs(Math.max(d0, vb.x0)) : x(vb.i0), x1 = vb.x1 != null ? xs(Math.min(d1, vb.x1)) : x(vb.i1);
       svg.append(s('rect', { x: Math.min(x0, x1), y: padT, width: Math.max(1, Math.abs(x1 - x0)), height: plotB - padT, fill: vb.fill }));
+    }
+    for (const a of cfg.areas || []) {
+      // a band between two lines (cfg.areas [{hi, lo, fill}]), drawn wherever both have a value
+      let top = [], bot = [];
+      const flush = () => { if (top.length > 1) svg.append(s('path', { d: 'M' + top.join('L') + 'L' + bot.reverse().join('L') + 'Z', fill: a.fill })); top = []; bot = []; };
+      a.hi.forEach((v, i) => { if (isNum(v) && isNum(a.lo[i])) { top.push(`${x(i).toFixed(1)} ${y(v).toFixed(1)}`); bot.push(`${x(i).toFixed(1)} ${y(a.lo[i]).toFixed(1)}`); } else flush(); });
+      flush();
     }
     for (const b of cfg.bands || []) {
       const y0 = y(Math.min(b.hi, hi)), y1 = y(Math.max(b.lo, lo));
@@ -897,6 +905,16 @@
       'The sales that bring this account to a goal: a fall it can take before a margin call (everything falling together), a cushion over maintenance, a leverage, or an amount of cash. A sale pays down the loan by what it brings in, so your equity stays the same while the maintenance falls by the holding\u2019s rate: selling $\u20601,000 of a stock at 25% maintenance frees $\u2060250 of cushion, at 40% it frees $\u2060400.',
       'The order: the weakest-graded holdings first (F, then D, then C and the ungraded, then B, then A, from Stock analysis), and within a grade the sale that costs the least tax this year for each dollar of cushion it frees, then the higher maintenance rate. Each sale is priced on top of the ones before it, by working your return again, so losses that wipe out this year\u2019s gains come up as the saving they are. The lots are losses first, then long-term gains, then short-term gains.',
       'Shares that back a covered call are left out: sold, they would leave the call uncovered. The last sale is only as many shares as the goal needs.'],
+    'Option trades': [
+      'Bollinger bands are the 20-day average of a stock\u2019s closes with a band two standard deviations above and below it, so the bands widen when the stock swings and squeeze together when it goes quiet. On the stocks Basis follows, about 88% of daily closes since 2009 land inside them.',
+      'The idea: a stock that has already had a run and then jumps above its upper band tends to snap back, so buy a put; one that has already fallen and drops below its lower band tends to bounce, so buy a call. Not when it has been going sideways and jumps out of a quiet stretch: that is a breakout, not the trade. Sell at the middle band (the 20-day average) or after 10 trading days, whichever comes first; the most you can lose is what the option cost.',
+      'Only what you hold is covered: stocks and funds, no coins. Each setup is ranked by how its kind did on your holdings since 2010, never by the stock\u2019s own few past setups, which did not predict its next ones. Tested well means that kind made money on average with at least 45% of trades making money over 50 or more trades.'],
+    'How the strategy tested': [
+      'Every first close outside a band in the daily closes of what you hold, from 2010 on, worked out again each week. The option bought is at the money with 30 days to expiry, priced with Black-Scholes at 1.1 times the larger of the stock\u2019s 20 and 60-day volatility, 3% worse each way for the spread. It is sold at the first close back at the middle band, or after 10 trading days. One trade counts at most +400% in an average.',
+      'A run (or a drop) is a move of at least one of the stock\u2019s own 20-day standard deviations over the 20 days before. Quiet means the bands were in their narrowest fifth of the last 120 days the day before. Stock in 10 days is how far the stock itself went, against any 10 days on the same holdings.'],
+    'Bollinger band picks': [
+      'Closer strikes, for more premium, while a stock is outside its bands. A covered call at about 0.40 delta when the stock is above its upper band (not out of a quiet stretch); a cash-secured put at about 0.40 delta when a stock on your list is below its lower band and still over its 200-day average. Below the band in a downtrend there is no closer put: in testing those earned much less.',
+      'Each pick says how often a 0.40-delta weekly sold there was assigned in testing against other weeks, from your holdings\u2019 daily closes since 2010. It is an alternative to the other picks for the same shares, not more contracts.'],
     'Ways to pay less': [
       'Every move Basis can see that would make your tax smaller, each priced by working your return again with it done, at your own rates. Moves marked this year have a deadline: sales have to trade by December 31, IRA money is due by the April filing deadline. Could save this year counts the losses, the IRA (or the Saver\u2019s Credit) and a business plan done together, so nothing is counted twice. Moves for next year show what this year cost done the other way.',
       'Every number depends on the settings: with no income entered, Basis assumes your investing is all the income you have.'],
@@ -1976,6 +1994,17 @@
     return card('Overnight estimates',
       h('div', { class: 'sellsw' }, h('p', { class: 'dim', text: 'While stock prices are paused (8 PM to 4 AM Eastern, weekends and holidays), estimate each holding from S&P 500, Nasdaq-100 and Russell 2000 futures, Bitcoin and Ether, the way it has moved with them over the last year. Net worth, the margin buffer and the Live chart then move overnight, marked as an estimate until real prices are back.' }), sw));
   }
+  function tradeCard(m) {
+    const on = !!m.trades_options;
+    const sw = h('button', { type: 'button', class: 'acsw', role: 'switch', 'aria-checked': String(on), 'aria-label': 'I buy calls and puts to trade',
+      onclick: async (e) => {
+        const b = e.currentTarget; b.disabled = true; b.setAttribute('aria-checked', String(!on)); b.lastChild.textContent = on ? 'Off' : 'On';
+        try { await api('/api/trades-options', { json: { on: !on } }); ST.trades = null; await load(true); render(); }
+        catch (er) { b.disabled = false; b.setAttribute('aria-checked', String(on)); b.lastChild.textContent = on ? 'On' : 'Off'; alert(er.message); }
+      } }, h('i'), h('span', { text: on ? 'On' : 'Off' }));
+    return card('Trading options',
+      h('div', { class: 'sellsw' }, h('p', { class: 'dim', text: 'Turn this on if you buy calls and puts to trade (separate from selling them). An Option trades page then shows Bollinger band setups on what you hold: a call when one falls below its lower band, a put when one jumps above its upper band, each with how that kind of setup has tested on your stocks and a contract to buy.' }), sw));
+  }
   function sellCard(m) {
     return card('Selling options',
       h('div', { class: 'sellsw' }, h('p', { class: 'dim', text: 'Turn this on if you sell covered calls on lots of 100 shares or cash-secured puts with your cash. The Options page then adds a menu of contracts to sell each week and wheel trades (what shares a put assigned to you really made, start to finish), the Monday menu alert starts, and the premium you collect joins your income projection.' }), sellSwitch(m)));
@@ -2085,6 +2114,8 @@
       ...mn.notes.map((x) => h('div', { class: 'alert', style: 'margin:12px 0 0' }, icon(WARN_ICON), h('div', { text: x }))),
       ...group('Covered calls', 'a safe strike at or above your cost, and one near 0.28 delta', mn.calls),
       ...group('Cash-secured puts at support', 'at or under a swing low or the 50 or 200-day average', mn.puts),
+      ...(mn.bands ? [h('div', { class: 'osub' }, h('h3', {}, 'Bollinger band picks', helpIcon('Bollinger band picks')), h('em', { text: 'closer strikes, more risk: a call above the upper band, a put below the lower one' })),
+        mn.bands.length ? h('div', { class: 'opt-table' }, table(cols, mn.bands)) : h('p', { class: 'dim', style: 'margin:0;font-size:13.5px', text: 'Nothing on the menu is outside its bands right now.' })] : []),
       ...(longCalls.length ? group('30-45 day calls', 'instead of weeklies, on your biggest holdings', longCalls) : []),
       ...(collars.length ? group('Hedge a big holding (collar)', 'sell a call, buy a put: a floor and a cap', collars, table([
         { label: 'Stock', get: (r) => h('div', {}, h('span', { class: 'sym', text: r.symbol }), fsub(shortDate(r.expiry))) },
@@ -4385,7 +4416,7 @@
     const about = h('div', { class: 'card about' }, h('div', { class: 'loading', text: 'Loading' }));
 
     // settings first, then accounts, then the data behind them
-    const optCards = [sellCard(m), m.sells_options ? rules : null, estCard(m)];      // the selling switch, its rules while it is on
+    const optCards = [sellCard(m), m.sells_options ? rules : null, tradeCard(m), estCard(m)];      // the selling switch, its rules while it is on
     const col = (...k) => h('div', { class: 'grid' }, ...k.filter(Boolean));
     const sect = (id, title, ...kids) => h('section', { class: 'setsec', id: 'set-' + id }, title ? h('h2', { class: 'section-title', text: title }) : null, ...kids);
     const jumps = h('nav', { class: 'chips setjump', 'aria-label': 'Sections' }, [['settings', 'Settings'], ['accounts', 'Accounts'], ['data', 'Your data'], ['about', 'About']].map(([k, l]) =>
@@ -4494,6 +4525,7 @@
         chk('monday_menu', ST.model && ST.model.sells_options ? 'The options menu, Monday at 9:45 (Eastern), on its own when the weekly review is off' : 'The options menu, Monday at 9:45 (Eastern)'),
         chk('news', 'Big news on your 10 largest holdings (earnings, guidance, deals, lawsuits, rating changes, big moves)'),
         ST.model && ST.model.sells_options ? chk('called_away', 'Shares called away (asks if you want them back)') : null,
+        ST.model && ST.model.trades_options ? chk('bands', 'Bollinger band setups that tested well, from 3:30 (Eastern)') : null,
         h('div', { class: 'line' }, chk('margin', 'Margin cushion under'), thr),
         h('div', { class: 'line' }, h('span', { style: 'font-size:14px', text: 'A day up or down more than' }), mv, h('span', { style: 'font-size:14px', text: '%' }))),
       d.macro.length ? h('p', { class: 'note', text: 'Coming Fed meetings (the menu warns that week): ' + d.macro.filter((x) => x.label === 'FOMC decision').map((x) => shortDate(x.d)).join(', ') + '. CPI and jobs days go in the rules box.' }) : null);
@@ -5381,6 +5413,151 @@
       m.sells_options ? h('p', { class: 'wkfoot' }, h('a', { class: 'btn', href: '/options', text: 'This week’s options menu' })) : null);
   }
 
+  // ---- option trades: Bollinger band setups on what you hold (fin/bands.py). On with Trading options in Data and
+  // settings, separate from Selling options. Each setup shows how its kind tested on your stocks and a contract to buy.
+  const BAND_KIND = { above: { run: 'after a run', quiet: 'out of a quiet stretch', plain: '' }, below: { run: 'after a drop', quiet: 'out of a quiet stretch', plain: '' } };
+  const bandWhere = (x) => `${x.side === 'above' ? 'Above its upper band' : 'Below its lower band'}${BAND_KIND[x.side][x.kind] ? ' ' + BAND_KIND[x.side][x.kind] : ''}`;
+  const cnt = (v) => (isNum(v) ? Math.round(v).toLocaleString('en-US') : '-');      // a count, never hidden
+  const ivWord = (r) => (!isNum(r) ? '' : r <= 1.1 ? 'cheap' : r <= 1.35 ? 'fair' : 'rich');
+  function bandChart(x, height) {
+    const c = x.chart, box = h('div', { class: 'chart bandchart' });
+    const out = c.close.map((v, i) => (isNum(c.up[i]) && (v > c.up[i] || v < c.lo[i]) ? i : -1)).filter((i) => i >= 0);
+    requestAnimationFrame(() => lineChart(box, { dates: c.dates, height: height || 230, label: `${x.symbol} with its Bollinger bands`,
+      series: [{ name: 'Upper band', color: 'var(--s-band)', values: c.up, width: 1.25 }, { name: 'Lower band', color: 'var(--s-band)', values: c.lo, width: 1.25 },
+        { name: '20-day average', color: 'var(--s-ref)', values: c.mid, dash: true }, { name: x.symbol, color: 'var(--s-blue)', values: c.close }],
+      areas: [{ hi: c.up, lo: c.lo, fill: 'var(--band-fill)' }], marks: out.map((i) => ({ i, v: c.close[i], color: 'var(--gold)', r: 3.5 })),
+      fmt: (v) => price(v), yfmt: (v, step) => price(v, Math.min(2, stepDec(step))), titleFmt: (dd) => longDate(dd) }));
+    return h('div', {}, h('div', { class: 'legend' }, h('span', {}, mkKey('var(--s-blue)'), x.symbol),
+      h('span', {}, h('i', { class: 'dash', style: 'background:repeating-linear-gradient(90deg, var(--s-ref) 0 4px, transparent 4px 7px)' }), '20-day average'),
+      h('span', {}, h('i', { class: 'box', style: 'background:var(--band-key)' }), 'Bands, 2 standard deviations'), h('span', {}, mkKey('var(--gold)', true), 'Closed outside')), box);
+  }
+  function tradeTested(x) {
+    const st = x.tested, what = x.right === 'C' ? 'calls' : 'puts', on = x.class === 'fund' ? 'your funds' : 'your stocks';
+    if (!st || !st.n) return 'Too few setups like this on ' + on + ' to test.';
+    return `${cnt(st.n)} setups like this on ${on} since 2010: bought ${what} made ${spct(st.avg, 1)} a trade on average, ${pct(st.won, 0)} made money, `
+      + `and ${pct(st.back, 0)} got back to the middle band within 10 trading days.`;
+  }
+  function setupCard(x) {
+    const c = x.contract, right = x.right === 'C' ? 'call' : 'put';
+    const kv = (a, v, cls) => h('div', { class: 'kv' }, h('span', { text: a }), h('span', { class: cls || '', text: v }));
+    const band = x.side === 'above' ? x.up : x.lo;
+    const notes = [];
+    if (x.kind === 'quiet') notes.push('Out of a quiet stretch: the bands had squeezed together, so this is more a breakout than a stretch. The idea says that is not the trade.');
+    if (x.kind === 'plain') notes.push(`No ${x.side === 'above' ? 'run' : 'drop'} before it: the idea wants a stock that had already moved, then ${x.side === 'above' ? 'jumped above' : 'fell below'} the band.`);
+    if (!x.good && x.tested && x.tested.n >= 50) notes.push(`Not a good deal on the numbers: setups like this ${x.tested.avg < 0 ? 'lost money on average' : 'made money less than 45% of the time'} in testing.`);
+    const plan = c ? h('div', { class: 'tsplan' },
+      kv('Buy', `${price(c.strike)} ${right}, ${shortDate(c.expiry)} (${c.days} days)`),
+      kv('Price', `${price(c.premium)} a share (${c.premium_kind}), ${money(c.cost, 0)} a contract`),
+      kv('Implied volatility', `${pct(c.iv, 0)}${isNum(c.iv_ratio) ? `, ${c.iv_ratio.toFixed(2)}x its recent moves (${ivWord(c.iv_ratio)})` : ''}`),
+      kv('Sell', `at the middle band (${price(x.mid)}) or on ${shortDate(c.stop)}`),
+      kv('If it gets there in a week', `about ${money(c.at_target, 0)} (${spct(c.at_target / c.cost - 1, 0)})`, tone(c.at_target - c.cost)),
+      kv(`If it hasn’t moved by ${shortDate(c.stop)}`, `about ${money(c.at_stop, 0)} (${spct(c.at_stop / c.cost - 1, 0)})`, tone(c.at_stop - c.cost)),
+      kv('Most you can lose', money(c.cost, 0)))
+      : h('p', { class: 'dim', style: 'font-size:13.5px', text: x.contract_error ? `No option chain: ${x.contract_error}` : 'No contract 3 to 6 weeks out with a price to buy at.' });
+    const rec = (x.record || []).slice().reverse();
+    return h('div', { class: 'card tsetup' + (x.good ? ' good' : '') },
+      h('div', { class: 'tshead' },
+        h('div', {}, h('button', { class: 'linkbtn sym', text: x.symbol, onclick: () => openSymbol(x.symbol) }), h('span', { class: 'name', text: x.name || '' })),
+        h('span', { class: 'tag ' + (x.good ? 'good' : x.tested && x.tested.n >= 50 ? 'bad' : ''), text: x.good ? 'Tested well' : x.tested && x.tested.n >= 50 ? 'Tested poorly' : 'Not enough to test' })),
+      h('p', { class: 'tswhere' }, h('b', { text: bandWhere(x) }),
+        `: ${price(x.price)} against a ${x.side === 'above' ? 'top' : 'bottom'} of ${price(band)}. ${x.days_out > 1 ? `Outside ${x.days_out} trading days in a row.` : 'Its first day outside.'}${x.live ? '' : ' (last close)'}`),
+      h('div', { class: 'tsbody' }, bandChart(x),
+        h('div', {}, h('div', { class: 'tsk' }, x.right === 'C' ? 'Buy a call' : 'Buy a put'), plan)),
+      h('p', { class: 'tstest' }, tradeTested(x)),
+      ...notes.map((t) => h('p', { class: 'tsnote', text: t })),
+      rec.length ? h('div', { class: 'tsrec' }, h('span', { class: 'faint', text: `Its last ${rec.length} ${x.side === 'above' ? 'closes above the upper band' : 'closes below the lower band'}, what the option did:` }),
+        ...rec.map((r) => h('span', { class: 'chipline ' + tone(r.opt), text: `${shortDate(r.d)} ${spct(r.opt, 0)}` }))) : null);
+  }
+  function bandTestTable(t) {
+    const part = (cls, on) => {
+      const b = (t.buy || {})[cls] || {}, rows = [];
+      for (const [right, label] of [['calls', 'Calls below the lower band'], ['puts', 'Puts above the upper band']]) {
+        const g = b[right] || {};
+        for (const [k, name] of [['run', right === 'calls' ? 'after a drop' : 'after a run'], ['plain', 'no move before it'], ['quiet', 'out of a quiet stretch'], ['all', 'every one']]) {
+          const st = g[k];
+          if (st && st.n) rows.push({ label, name, st, all: k === 'all' });
+        }
+      }
+      if (!rows.length) return [];
+      const cols = [
+        { label: 'Setup', get: (r) => h('div', { class: r.all ? 'faint' : '' }, h('span', { text: r.label + ', ' }), h('b', { class: 'tsname', text: r.name })) },
+        { label: 'Trades', r: true, get: (r) => cnt(r.st.n) },
+        { label: 'Made money', r: true, get: (r) => pct(r.st.won, 0) },
+        { label: 'Average', r: true, cls: (r) => tone(r.st.avg), get: (r) => spct(r.st.avg, 1) },
+        { label: 'Middle band in 10 days', r: true, get: (r) => pct(r.st.back, 0) },
+        { label: 'Stock in 10 days', r: true, get: (r) => spct(r.st.move, 1) }];
+      return [h('div', { class: 'osub' }, h('h3', { text: on }), h('em', { text: isNum(b.move) ? `any 10 trading days: ${spct(b.move, 1)}` : '' })),
+        h('div', { class: 'opt-table tlwide' }, table(cols, rows, { sort: false })),
+        h('div', { class: 'tlrows' }, rows.map((r) => h('div', { class: 'tlrow' }, h('div', { class: 'tltop' },
+          h('div', {}, h('div', { text: `${r.label}, ${r.name}` }), fsub(`${cnt(r.st.n)} trades, ${pct(r.st.back, 0)} back to the middle in 10 days, stock ${spct(r.st.move, 1)}`)),
+          h('div', { class: 'tlnum' }, h('b', { class: tone(r.st.avg), text: spct(r.st.avg, 1) }), h('span', { text: `${pct(r.st.won, 0)} made money` }))))))];
+    };
+    return h('div', {}, ...part('stock', 'Your stocks'), ...part('fund', 'Your funds'));
+  }
+  function sellTestTable(t) {
+    const s = ((t.sell || {}).stock) || {}, k = '0.40';
+    const line = (right, grp, label) => { const a = ((s[right] || {})[grp] || {})[k], b = ((s[right] || {}).normal || {})[k]; return a && b ? { label, a, b } : null; };
+    const rows = [line('C', 'above_run', 'Covered call, above the upper band after a run'), line('C', 'above', 'Covered call, above the upper band, no run'),
+      line('C', 'below_up', 'Covered call, below the lower band, over the 200-day average'), line('P', 'below_up', 'Put, below the lower band, over the 200-day average'),
+      line('P', 'below_down', 'Put, below the lower band, under the 200-day average'), line('P', 'above_run', 'Put, above the upper band after a run')].filter(Boolean);
+    if (!rows.length) return null;
+    const cols = [{ label: 'Weekly sale at 0.40 delta', get: (r) => r.label },
+      { label: 'Assigned', r: true, get: (r) => h('div', {}, h('div', { text: pct(r.a.assigned, 0) }), fsub(`other weeks ${pct(r.b.assigned, 0)}`)) },
+      { label: 'Kept per $100 a week', r: true, get: (r) => h('div', {}, h('div', { class: tone(r.a.earned), text: price(r.a.earned) }), fsub(`other weeks ${price(r.b.earned)}`)) }];
+    return h('div', {}, h('div', { class: 'opt-table tlwide' }, table(cols, rows, { sort: false })),
+      h('div', { class: 'tlrows' }, rows.map((r) => h('div', { class: 'tlrow' }, h('div', { class: 'tltop' },
+        h('div', {}, h('div', { text: r.label }), fsub(`other weeks: assigned ${pct(r.b.assigned, 0)}, kept ${price(r.b.earned)}`)),
+        h('div', { class: 'tlnum' }, h('b', { text: `${pct(r.a.assigned, 0)} assigned` }), h('span', { text: `kept ${price(r.a.earned)}` })))))));
+  }
+  async function tradePage(page, m) {
+    const body = h('div', {}, h('div', { class: 'loading', text: 'Reading the bands and the option chains' }));
+    const btn = h('button', { class: 'btn', text: 'Refresh', onclick: async (e) => { e.target.disabled = true; e.target.textContent = 'Fetching'; ST.trades = await api('/api/trades?refresh=1').catch((er) => ({ error: er.message })); render(); } });
+    page.append(h('div', { class: 'head' }, h('div', {}, h('h1', {}, 'Option trades', helpIcon('Option trades')),
+      h('p', { class: 'sub', text: 'Bollinger band setups on what you hold: a call when one falls below its lower band, a put when one jumps above its upper band. Each shows how that kind of setup has tested on your stocks, and a contract to buy.' })),
+      m.trades_options ? btn : null), body);
+    if (!m.trades_options) {
+      fill(body, h('section', { class: 'block' }, tradeCard(m)));
+      return;
+    }
+    const d = ST.trades || await api('/api/trades').catch((e) => ({ error: e.message }));
+    if (ST.page !== 'trade' || !body.isConnected) return;
+    if (d.error) { fill(body, h('div', { class: 'alert bad', text: d.error })); return; }
+    ST.trades = d;
+    setTimeout(() => { if (ST.trades === d) ST.trades = null; }, 5 * 60 * 1000);
+    const t = d.test, good = d.setups.filter((x) => x.good), poor = d.setups.filter((x) => !x.good);
+    const head = (b, right) => (((t || {}).buy || {}).stock || {})[right] || {};
+    const runC = head(t, 'calls').run, runP = head(t, 'puts').run;
+    const tiles = h('div', { class: 'grid g4' },
+      tile('Outside a band now', cnt(d.setups.length), '', `of ${cnt(d.covered)} holdings with prices`),
+      tile('Tested well now', cnt(good.length), good.length ? 'up' : '', good.length ? good.map((x) => x.symbol).join(', ') : 'none today'),
+      tile('Calls after a drop', runC ? spct(runC.avg, 1) : '-', runC ? tone(runC.avg) : '', runC ? `a trade on average, ${pct(runC.won, 0)} made money` : 'testing'),
+      tile('Puts after a run', runP ? spct(runP.avg, 1) : '-', runP ? tone(runP.avg) : '', runP ? `a trade on average, ${pct(runP.won, 0)} made money` : 'testing'));
+    const nearRows = d.near.length ? h('div', { class: 'rows' }, d.near.map((x) => h('div', { class: 'row click', onclick: () => openSymbol(x.symbol) },
+      h('div', { class: 'l' }, h('div', { class: 'sym', text: x.symbol }), h('div', { class: 'name', text: x.name || '' })),
+      h('div', { class: 'r' }, h('div', { text: price(x.price) }), fsub(x.pb >= 0.5 ? `${pct(x.up / x.price - 1, 1)} under its upper band` : `${pct(1 - x.lo / x.price, 1)} over its lower band`)))))
+      : h('p', { class: 'dim', style: 'margin:0;font-size:13.5px', text: 'Nothing is close to a band.' });
+    const setups = d.setups.length ? [
+      good.length ? h('div', { class: 'osub' }, h('h3', { text: 'Tested well' }), h('em', { text: 'setups whose kind made money in testing' })) : null,
+      ...good.map(setupCard),
+      poor.length ? h('div', { class: 'osub' }, h('h3', { text: good.length ? 'Also outside a band' : 'Outside a band now' }), h('em', { text: 'shown with how they tested, not recommended' })) : null,
+      ...poor.map(setupCard)]
+      : [card('Nothing outside its bands', h('p', { class: 'dim', style: 'margin:0 0 4px;font-size:13.5px', text: 'A setup shows here when a stock or fund you hold moves outside its bands. Closest now:' }), nearRows)];
+    const notes = [
+      `How it was tested: every first close outside a band in the daily closes of the stocks and funds you hold, ${t ? `${t.from ? t.from.slice(0, 4) : '2010'} to now (${cnt(t.setups)} setups)` : 'since 2010'}. The option is at the money with ${d.rules.expiry} days to expiry, priced with Black-Scholes at ${d.rules.iv_over}x the stock’s recent volatility, ${Math.round(d.rules.spread * 100)}% worse each way for the spread. It is sold at the first close back at the middle band, or after ${d.rules.hold} trading days.`,
+      'The stocks are the ones you hold now, which mostly went up: that flatters calls and hurts puts. A stock’s own past setups did not predict its next ones (the first half of each stock’s setups against the second: no link), so the ranking goes by the kind of setup, not the stock.',
+      'Real option prices differ from the model: implied volatility jumps after big drops (calls cost more than tested) and often eases after rallies. The contract above uses the live ask and its own volatility.'];
+    fill(body, tiles,
+      h('section', { class: 'block' }, ...setups),
+      d.setups.length && d.near.length ? h('section', { class: 'block' }, card('Close to a band', nearRows)) : null,
+      h('section', { class: 'block' }, h('div', { class: 'card' }, ht('How the strategy tested', 'How the strategy tested'),
+        t ? bandTestTable(t) : h('p', { class: 'dim', text: d.testing ? 'Testing on your holdings now (a few seconds). Refresh to see it.' : 'No test yet.' }),
+        ...notes.map((x) => h('p', { class: 'note', text: x })))),
+      t && d.sells_options ? h('section', { class: 'block' }, h('div', { class: 'card' }, ht('Selling with the bands', 'Bollinger band picks'), sellTestTable(t),
+        h('p', { class: 'note', text: 'Weekly options on your stocks at 0.40 delta, held 5 trading days, priced like the trades above. Kept is the premium less what the option cost at expiry, per $100 of stock. The options menu offers these as Bollinger band picks.' }),
+        h('div', { class: 'cardfoot' }, h('a', { class: 'btn small', href: '/options', text: 'This week’s options menu' })))) : null,
+      h('p', { class: 'note', style: 'margin-top:14px', text: `Built ${new Date(d.at).toLocaleString()}. Bands: the 20-day average of closes, 2 standard deviations each way, with today’s price as today’s close while the market is open. Not advice: a bought option can lose all it cost.` }));
+  }
+
   // ---- symbol sheet -------------------------------------------------------------------------------------------
   const sheet = $('#sheet'), back = $('#sheetBack');
   function closeSheet() { sheet.hidden = true; back.hidden = true; hideTip(); }
@@ -5393,7 +5570,7 @@
   }
   function openMore() {
     openSheet(h('h2', { text: 'More' }), h('div', { class: 'more-list' },
-      [['/briefing', 'Briefing'], ['/week', 'Weekly review'], ['/analysis', 'Analysis'], ['/market', 'Market'], ['/risk', 'Margin'], ['/tax', 'Taxes'], ['/assets', 'Assets dashboard'], ['/doom', 'Doom dashboard'], ['/euphoria', 'Euphoria dashboard'], ['/stock', 'Stock analysis'], ['/crystal', 'Crystal Ball'], ['/activity', 'Activity'], ['/settings', 'Data and settings'], ['/customize', 'Customize']].map(([href, t]) => h('a', { href, text: t }))));
+      [['/briefing', 'Briefing'], ['/week', 'Weekly review'], ...(ST.model && ST.model.trades_options ? [['/trade', 'Option trades']] : []), ['/analysis', 'Analysis'], ['/market', 'Market'], ['/risk', 'Margin'], ['/tax', 'Taxes'], ['/assets', 'Assets dashboard'], ['/doom', 'Doom dashboard'], ['/euphoria', 'Euphoria dashboard'], ['/stock', 'Stock analysis'], ['/crystal', 'Crystal Ball'], ['/activity', 'Activity'], ['/settings', 'Data and settings'], ['/customize', 'Customize']].map(([href, t]) => h('a', { href, text: t }))));
   }
   async function openSymbol(sym) {
     openSheet(h('div', { class: 'loading', text: 'Loading ' + sym }));
