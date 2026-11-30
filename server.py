@@ -22,7 +22,7 @@ sys.path.insert(0, HERE)
 from fin import paths  # noqa: E402
 
 paths.ensure()
-from fin import agent, analytics, buyback, congress, crystal, dip, doom, estimate, euphoria, imports, intraday, m2, macro, market, moves, options, push, reconcile, snaptrade, stock, sync, tax, update, valuation, warchest, wheel  # noqa: E402
+from fin import agent, analytics, briefing, buyback, congress, crystal, dip, doom, estimate, euphoria, imports, intraday, m2, macro, market, moves, options, push, reconcile, snaptrade, stock, sync, tax, update, valuation, warchest, wheel  # noqa: E402
 from fin.db import DB  # noqa: E402
 
 DESKTOP = paths.MODE == 'desktop'
@@ -428,6 +428,44 @@ def start_crystal_refresh():
     threading.Thread(target=run, daemon=True).start()
 
 
+BRIEFING = os.path.join(DATA, 'briefing')
+briefing.IMG_DIR = BRIEFING
+
+
+def start_briefing_refresh():
+    """The Briefing's news (fin/briefing.py) in its own thread."""
+    if STATE.get('briefing_running'):
+        return
+    STATE['briefing_running'] = True
+    STATE['briefing_at'] = time.time()
+
+    def run():
+        try:
+            briefing.refresh(db, model(stale_ok=True), sync.YH, log=log)
+        except Exception as e:
+            log('briefing:', e)
+        finally:
+            STATE['briefing_running'] = False
+    threading.Thread(target=run, daemon=True).start()
+
+
+def briefing_state():
+    """The Briefing page: the indexes (two minutes old at most) and the ranked news; a pull starts when the last is an
+    hour old."""
+    q = STATE.get('brief_q')
+    if not q or time.time() - q[0] > 120:
+        try:
+            q = STATE['brief_q'] = (time.time(), sync.YH.quotes([s for s, _ in briefing.INDEXES]))
+        except Exception as e:
+            log('briefing quotes:', e)
+            q = q or (0, {})
+    d = briefing.build(db, model(stale_ok=True), q[1])
+    if time.time() - (d.get('updated') or 0) > 3600:
+        start_briefing_refresh()
+    d['running'] = bool(STATE.get('briefing_running'))
+    return d
+
+
 def crystal_state(m):
     d = STATE.get('crystal')
     if d is None and os.path.exists(os.path.join(CRYSTAL, 'cm.json')):
@@ -570,6 +608,10 @@ def worker():
             if now - STATE.get('crystal_at', 0) > 3600 and os.path.exists(os.path.join(CRYSTAL, 'cm.json')):
                 STATE['crystal_at'] = now
                 start_crystal_refresh()
+            # Briefing: once it has been opened, the news every 3 hours (a pull also starts when the page is opened an hour on)
+            last_brief = max(STATE.get('briefing_at', 0), (db.setting('briefing', {}) or {}).get('at') or 0)
+            if db.setting('briefing') and now - last_brief > briefing.EVERY:
+                start_briefing_refresh()
             # stock analysis: holdings, watch list and recent look-ups (each part only when it is stale) in its own thread
             if now - STATE.get('stock_at', 0) > 3600:
                 STATE['stock_at'] = now
@@ -1025,11 +1067,12 @@ class H(BaseHTTPRequestHandler):
         self.send_response(code)
         self.send_header('Content-Type', ctype)
         self.send_header('Content-Length', str(len(body)))
-        self.send_header('Cache-Control', 'no-store')
+        extra = dict(extra or {})
+        self.send_header('Cache-Control', extra.pop('Cache-Control', 'no-store'))
         self.send_header('X-Content-Type-Options', 'nosniff')
         self.send_header('Referrer-Policy', 'no-referrer')
         self.send_header('Content-Security-Policy', CSP)
-        for k, v in (extra or {}).items():
+        for k, v in extra.items():
             self.send_header(k, v)
         self.end_headers()
         self.wfile.write(body)
@@ -1066,7 +1109,7 @@ class H(BaseHTTPRequestHandler):
         if p != '/api/status':
             STATE['seen'] = time.time()                 # the launcher reads this to tell an open window from a closed one
         try:
-            if p == '/' or p in ('/positions', '/income', '/analysis', '/risk', '/options', '/activity', '/settings', '/market', '/doom', '/euphoria', '/assets', '/customize', '/stock', '/crystal', '/tax'):
+            if p == '/' or p in ('/positions', '/income', '/analysis', '/risk', '/options', '/activity', '/settings', '/market', '/doom', '/euphoria', '/assets', '/customize', '/stock', '/crystal', '/tax', '/briefing'):
                 return self._file('index.html')
             if p == '/recover':
                 return self._file('recover.html')
@@ -1099,6 +1142,14 @@ class H(BaseHTTPRequestHandler):
                 return self._send(200, wheel_trades())
             if p == '/api/buyback':
                 return self._send(200, buyback_state(model(stale_ok=True)))
+            if p == '/api/briefing':
+                return self._send(200, briefing_state())
+            if p == '/api/briefing/img':
+                try:
+                    body, ctype = briefing.image(db, BRIEFING, qs.get('id') or '')
+                except Exception:
+                    return self._err(404, 'no picture')
+                return self._send(200, body, ctype, {'Cache-Control': 'private, max-age=604800'})
             if p == '/api/tax':
                 y = qs.get('year')
                 return self._send(200, tax.build(db, model(stale_ok=True), year=int(y) if y and y.isdigit() else None))
@@ -1776,6 +1827,9 @@ def post_action(p, b):
     if p == '/api/tax':
         tax.save(db, b)
         return {'ok': True}
+    if p == '/api/briefing':
+        start_briefing_refresh()
+        return {'ok': True, 'running': True}
     if p == '/api/sells-options':
         on = b.get('on')
         db.set_setting('sells_options', None if on is None else bool(on))

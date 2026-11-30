@@ -90,7 +90,7 @@
   const ST = { model: null, page: 'home', range: 'All', mode: 'value', sort: ['value', -1], filter: '', acct: null,
                actFilter: { kind: '', symbol: '', account: '' }, menu: null, setup: null };
   const PAGES = { '/': 'home', '/positions': 'positions', '/options': 'options', '/income': 'income', '/analysis': 'analysis',
-                  '/risk': 'risk', '/activity': 'activity', '/settings': 'settings', '/market': 'market', '/doom': 'doom', '/euphoria': 'euphoria', '/assets': 'assets', '/customize': 'customize', '/stock': 'stock', '/crystal': 'crystal', '/tax': 'tax' };
+                  '/risk': 'risk', '/activity': 'activity', '/settings': 'settings', '/market': 'market', '/doom': 'doom', '/euphoria': 'euphoria', '/assets': 'assets', '/customize': 'customize', '/stock': 'stock', '/crystal': 'crystal', '/tax': 'tax', '/briefing': 'briefing' };
   const main = $('#main');
 
   function go(path, push = true) {
@@ -185,8 +185,8 @@
         : loadingView('Opening Basis', 'Working through your history. The first load after a start takes the longest; after that pages open at once.'));
       return;
     }
-    const fn = { home, positions, options, income, analysis, risk, activity, settings, market, doom: doomPage, euphoria: euphoriaPage, assets: assetsPage, customize: customizePage, stock: stockPage, crystal: crystalPage, tax: taxPage }[ST.page] || home;
-    const page = h('div', { class: 'page' + (['market', 'analysis', 'income', 'options', 'tax'].includes(ST.page) ? ' mid-w' : '') });
+    const fn = { home, positions, options, income, analysis, risk, activity, settings, market, doom: doomPage, euphoria: euphoriaPage, assets: assetsPage, customize: customizePage, stock: stockPage, crystal: crystalPage, tax: taxPage, briefing: briefingPage }[ST.page] || home;
+    const page = h('div', { class: 'page' + (['market', 'analysis', 'income', 'options', 'tax', 'briefing'].includes(ST.page) ? ' mid-w' : '') });
     fill(main, page);
     desktopHooks();
     if (m.app && m.app.mode === 'desktop' && (!m.app.ready || ST.welcome) && ST.page !== 'customize') { welcomePage(page); return; }
@@ -882,6 +882,12 @@
       'This year\u2019s tax on your investing, worked out from what your brokers report and updated as they do. It counts taxable accounts only: an IRA, Roth or HSA is left out. Sales use each lot\u2019s cost first in, first out, short-term when held a year or less. Options: a sold contract that expired or was bought back is a short-term gain or loss; premium on an assigned one is already in the shares\u2019 cost or sale. Index options (SPX, XSP, NDX, XND, RUT, VIX) are 60% long-term, 40% short-term. Coins are outside the wash sale rule.',
       'The return adds your wages, business profit and other income from the settings, with self-employment tax (half of it deducted) and the 20% business income deduction (QBI). It takes the standard deduction or your itemized total (margin interest counts there, as investment interest), and from 2026 up to $\u20601,000 of cash given to charity without itemizing ($\u20602,000 joint). It limits a net capital loss to $\u20603,000 a year ($\u20601,500 filing separately) and carries the rest, taxes long-term gains and qualified dividends at 0%, 15% or 20% on top of your ordinary income, adds the 3.8% Net Investment Income Tax over $\u2060200,000 ($\u2060250,000 joint), and takes off the foreign tax credit and the Saver\u2019s Credit. Your investing adds is the bill minus the bill on everything else alone.',
       'Federal figures are the IRS\u2019s own: Rev. Proc. 2024-40 and Notice 2024-80 for 2025, Rev. Proc. 2025-32 and Notice 2025-67 for 2026, with the changes made in 2025. New Jersey and Alabama use their own schedules; any other state is a flat rate you enter. Your 1099s are the record: this is an estimate, not tax advice.'],
+    'Briefing': [
+      'The week\u2019s news on the market and on what you own, pulled every few hours from free sources: Yahoo Finance, Google News, Nasdaq and Seeking Alpha for each of your holdings, and CNBC, the Wall Street Journal, MarketWatch, Investing.com, Nasdaq and Google News for the market. No keys and no account. Every story opens the publisher\u2019s own page.',
+      'The market shows the biggest subject of the last three days (most often the day\u2019s move) and a second or third only when it comes close, so the same story is never there three times. Stories that say the same thing are one card, with the other outlets that ran it listed.'],
+    'Latest on your positions': [
+      'Ranked by significance and by the size of the holding. Significance is what happened (earnings, guidance, a deal, a lawsuit, an analyst\u2019s upgrade or downgrade, a big move) against round-ups, lists, fund filings and law-firm ads that only mention the stock, raised for the bigger outlets, for a story many outlets ran, and for the stock\u2019s move that day. It is squared, so a real event on a small holding beats filler on a big one; the holding\u2019s share of your portfolio counts to the 0.7 power, so on an even match the bigger holding wins by a long shot. Newer counts more, halving every two and a half days.',
+      'Funds that hold the whole market are left out (their news is the market\u2019s). After two stories on one stock, the next ones move down the list, so one name doesn\u2019t fill the page; pick a stock above the list to see all of its stories.'],
     'Ways to pay less': [
       'Every move Basis can see that would make your tax smaller, each priced by working your return again with it done, at your own rates. Moves marked this year have a deadline: sales have to trade by December 31, IRA money is due by the April filing deadline. Could save this year counts the losses, the IRA (or the Saver\u2019s Credit) and a business plan done together, so nothing is counted twice. Moves for next year show what this year cost done the other way.',
       'Every number depends on the settings: with no income entered, Basis assumes your investing is all the income you have.'],
@@ -5108,6 +5114,65 @@
       : h('p', { class: 'dim', style: 'margin:0', text: 'Nothing sold in taxable accounts this year.' }));
   }
 
+  // ---- briefing (fin/briefing.py): the week's news on the market and on what you hold, ranked ------------------------
+  const bfAgo = (ts) => { const s = Date.now() / 1000 - ts; return s < 3600 ? `${Math.max(1, Math.round(s / 60))} min ago` : s < 86400 ? `${Math.round(s / 3600)} h ago` : s < 7 * 86400 ? new Date(ts * 1000).toLocaleDateString('en-US', { weekday: 'long' }) : shortDate(new Date(ts * 1000).toISOString().slice(0, 10)); };
+  const BF_BAD = new Set(['Downgrade', 'Legal', 'Bankruptcy', 'Short report', 'Layoffs', 'Offering']);
+  function bfImg(x, cls) {
+    const box = h('div', { class: 'bfimg ' + (cls || '') });
+    const img = h('img', { src: '/api/briefing/img?id=' + x.id, alt: '', loading: 'lazy', decoding: 'async' });
+    img.addEventListener('error', () => { img.remove(); box.classList.add('none'); box.append(h('span', { text: x.symbol || x.source || '' })); });
+    box.append(img);
+    return box;
+  }
+  function bfMeta(x) {
+    return h('div', { class: 'bfmeta' }, h('b', { text: x.source || '' }), h('span', { text: bfAgo(x.at) }),
+      x.also && x.also.length ? h('span', { text: `also ${x.also.slice(0, 2).join(', ')}${x.also.length > 2 ? ` and ${x.also.length - 2} more` : ''}` }) : null);
+  }
+  function bfLink(x, cls, ...kids) { return h('a', { class: cls, href: x.url, target: '_blank', rel: 'noopener noreferrer' }, ...kids); }
+  async function briefingPage(page) {
+    const body = h('div', {}, h('div', { class: 'loading', text: 'Gathering the news' }));
+    const stamp = h('span', { class: 'faint bfstamp' });
+    const again = h('button', { class: 'btn small', text: 'Refresh', onclick: async () => { again.disabled = true; stamp.textContent = 'Pulling every source'; try { await api('/api/briefing', { json: { refresh: true } }); } catch (e) { /* shown below */ } setTimeout(show, 4000); } });
+    page.append(h('div', { class: 'head' }, h('div', {}, h('h1', {}, 'Briefing', helpIcon('Briefing')),
+      h('p', { class: 'sub', text: 'What is moving the market and what you own this week, ranked by how much it matters and how much of your money it touches.' })),
+      h('div', { class: 'bfhead' }, stamp, again)), body);
+    let filter = null, shown = 24, timer = null;
+    async function show() {
+      clearTimeout(timer);
+      const d = await api('/api/briefing').catch((e) => ({ error: e.message }));
+      if (!body.isConnected) return;
+      if (d.error) { fill(body, h('div', { class: 'alert bad', text: d.error })); return; }
+      again.disabled = !!d.running;
+      stamp.textContent = d.running ? 'Pulling every source' : d.updated ? `Updated ${bfAgo(d.updated)}, from ${d.sources} feeds` : '';
+      if (d.running) timer = setTimeout(show, 6000);
+      if (!d.market.length && !d.positions.length) {
+        fill(body, h('div', { class: 'card bfempty' }, h('p', { text: d.running ? 'Pulling this week’s news from every source for the first time. It takes about a minute.' : 'No news yet. Press Refresh to pull it.' })));
+        return;
+      }
+      const draw = () => {
+        const list = filter ? d.positions.filter((x) => x.symbol === filter) : d.positions;
+        fill(body,
+          d.indexes.length ? h('div', { class: 'bfidx' }, d.indexes.map((q) => h('div', {}, h('span', { text: q.name }),
+            h('b', { text: q.symbol === '^TNX' ? `${q.price.toFixed(2)}%` : q.symbol === '^VIX' ? q.price.toFixed(2) : ['CL=F', 'BTC-USD'].includes(q.symbol) ? price(q.price, q.symbol === 'CL=F' ? 2 : 0) : q.price.toLocaleString('en-US', { maximumFractionDigits: 0 }) }),
+            q.change != null ? h('em', { class: tone(q.change), text: spct(q.change / 100, 2) }) : null))) : null,
+          d.market.length ? h('section', { class: 'bfsec' }, h('h2', { class: 'bfh2', text: 'The market' }),
+            bfLink(d.market[0], 'bfhero', bfImg(d.market[0], 'wide'), h('div', { class: 'bftext' }, bfMeta(d.market[0]), h('h3', { text: d.market[0].title }), h('p', { text: d.market[0].excerpt }))),
+            d.market.length > 1 ? h('div', { class: 'bfpair' }, d.market.slice(1).map((x) => bfLink(x, 'bfcard', bfImg(x, 'wide'), h('div', { class: 'bftext' }, bfMeta(x), h('h3', { text: x.title }), h('p', { text: x.excerpt }))))) : null) : null,
+          h('section', { class: 'bfsec' }, h('div', { class: 'bfsechead' }, h('h2', { class: 'bfh2', text: 'Latest on your positions' }), helpIcon('Latest on your positions')),
+            d.tickers.length > 1 ? h('div', { class: 'chips bfchips' }, h('button', { class: 'chip' + (filter ? '' : ' on'), text: 'All', onclick: () => { filter = null; shown = 24; draw(); } }),
+              d.tickers.map((t) => h('button', { class: 'chip' + (filter === t.symbol ? ' on' : ''), text: `${t.symbol} ${t.n}`, onclick: () => { filter = t.symbol; draw(); } }))) : null,
+            list.length ? h('div', { class: 'bflist' }, list.slice(0, filter ? list.length : shown).map((x) => bfLink(x, 'bfrow', bfImg(x, 'thumb'), h('div', { class: 'bftext' },
+              h('div', { class: 'bftags' }, h('span', { class: 'sym', text: x.symbol }), h('span', { class: 'bfpos', text: `your #${x.rank} holding, ${pct(x.share, 1)}` }),
+                x.label !== 'News' ? h('span', { class: 'bftag ' + (BF_BAD.has(x.label) ? 'down' : ''), text: x.label }) : null,
+                x.move != null && Math.abs(x.move) >= 0.005 ? h('span', { class: 'bfmove ' + tone(x.move), text: `${spct(x.move, 1)} that day` }) : null),
+              h('h3', { text: x.title }), h('p', { text: x.excerpt }), bfMeta(x))))) : h('p', { class: 'dim', text: 'Nothing on your holdings yet.' }),
+            !filter && list.length > shown ? h('button', { class: 'btn morerows', text: `Show ${Math.min(24, list.length - shown)} more`, onclick: () => { shown += 24; draw(); } }) : null));
+      };
+      draw();
+    }
+    await show();
+  }
+
   // ---- symbol sheet -------------------------------------------------------------------------------------------
   const sheet = $('#sheet'), back = $('#sheetBack');
   function closeSheet() { sheet.hidden = true; back.hidden = true; hideTip(); }
@@ -5120,7 +5185,7 @@
   }
   function openMore() {
     openSheet(h('h2', { text: 'More' }), h('div', { class: 'more-list' },
-      [['/analysis', 'Analysis'], ['/market', 'Market'], ['/risk', 'Margin'], ['/tax', 'Taxes'], ['/assets', 'Assets dashboard'], ['/doom', 'Doom dashboard'], ['/euphoria', 'Euphoria dashboard'], ['/stock', 'Stock analysis'], ['/crystal', 'Crystal Ball'], ['/activity', 'Activity'], ['/settings', 'Data and settings'], ['/customize', 'Customize']].map(([href, t]) => h('a', { href, text: t }))));
+      [['/briefing', 'Briefing'], ['/analysis', 'Analysis'], ['/market', 'Market'], ['/risk', 'Margin'], ['/tax', 'Taxes'], ['/assets', 'Assets dashboard'], ['/doom', 'Doom dashboard'], ['/euphoria', 'Euphoria dashboard'], ['/stock', 'Stock analysis'], ['/crystal', 'Crystal Ball'], ['/activity', 'Activity'], ['/settings', 'Data and settings'], ['/customize', 'Customize']].map(([href, t]) => h('a', { href, text: t }))));
   }
   async function openSymbol(sym) {
     openSheet(h('div', { class: 'loading', text: 'Loading ' + sym }));

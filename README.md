@@ -62,6 +62,8 @@ folder yourself.
   counted as one trade until they are sold. When a covered call is about to take your shares it pitches rolls, and
   once it has, it asks whether you want them back and pitches cash-secured puts on that stock each week until they
   are. Every put is sized to what an account can secure.
+- Briefing: the week's news on the market and on what you own, from free sources, ranked by how much each story
+  matters and how much of your money it touches, every story with its picture and opening lines.
 - Taxes: this year's federal and state tax on your investing, live from your brokers' activity (gains lot by lot,
   options, wash sales, dividends, the safe harbor), and every move that lowers it, priced at your rates: losses to
   take, gains to take at 0%, IRA and business retirement plans, and the deadline for each.

@@ -32,6 +32,7 @@ data in the background.
 | `fin/estimate.py` | Overnight estimates: each holding's model against index futures, Bitcoin and Ether, and its estimated price while stock prices are paused |
 | `fin/options.py` | The weekly options menu |
 | `fin/buyback.py` | Covered calls: in-the-money calls near expiry (keep or let go), call-aways and the once-only question, each stock's buy-back plan, wash sale windows, the record |
+| `fin/briefing.py` | Briefing: news from free feeds for the market and each holding, stories matched to holdings, pictures and opening lines from the article pages (kept on disk and served by Basis), significance, clustering and the ranking by significance and holding size |
 | `fin/tax.py` | Taxes: the year's gains, options, wash sales, dividends and interest from the accounts, the federal and state return (self-employment, QBI, IRA, investment interest, credits), the safe harbor, and the plan: every move that lowers the bill, priced by working the return again |
 | `fin/wheel.py` | Wheel trades: an assigned put, the contracts sold on its shares and the shares themselves, as one trade; the Selling options switch |
 | `fin/doom.py` | The Doom score, its cycles, each day's highest and lowest reading |

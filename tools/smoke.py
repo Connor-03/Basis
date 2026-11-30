@@ -455,6 +455,48 @@ def tax_math():
     shutil.rmtree(folder, ignore_errors=True)
 
 
+def briefing_math():
+    """The Briefing's ranking, offline: what a headline is, who it is about, and the order (the bigger holding wins an
+    even match; three stories on the day's move are one)."""
+    import tempfile
+    from fin import db as fdb, briefing as bf
+    ok(bf.significance('Intel beats estimates as data center sales jump')[0] == 'Earnings'
+       and bf.significance('Micron: 3.9x Earnings Is Insane', None, 'Seeking Alpha')[1] < 0.3
+       and bf.significance('INTC SHAREHOLDER NOTICE: Investors with Substantial Losses Have Opportunity to Lead Class Action')[0] == 'Law firm ad'
+       and bf.significance('Vanguard Group Inc. raises its stake in Intel Corporation')[0] == 'Fund filing',
+       'an earnings beat is earnings; an opinion piece, a law-firm ad and a fund filing are not news')
+    nm = bf.names([{'symbol': 'INTC', 'name': 'Intel Corporation'}, {'symbol': 'MSTR', 'name': 'Strategy Inc.'}])
+    ok(bf._mentions('Intel shares jump on foundry deal', nm['INTC']) and not bf._mentions('Artificial intelligence spending soars', nm['INTC'])
+       and not bf._mentions('A strategy for the holidays', nm['MSTR']) and bf._mentions('MicroStrategy buys more bitcoin', nm['MSTR'])
+       and bf._mentions('Strategy (MSTR) adds bitcoin', nm['MSTR']), 'a headline names a holding by its ticker or its name, never by a common word')
+    ok(bf._lines('By Jane Doe Nov 30 (Reuters) - Intel on Monday named a new chief financial officer, the company said in a statement.')
+       .startswith('Intel on Monday') and bf._public('Buys Back $227 Million') == 'Buys Back $\u2060227 Million',
+       "the wire's byline comes off the opening lines, and a headline's dollar figures stay visible with amounts hidden")
+    folder = tempfile.mkdtemp(prefix='basis-brief-')
+    d = fdb.DB(os.path.join(folder, 'b.db'))
+    bf.init(d)
+    now = time.time()
+
+    def story(i, title, about, src='Reuters', hours=3, market=0):
+        d.x('INSERT INTO news(id, url, title, source, at, excerpt, image, tickers, about, market, done, seen) VALUES(?,?,?,?,?,?,?,?,?,?,1,?)',
+            (f'{i:020x}', f'https://example.com/{i}', title, src, now - hours * 3600, 'An opening paragraph long enough to say what happened in the story.',
+             'https://example.com/p.jpg', '[]', json.dumps(about), market, now))
+    story(1, 'Applied Digital beats estimates as revenue jumps', ['APLD'])
+    story(2, 'Intel beats estimates as foundry revenue jumps', ['INTC'])
+    story(3, 'Is Intel stock a buy now? 3 reasons to own it forever', ['INTC'], src='Motley Fool')
+    story(4, 'Stocks rise as tech rallies, S&P 500 closes higher', [], market=1)
+    story(5, 'Wall Street climbs as chip stocks rebound; Nasdaq gains', [], src='CNBC', market=1)
+    story(6, 'Dow, S&P 500 and Nasdaq edge higher in a quiet session', [], src='MarketWatch', market=1)
+    model = {'positions': [{'symbol': 'INTC', 'name': 'Intel Corporation', 'value': 50000, 'type': 'Stock'},
+                           {'symbol': 'APLD', 'name': 'Applied Digital', 'value': 2000, 'type': 'Stock'},
+                           {'symbol': 'VOO', 'name': 'Vanguard S&P 500 ETF', 'value': 30000, 'type': 'ETF'}]}
+    b = bf.build(d, model, {})
+    order = [x['symbol'] + ':' + x['label'] for x in b['positions']]
+    ok(order == ['INTC:Earnings', 'APLD:Earnings'], f'two earnings reports: Intel, the bigger holding, first; the opinion piece is left out ({order})')
+    ok(len(b['market']) == 1 and len(b['market'][0]['also']) == 2, "three stories on the day's move are one market story, the other outlets listed")
+    shutil.rmtree(folder, ignore_errors=True)
+
+
 def main():
     estimates()
     stocks()
@@ -462,6 +504,7 @@ def main():
     crystal_math()
     buyback_math()
     tax_math()
+    briefing_math()
     stage = os.path.abspath(sys.argv[sys.argv.index('--stage') + 1]) if '--stage' in sys.argv else None
     if not stage:                                       # no built files handed over: build them now
         from tools import build_release
@@ -522,7 +565,7 @@ def main():
         ok(all(not a['gaps']['shares'] for a in m['accounts']), 'share counts match the broker')
         types = {p.get('type') for p in m['positions']}
         ok('Bitcoin & Equivalents' in types and 'Crypto & Equivalents' in types, 'Bitcoin and crypto are grouped on their own')
-        for p in ('/api/setup', '/api/snaptrade', '/api/agent', '/api/update', '/api/doom?brief=1', '/api/euphoria?brief=1', '/api/dip', '/api/activity', '/api/stocks', '/api/crystal', '/api/buyback', '/api/tax'):
+        for p in ('/api/setup', '/api/snaptrade', '/api/agent', '/api/update', '/api/doom?brief=1', '/api/euphoria?brief=1', '/api/dip', '/api/activity', '/api/stocks', '/api/crystal', '/api/buyback', '/api/tax', '/api/briefing'):
             ok(call(p, timeout=120)[0] == 200, f'{p} answers')
         ok(call('/api/congress', timeout=60)[0] == 200, '/api/congress answers')
         code, st = call('/api/stock?s=VOO', timeout=120)
