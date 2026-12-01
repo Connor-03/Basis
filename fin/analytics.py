@@ -1547,13 +1547,15 @@ def _grades(perf, divers, margin, costs, value):
     g = {}
     if perf.get('ready') and perf['bench'].get('VOO'):
         diff = perf['annual'] - perf['bench']['VOO']['annual']
-        span = 'a year' if perf['years'] >= 1 else f"since {perf['start']}"
+        d0 = date.fromisoformat(perf['start'])
+        since = f"{d0.month}/{d0.day}/{d0:%y}"
+        per = ' a year' if perf['years'] >= 1 else ''           # yearly once there is a year, so 'since' names the start
         g['performance'] = {'grade': _grade(diff, [0.05, 0, -0.05, -0.10]), 'value': diff,
-                            'label': 'Return vs VOO', 'text': f"{diff * 100:+.1f} points vs VOO {span}"}
+                            'label': 'Return vs VOO', 'text': f"{diff * 100:+.1f} points{per} vs VOO since {since}"}
         if perf['bench'].get('M2'):
             d2 = perf['annual'] - perf['bench']['M2']['annual']
             g['m2'] = {'grade': _grade(d2, [0.10, 0.05, 0, -0.05]), 'value': d2, 'label': 'Return vs M2',
-                       'text': f"{d2 * 100:+.1f} points vs M2 {span}"}
+                       'text': f"{d2 * 100:+.1f} points{per} vs M2 since {since}"}
         s = perf['stats'].get('sharpe')
         g['risk_adjusted'] = {'grade': _grade(s, [1.5, 1.0, 0.5, 0]), 'value': s, 'label': 'Risk-adjusted',
                               'text': f"Sharpe {s:.2f}" if s is not None else 'Needs 20+ days'}

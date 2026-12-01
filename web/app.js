@@ -5435,7 +5435,7 @@
     const tiles = h('div', { class: 'grid g6' },
       tile('Your return', spct(d.ret, 1), tone(d.ret), CENSOR ? 'after money in and out' : `${smoney(d.gain, 0)} after money in and out`),
       d.bench.map((b) => tile(b.label, spct(b.ret, 1), tone(b.ret), CENSOR || !isNum(b.gain) ? vs(b) : `${smoney(b.gain, 0)} on your money`)),
-      tile('M2', isNum(d.m2) ? spct(d.m2, 2) : '-', '', !isNum(d.m2) ? 'no reading' : CENSOR || !isNum(d.m2_gain) ? vs({ ret: d.m2 }) : `${smoney(d.m2_gain, 0)} just to keep up`),
+      tile('M2 fund (Hypothetical)', isNum(d.m2) ? spct(d.m2, 2) : '-', '', !isNum(d.m2) ? 'no reading' : CENSOR || !isNum(d.m2_gain) ? vs({ ret: d.m2 }) : `${smoney(d.m2_gain, 0)} just to keep up`),
       d.days.length > 1 ? tile('Best day', spct(best.ret, 1), tone(best.ret), `${wkDay(best.d)} ${shortDate(best.d)}`) : null,
       d.days.length > 1 ? tile('Worst day', spct(worst.ret, 1), tone(worst.ret), `${wkDay(worst.d)} ${shortDate(worst.d)}`) : null);
 
@@ -5676,7 +5676,7 @@
         h('div', { class: 'wkpnums' },
           h('div', {}, h('span', { text: 'You' }), h('b', { class: tone(d.ret), text: spct(d.ret, 1) }), h('em', { class: tone(d.gain), text: CENSOR ? '' : smoney(d.gain, 0) })),
           ...d.bench.map((b) => h('div', {}, h('span', { text: b.label }), h('b', { class: tone(b.ret), text: spct(b.ret, 1) }), h('em', { text: CENSOR ? '' : `same money ${smoney(b.gain, 0)}` }))),
-          isNum(d.m2) ? h('div', {}, h('span', { text: 'M2' }), h('b', { text: spct(d.m2, 2) }), h('em', { text: CENSOR || !isNum(d.m2_gain) ? '' : `to keep up ${smoney(d.m2_gain, 0)}` })) : null),
+          isNum(d.m2) ? h('div', {}, h('span', { text: 'M2 fund (Hypothetical)' }), h('b', { text: spct(d.m2, 2) }), h('em', { text: CENSOR || !isNum(d.m2_gain) ? '' : `to keep up ${smoney(d.m2_gain, 0)}` })) : null),
         h('p', { class: 'wkpline', text: (voo && !CENSOR ? (voo.beat >= 0 ? `You made ${money(voo.beat, 0)} more than the same money in the S&P 500. ` : `The same money in the S&P 500 would have made ${money(-voo.beat, 0)} more. `) : '')
           + (big ? `Moved it most: ${big}.` : '') }),
         h('a', { class: 'btn small primary', href: '/week?week=' + d.week, onclick: () => seen(d.week), text: 'Open the weekly review' })));
