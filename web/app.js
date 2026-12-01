@@ -5695,12 +5695,16 @@
         const mean = rs.reduce((a, b) => a + b, 0) / (rs.length || 1), sd = Math.sqrt(rs.reduce((a, b) => a + (b - mean) ** 2, 0) / (rs.length || 1));
         return { ret: g - 1, ann: yrs >= 1 ? g ** (1 / yrs) - 1 : g - 1, worst, vol: sd * Math.sqrt(252) }; };
       const rowsM = [['You', metr((i) => R.you[i]), series[0].values], ['The mix', metr((i) => mixR[i - i0]), series[1].values], ['All in VOO', metr((i) => R.voo[i]), series[2].values], ['An M2 fund (Hypothetical)', metr((i) => R.m2[i]), series[3].values]];
-      fill(stats, h('div', { class: 'opt-table' }, table([
+      const fall = (v) => (v && Math.abs(v) < 0.01 ? pct(v, 1) : pct(v, 0));
+      fill(stats, h('div', { class: 'opt-table tlwide' }, table([
         { label: '', get: (r) => h('b', { text: r[0] }) },
         { label: yrs >= 1 ? 'A year' : 'Return', r: true, cls: (r) => tone(r[1].ann), get: (r) => spct(r[1].ann, 1) },
-        { label: 'Worst fall', r: true, get: (r) => pct(r[1].worst, 0) },
+        { label: 'Worst fall', r: true, get: (r) => fall(r[1].worst) },
         { label: 'Swings (volatility)', r: true, get: (r) => pct(r[1].vol, 0) },
         { label: 'Your money now', r: true, get: (r) => money(r[2][r[2].length - 1], 0) }], rowsM, { sort: false })),
+        h('div', { class: 'tlrows' }, rowsM.map((r) => h('div', { class: 'tlrow' }, h('div', { class: 'tltop' },
+          h('div', {}, h('div', { text: r[0] }), fsub(`worst fall ${fall(r[1].worst)}, swings ${pct(r[1].vol, 0)}${CENSOR ? '' : `, now ${money(r[2][r[2].length - 1], 0)}`}`)),
+          h('div', { class: 'tlnum' }, h('b', { class: tone(r[1].ann), text: spct(r[1].ann, 1) }), h('span', { text: yrs >= 1 ? 'a year' : 'return' })))))),
         h('p', { class: 'note', text: `From ${shortDate(dates[i0])}${st.btc > 0 && firstBtc === i0 ? ' (the first Bitcoin price Basis has)' : ''}. "You" is your whole portfolio as it really went, leverage included; the mix moves the shares above out of it. Your money: what you had at the start and every deposit since, grown each way. Past returns, not a forecast.` }));
     }
     requestAnimationFrame(draw);
