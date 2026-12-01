@@ -1831,6 +1831,16 @@ def post_action(p, b):
         return {'ok': True}
     if p == '/api/maintenance':
         aid = int(b['account_id'])
+        # the rates first, so a total entered with them calibrates only what is still without a rate
+        overrides = db.setting('maintenance', {}) or {}
+        for sym, pct in (b.get('overrides') or {}).items():
+            sym = sym.strip().upper()
+            if pct in (None, ''):
+                overrides.pop(sym, None)
+            else:
+                overrides[sym] = max(0.0, min(100.0, float(pct)))
+        db.set_setting('maintenance', overrides)
+        bump()
         known = _num(b.get('requirement'))
         if known:
             m = model(force=True)
@@ -1843,16 +1853,17 @@ def post_action(p, b):
                 free = mg['requirement'] - fixed
                 scale = max(0.2, min(4.0, cur * (known - fixed) / free)) if free > 0 and known > fixed else cur
                 db.x('UPDATE accounts SET maint_scale=?, maint_note=? WHERE id=?',
-                     (round(scale, 4), f"Scaled so {_mdy(date.today())} matches the ${known:,.0f} maintenance you entered.", aid))
-        overrides = db.setting('maintenance', {}) or {}
-        for sym, pct in (b.get('overrides') or {}).items():
-            sym = sym.strip().upper()
-            if pct in (None, ''):
-                overrides.pop(sym, None)
-            else:
-                overrides[sym] = max(0.0, min(100.0, float(pct)))
-        db.set_setting('maintenance', overrides)
-        return {'ok': True}
+                     (round(scale, 4), f"Holdings with the broker's own rate use it; the rest are scaled so {_mdy(date.today())} matches the ${known:,.0f} maintenance you entered.", aid))
+                bump()
+        elif b.get('overrides'):
+            # every holding has the broker's own rate now: nothing is left for an old calibration to stretch
+            m = model(force=True)
+            name = db.one('SELECT name FROM accounts WHERE id=?', (aid,))['name']
+            mg = next((x for x in m['margin'] if x['account'] == name), None)
+            if mg and not any(r['why'] not in ('short put held as cash', 'your rate', 'long option') for r in mg['rows']):
+                db.x("UPDATE accounts SET maint_scale=NULL, maint_note='' WHERE id=?", (aid,))
+                bump()
+        return {'ok': True, 'rates': len(overrides)}
     if p == '/api/agent':
         cfg = db.setting('agent', {}) or {}
         new = dict(cfg)

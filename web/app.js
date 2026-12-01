@@ -4392,12 +4392,28 @@
 
     // maintenance overrides
     const ov = sd.maintenance;
+    const marginAccts = sd.accounts.filter((a) => a.margin);
     const ovIn = h('input', { type: 'text', value: Object.entries(ov).map(([k, v]) => `${k}=${v}`).join(', '), placeholder: 'MSTR=100, SMCI=50', style: 'flex:1;min-width:240px' });
-    const maint = card('Margin rates per stock', h('p', { class: 'dim', style: 'font-size:13.5px;margin-top:0', text: 'Your broker shows each stock’s maintenance rate on its page. Enter the ones you know as SYMBOL=percent; the rest use the estimate.' }),
-      h('div', { class: 'line', style: 'display:flex;gap:8px;flex-wrap:wrap' }, ovIn, h('button', { class: 'btn', text: 'Save', onclick: async () => {
+    const pasteIn = h('textarea', { rows: 5, placeholder: 'Paste the positions table from your broker’s margin screen (on Robinhood: Account, Margin, Positions). Basis reads each symbol and its maintenance ratio.', style: 'width:100%;font-family:var(--mono);font-size:12.5px' });
+    const pasteMsg = h('div', { class: 'msg' });
+    const pasteAcct = marginAccts.length > 1 ? h('select', {}, marginAccts.map((a) => h('option', { value: a.id, text: a.name }))) : null;
+    const maint = card('Margin rates per stock', h('p', { class: 'dim', style: 'font-size:13.5px;margin-top:0', text: 'Your broker sets a maintenance rate for each stock (25% for most, more for volatile ones, 100% for some it will not lend on). Paste its margin table below, or enter rates as SYMBOL=percent. Holdings without one use 25%, scaled so the total matches what your broker shows if you have entered that.' }),
+      h('div', { class: 'form' }, pasteIn, pasteAcct ? h('label', { class: 'f' }, 'Account', pasteAcct) : null,
+        h('div', { style: 'display:flex;gap:12px;align-items:center;flex-wrap:wrap' }, h('button', { class: 'btn primary', text: 'Read the table', onclick: async () => {
+          const got = marginTable(pasteIn.value);
+          const n = Object.keys(got.rates).length;
+          if (!n) { pasteMsg.textContent = 'No rates found. Copy the whole table, symbols and the Maint ratio column included.'; return; }
+          try {
+            const aid = pasteAcct ? +pasteAcct.value : (marginAccts[0] || sd.accounts[0]).id;
+            await api('/api/maintenance', { json: { account_id: aid, overrides: got.rates, requirement: got.total } });
+            pasteMsg.textContent = `Saved ${n} rate${n === 1 ? '' : 's'}` + (got.total ? ', and the total requirement to calibrate the rest.' : '.');
+            pasteIn.value = ''; await refresh();
+          } catch (e) { pasteMsg.textContent = e.message; }
+        } }), pasteMsg)),
+      h('div', { class: 'line', style: 'display:flex;gap:8px;flex-wrap:wrap;margin-top:14px' }, ovIn, h('button', { class: 'btn', text: 'Save', onclick: async () => {
         const o = {}; for (const part of ovIn.value.split(',')) { const [k, v] = part.split('='); if (k && k.trim()) o[k.trim().toUpperCase()] = v == null ? '' : v.trim(); }
         for (const k of Object.keys(ov)) if (!(k in o)) o[k] = '';
-        await api('/api/maintenance', { json: { account_id: sd.accounts[0].id, overrides: o } }); await refresh();
+        await api('/api/maintenance', { json: { account_id: (marginAccts[0] || sd.accounts[0]).id, overrides: o } }); await refresh();
       } })));
 
     // which stocks count with Bitcoin or crypto in "By type" and the sector lists
@@ -4572,6 +4588,29 @@
     if (d.error) { fill(body, h('div', { class: 'alert bad', text: d.error })); return; }
     if (d.symbol !== sym) history.replaceState({}, '', '/stock?s=' + encodeURIComponent(d.symbol));
     stockDetail(body, d);
+  }
+
+  // A broker's margin positions table, pasted as text: each symbol, then its share count, then its maintenance ratio
+  // ("25%"). A row of several positions (shares with a covered call) shows "-": its rate is its requirement over its
+  // value. Robinhood's copy wraps each cell in a link; the link is dropped. "Total maint requirement" is kept to
+  // calibrate holdings the table leaves out.
+  function marginTable(text) {
+    const cash = (t) => { const v = parseFloat(String(t).replace(/[$,\s]/g, '')); return Number.isFinite(v) ? v : null; };
+    const lines = String(text || '').replace(/\[([^\]]*)\]\([^)]*\)/g, '$1').split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !/^(buy|sell)$/i.test(l));
+    const rates = {}; let total = null;
+    for (let i = 0; i < lines.length; i++) {
+      if (/^total maint(enance)? requirement/i.test(lines[i])) { const v = cash((lines[i].match(/\$[\d,.]+/) || [lines[i + 1]])[0]); if (v) total = v; continue; }
+      if (!/^[A-Z][A-Z0-9.\-]{0,9}$/.test(lines[i]) || !/^[\d,.]+\s+(shares?|positions?)$/i.test(lines[i + 1] || '')) continue;
+      const sym = lines[i], cell = lines[i + 2] || '';
+      const pct = cell.match(/^(\d+(\.\d+)?)%$/);
+      if (pct) rates[sym] = +pct[1];
+      else if (/^[-\u2013]$/.test(cell)) {
+        const req = cash(lines[i + 3]), val = cash(lines[i + 5]);
+        if (req && val > 0) rates[sym] = Math.round((req / val) * 1000) / 10;
+      }
+      i += 2;
+    }
+    return { rates, total };
   }
 
   // Crystal Ball: the Bitcoin cycle guide (fin/crystal.py), drawn by the same script as bitcoin.connoraherne.com/crystal-ball
