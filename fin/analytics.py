@@ -1606,6 +1606,11 @@ def _grades(perf, divers, margin, costs, value):
         c = costs['ttm_total'] / value
         g['costs'] = {'grade': _grade(c, [0.005, 0.015, 0.03, 0.05], reverse=True), 'value': c, 'label': 'Cost drag',
                       'text': f"{c * 100:.1f}% of value in interest and fees"}
+    return regrade(g)
+
+
+def regrade(g):
+    """The overall grade (and GPA) of a set of report card items."""
     pts = {'A': 4, 'B': 3, 'C': 2, 'D': 1, 'F': 0}
     gs = [pts[x['grade']] for x in g.values() if x.get('grade')]
     overall = None

@@ -331,7 +331,7 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent); ou
 .ptable em { font-style: normal; color: var(--faint); font-size: 11.5px; text-align: right; }
 .ptable b { font-weight: 500; text-align: right; }
 .ptable .pl { font-family: var(--sans); font-size: 12px; color: var(--dim); }
-.hstats { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); border-left: 1px solid var(--line-soft); }
+.hstats { display: grid; grid-template-columns: repeat(var(--hs-n, 5), minmax(0, 1fr)); border-left: 1px solid var(--line-soft); }    /* 3 with margin off */
 .hstat { padding: 2px 16px; border-right: 1px solid var(--line-soft); display: flex; flex-direction: column; justify-content: center; min-width: 0; }
 .hstat:last-child { border-right: 0; }
 .hstat .v { font-family: var(--mono); font-size: 21px; font-weight: 600; margin-top: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -1338,3 +1338,12 @@ a.btn { text-decoration: none; }
   .wnhead h2 { font-size: 26px; }
   .wngrid { grid-template-columns: 1fr; }
 }
+
+/* Margin setup in Data and settings: what Basis reads from the broker (ticked) and what it still needs */
+.msteps { display: grid; gap: 10px; margin-top: 14px; }
+.mstep { display: grid; grid-template-columns: 22px minmax(0, 1fr); gap: 10px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--card); }
+.mstep > i { width: 20px; height: 20px; border-radius: 50%; border: 1.5px solid var(--warn); display: grid; place-items: center; font: 600 12px/1 var(--sans); font-style: normal; color: var(--night); margin-top: 1px; }
+.mstep.done > i { border-color: var(--up); background: var(--up); }
+.mstep b { font-size: 14px; color: var(--text); }
+.mstep p { margin: 3px 0 8px; color: var(--body); font-size: 13px; line-height: 1.5; }
+.macct { display: flex; flex-wrap: wrap; gap: 6px 16px; font-size: 13.5px; }

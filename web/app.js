@@ -224,6 +224,7 @@
     document.querySelectorAll('[data-page="trade"]').forEach((a) => { a.hidden = !(m && m.trades_options); });
     document.querySelectorAll('[data-page="crystal"]').forEach((a) => { a.hidden = !(m && m.crystal_on); });
     document.querySelectorAll('[data-page="tax"]').forEach((a) => { a.hidden = !!(m && m.country && m.country !== 'US'); });
+    document.querySelectorAll('[data-page="risk"]').forEach((a) => { a.hidden = !!(m && !m.margin_on); });
     showBell();
     if (m && !ST.notesStarted) { ST.notesStarted = true; pollNotes(); }
     if (m) maybeWhatsNew();
@@ -1287,12 +1288,12 @@
           h('span', { class: 'pl', text: 'Return' }), ...per.map(([, v]) => h('b', { class: tone(v), text: spct(v, 1) })),
           m2b ? h('span', { class: 'pl', text: 'vs M2', title: 'Your return against the growth of the M2 money supply over the same days' }) : null,
           ...(m2b ? per.map(([k, , v]) => h('b', { class: tone(v), text: k === '1D' || k === '1W' || !isNum(v) ? '' : spct(v, 1) })) : []))),
-      h('div', { class: 'hstats' },
+      h('div', { class: 'hstats', style: '--hs-n:' + (m.margin_on ? (lev ? 5 : 4) : 3) },
         stat('Gain since ' + (p.start ? shortDate(p.start) : '-'), CENSOR ? spct(gainPct, 1) : smoney(p.gain, 0), tone(p.gain),
           p.ready ? [CENSOR ? 'on the money you put in' : `${money(p.net_in, 0)} put in`, isNum(behind) ? h('span', { class: tone(behind), text: CENSOR ? `. ${m2Word(p.final / m2b.final - 1)}` : `. ${money(Math.abs(behind), 0)} ${behind >= 0 ? 'ahead of' : 'behind'} M2` }) : null] : '',
           m2b ? 'M2: the same deposits growing with the money supply' : null),
-        stat('Assets', money(isNum(m.assets) ? m.assets : m.invested, 0), '', `${m.positions.length} holdings, ${openAccounts(m).length} accounts, before the loan`),
-        stat('Margin loan', mg ? money(-mg.debt, 0) : '$0', mg && mg.debt ? 'down' : '', loanSub,
+        stat('Assets', money(isNum(m.assets) ? m.assets : m.invested, 0), '', `${m.positions.length} holdings, ${openAccounts(m).length} accounts` + (m.margin_on ? ', before the loan' : '')),
+        !m.margin_on ? null : stat('Margin loan', mg ? money(-mg.debt, 0) : '$0', mg && mg.debt ? 'down' : '', loanSub,
           m2 && mg && mg.rate ? `M2 grew ${pct(m2.yoy, 2)} in the last 12 months. A loan that costs less than that is cheaper than new money.` : null),
         lev ? stat('Leverage', lev.margin.toFixed(2) + 'x', lev.margin >= 3 ? 'down' : lev.margin >= 2 ? 'warn' : '',
           [CENSOR ? 'holdings over your own money, margin account' : `${money(lev.held, 0)} held on ${money(lev.equity, 0)} of your own`, isNum(lev.taxable) ? `. ${lev.taxable.toFixed(2)}x across all non-IRA accounts` : ''],
@@ -1586,7 +1587,7 @@
     const left = h('div', { class: 'wc-now' },
       h('div', { class: 'label', text: 'Ready to deploy now' }),
       h('div', { class: 'big' + (s0.chest[f] > 0 ? '' : ' down'), text: money(s0.chest[f], 0) }),
-      h('div', { class: 'dim', style: 'font-size:13px', text: lines.some((l) => isNum(l.call) && l.call <= +f)
+      h('div', { class: 'dim', style: 'font-size:13px', text: !lines.length ? `${money(w.cash_total, 0)} in cash, across your accounts.` : lines.some((l) => isNum(l.call) && l.call <= +f)
         ? `${money(w.cash_total, 0)} in cash, and no safe margin room: a ${pct(+f, 0)} S&P 500 fall would bring a margin call even if you bought nothing more.`
         : `${money(w.cash_total, 0)} in cash, plus ${money(s0.chest[f] - w.cash_total, 0)} you could borrow and still take another ${pct(+f, 0)} S&P 500 fall without a margin call.` }),
       h('div', { style: 'margin-top:12px' },
@@ -1600,9 +1601,9 @@
       { label: 'Under its high', r: true, m: true, get: (r) => pct(r.under_high, 1) },
       { label: 'Doom', r: true, get: (r) => doomAt(r.doom) },
       { label: 'Net worth', r: true, get: (r) => money(r.net_worth, 0) },
-      { label: 'Margin buffer', r: true, cls: (r) => (sumBuf(r) < 0 ? 'down' : ''), get: (r) => money(sumBuf(r), 0) },
+      ...(lines.length ? [{ label: 'Margin buffer', r: true, cls: (r) => (sumBuf(r) < 0 ? 'down' : ''), get: (r) => money(sumBuf(r), 0) }] : []),
       { label: 'Ready to deploy', r: true, get: (r) => money(r.chest[f], 0) },
-      { label: 'Margin account', r: true, sort: (r) => ACCT_RANK[r.status], get: (r) => h('span', { class: 'st ' + r.status, text: ACCT_STATUS[r.status][0] }) }], w.scenarios);
+      ...(lines.length ? [{ label: 'Margin account', r: true, sort: (r) => ACCT_RANK[r.status], get: (r) => h('span', { class: 'st ' + r.status, text: ACCT_STATUS[r.status][0] }) }] : [])], w.scenarios);
     return h('div', { class: 'card wc' + (active ? '' : ' lead') },
       h('div', { class: 'panel-head' }, ht('War chest'), h('span', { class: 'tag ' + (active ? 'bad' : ''), text: active ? 'Doom cycle on: this is what it is for' : 'Standby: build it up' })),
       h('div', { class: 'wc-grid' }, left, h('div', { class: 'wc-table' }, h('div', { class: 'label', text: 'How it shrinks as prices fall' }), sq)),
@@ -1785,7 +1786,7 @@
       const legend = h('div', { class: 'legend' }, h('span', {}, mkKey(color.a), 'Assets'));
       const days = h('div');
       const c = h('div', { class: 'card panel' }, head, sum,
-        h('p', { class: 'faint', style: 'font-size:12.5px;margin:2px 0 8px', text: `Live, 1D and 1W price the holdings you have now through the day, like the net worth chart, plus today’s loan of ${money(m.loan || 0, 0)}. Sales show as drops on 1M and longer.` }),
+        h('p', { class: 'faint', style: 'font-size:12.5px;margin:2px 0 8px', text: `Live, 1D and 1W price the holdings you have now through the day, like the net worth chart${m.margin_on ? `, plus today’s loan of ${money(m.loan || 0, 0)}` : ''}. Sales show as drops on 1M and longer.` }),
         legend, box, days, opts.page ? null : assetsButton(m));
       intraData(ikey).then(async (d) => {
         await new Promise((res) => requestAnimationFrame(res));
@@ -1804,11 +1805,11 @@
         const ax = intraAxis(d, ikey, box);
         lineChart(box, { ...ax, series: [{ name: 'Assets', color: color.a, values: AV }], refs: [{ y: base, color: 'var(--s-ref)' }],
           fmt: (v) => money(v, 0), height: lineH, label: 'Assets ' + INTRA_WORD[ikey],
-          extraTip: (i) => [{ label: 'Net worth', value: money(d.value[i], 0) }, { label: 'Margin loan', value: money(loan[i], 0) }],
+          extraTip: (i) => [{ label: 'Net worth', value: money(d.value[i], 0) }].concat(m.margin_on ? [{ label: 'Margin loan', value: money(loan[i], 0) }] : []),
           sync: { ...ax.sync, group: 'home', id: 'assets', label: (i) => ['Assets', money(AV[i], 0)] } });
         // the days inside the range when the loan moved, from the daily history
         const from = d.labels[0].slice(0, 10), j = dates.findIndex((x) => x >= from);
-        fill(days, daysList(loanDays(j < 0 ? i1 : Math.max(0, j - 1))));
+        if (m.margin_on) fill(days, daysList(loanDays(j < 0 ? i1 : Math.max(0, j - 1))));
       });
       return c;
     }
@@ -1825,10 +1826,11 @@
     let uhi = i0;
     for (let k = i0; k <= i1; k++) if (U[k] > U[uhi]) uhi = k;
     const fromHigh = U[uhi] ? U[i1] / U[uhi] - 1 : 0;
-    const series = [{ name: 'Assets', color: color.a, values: A.slice(i0) }, { name: 'Margin loan', color: color.l, values: L.slice(i0) }];
+    const loanOn = !!m.margin_on;                 // margin off: assets alone, no loan line, dots or loan figures
+    const series = [{ name: 'Assets', color: color.a, values: A.slice(i0) }].concat(loanOn ? [{ name: 'Margin loan', color: color.l, values: L.slice(i0) }] : []);
     // the loan dots can be switched off to see the assets line on its own (remembered in this browser)
     if (ST.adots == null) { ST.adots = true; try { ST.adots = localStorage.getItem('basis.loanDots') !== 'off'; } catch (e) { /* no storage */ } }
-    const dotsToggle = big.some((b) => b.dl <= -1000) ? h('button', { class: 'lgbtn' + (ST.adots ? '' : ' off'), type: 'button', 'aria-pressed': String(ST.adots),
+    const dotsToggle = loanOn && big.some((b) => b.dl <= -1000) ? h('button', { class: 'lgbtn' + (ST.adots ? '' : ' off'), type: 'button', 'aria-pressed': String(ST.adots),
       title: ST.adots ? 'Hide the dots' : 'Show the dots', onclick: () => {
         ST.adots = !ST.adots;
         try { localStorage.setItem('basis.loanDots', ST.adots ? 'on' : 'off'); } catch (e) { /* no storage */ }
@@ -1838,7 +1840,7 @@
     const c = h('div', { class: 'card panel' }, head,
       h('div', { class: 'asum' }, h('span', { class: 'mid', text: money(A[i1], 0) }),
         h('span', { class: 'mono ' + tone(dA), text: `${smoney(dA, 0)} (${spct(A[i0] ? dA / A[i0] : null, 1)}) since ${shortDate(dates[i0])}` })),
-      h('p', { class: 'faint', style: 'font-size:12.5px;margin:2px 0 8px', text: 'Everything you own at market value, before the margin loan. Selling to pay down the loan lowers assets and the loan by the same amount, so net worth stays put while what you own shrinks.' }),
+      h('p', { class: 'faint', style: 'font-size:12.5px;margin:2px 0 8px', text: !loanOn ? 'Everything you own at market value.' : 'Everything you own at market value, before the margin loan. Selling to pay down the loan lowers assets and the loan by the same amount, so net worth stays put while what you own shrinks.' }),
       h('div', { class: 'legend' }, series.map((sr) => h('span', {}, mkKey(sr.color), sr.name)), dotsToggle),
       box,
       ui.length ? h('div', { class: 'aunits' },
@@ -1848,17 +1850,17 @@
       h('div', { class: 'abreak' },
         cell('Market moves', market, 'prices, dividends, interest'),
         cell('Money in or out', flows, 'deposits, withdrawals, coins sent in', true),
-        cell(dL <= 0 ? 'Loan paid down' : 'Borrowed more', dL, dL <= 0 ? 'sales and deposits that paid the loan' : 'bought on margin', true),
-        h('div', { class: 'acell' }, h('div', { class: 'faint', text: 'Assets' }), h('div', { class: 'mono ' + tone(dA), text: smoney(dA, 0) }), h('div', { class: 'faint small', text: `loan now ${money(L[i1], 0)}` }))),
-      daysList(big), opts.page ? null : assetsButton(m));
+        loanOn ? cell(dL <= 0 ? 'Loan paid down' : 'Borrowed more', dL, dL <= 0 ? 'sales and deposits that paid the loan' : 'bought on margin', true) : null,
+        h('div', { class: 'acell' }, h('div', { class: 'faint', text: 'Assets' }), h('div', { class: 'mono ' + tone(dA), text: smoney(dA, 0) }), loanOn ? h('div', { class: 'faint small', text: `loan now ${money(L[i1], 0)}` }) : null)),
+      loanOn ? daysList(big) : null, opts.page ? null : assetsButton(m));
     requestAnimationFrame(() => lineChart(box, { dates: dates.slice(i0), series, fmt: (v) => money(v, 0), height: lineH + (ui.length ? 70 : 0), label: 'Assets and margin loan over time',
-      marks: ST.adots ? big.filter((b) => b.dl <= -1000).map((b) => ({ i: b.i - i0, v: A[b.i], color: color.l })) : [],
+      marks: loanOn && ST.adots ? big.filter((b) => b.dl <= -1000).map((b) => ({ i: b.i - i0, v: A[b.i], color: color.l })) : [],
       strip: ui.length ? { values: ui, colors: ucolors, height: 58, fmt: (v) => v.toFixed(0) } : null,
       sync: { group: 'home', id: 'assets', keys: dayKeys(dates.slice(i0)), label: (i) => ['Assets', money(A[i + i0], 0)] },
       extraTip: (i) => {
         const k = i + i0, dl = k > 0 ? L[k] - L[k - 1] : 0, c = uchg(k);
         return [{ label: 'Net worth', value: money(A[k] - L[k], 0) }]
-          .concat(Math.abs(dl) >= 1 ? [{ label: dl < 0 ? 'Loan paid down' : 'Borrowed', value: money(Math.abs(dl), 0) }] : [])
+          .concat(loanOn && Math.abs(dl) >= 1 ? [{ label: dl < 0 ? 'Loan paid down' : 'Borrowed', value: money(Math.abs(dl), 0) }] : [])
           .concat(isNum(ui[i]) ? [{ label: 'Asset units', value: ui[i].toFixed(1) + (Math.abs(c) >= 0.0005 ? ` (${spct(c, 1)})` : ''), cls: c >= 0.0005 ? 'up' : c <= -0.0005 ? 'down' : '' }] : []);
       } }));
     return c;
@@ -2081,6 +2083,41 @@
       : 'Nothing in your accounts says otherwise, so Basis assumes the United States.';
     return card('Country', h('div', { class: 'sellsw' }, h('p', { class: 'dim', text: `${how} The Taxes page and the tax column in What to sell first work out United States federal tax, so they show only there. In Canada, a sale at a loss bought back within 30 days is a superficial loss rather than a wash sale. Amounts are in US dollars: anything held or paid in another currency is turned into dollars at that day's rate.` }), sel));
   }
+  // Margin: on when the brokerage says an account uses it (or you switch it on). On, it lists what Basis reads from the
+  // broker and what it still needs from you; off, the loan, leverage, buffer and margin call math leave every page.
+  function marginSwitchCard(m) {
+    const on = !!m.margin_on, how = String(m.margin_how || '');
+    const sw = h('button', { type: 'button', class: 'acsw', role: 'switch', 'aria-checked': String(on), 'aria-label': 'I use margin',
+      onclick: async (e) => {
+        const b = e.currentTarget; b.disabled = true;
+        try { await api('/api/margin-on', { json: { on: !on } }); await load(true); render(); }
+        catch (er) { b.disabled = false; alert(er.message); }
+      } }, h('i'), h('span', { text: on ? 'On' : 'Off' }));
+    const said = how === 'picked' ? (on ? 'You turned it on.' : 'You turned it off.')
+      : how.startsWith('found: ') ? `Turned on from your brokerage: ${how.slice(7)} uses margin.` : 'None of your accounts uses margin, so it is off.';
+    const kids = [h('div', { class: 'sellsw' }, h('p', { class: 'dim', text: `Turn this on if you borrow on margin. Basis then shows your loan, leverage and margin buffer, how far the market can fall before a margin call, and alerts when the buffer runs thin. Off, all of that stays out of view. ${said}` }), sw)];
+    if (on) {
+      const accts = (m.accounts || []).filter((a) => !a.closed && a.kind === 'taxable');      // retirement and crypto accounts can't borrow
+      const step = (done, title, text, btn) => h('div', { class: 'mstep' + (done ? ' done' : '') }, h('i', { 'aria-hidden': 'true', text: done ? '\u2713' : '' }),
+        h('div', {}, h('b', { text: title }), h('p', { text }), btn || null));
+      const mgs = m.margin || [];
+      const rated = mgs.some((x) => x.rate), rows = mgs.flatMap((x) => x.rows.filter((r) => r.why !== 'long option' && r.why !== 'short put held as cash'));
+      const own = rows.filter((r) => r.why === 'your rate').length;
+      const mg0 = mgs.find((x) => x.rate) || mgs[0] || {};
+      const alertCard = (m.app || {}).alerts ? 'Phone alerts' : canNotify() ? 'Notifications' : null;
+      kids.push(h('div', { class: 'msteps' },
+        step(mgs.length > 0, 'Which accounts borrow', mgs.length ? `${mgs.map((x) => x.account).join(', ')}.` + (how.startsWith('found: ') ? ' Your brokerage says so.' : '') : 'Tick the account your loan is in.',
+          h('div', { class: 'macct' }, accts.map((a) => h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: !!a.is_margin, onchange: async (e) => {
+            await api('/api/account/margin', { json: { id: a.id, margin: e.target.checked } }); await load(true); render();
+          } }), ' ' + a.name)))),
+        step(rated, 'Interest rate', rated ? `${pct(mg0.rate, 2)} a year, ${mg0.rate_source}.` : 'Basis reads it from your margin interest charges once one shows up. Until then, enter your broker\u2019s rate.',
+          h('a', { class: 'btn small', href: '/risk', text: rated ? 'Change it' : 'Enter it' })),
+        step(rows.length > 0 && own >= rows.length, 'Each stock\u2019s maintenance rate', rows.length ? `${own} of ${rows.length} holdings have your broker\u2019s rate; the rest count at 25%, scaled to your broker\u2019s total if you entered one. SnapTrade doesn\u2019t pass these along from your broker.` : 'Shows once the account has holdings.',
+          h('button', { type: 'button', class: 'btn small', text: 'Paste your broker\u2019s table', onclick: () => goCard('Margin rates per stock') })),
+        alertCard ? step(true, 'Margin call alert', 'An alert when the buffer falls under the line you pick.', h('button', { type: 'button', class: 'btn small', text: 'Pick the line', onclick: () => goCard(alertCard) })) : null));
+    }
+    return card('Margin', ...kids);
+  }
   const washWord = () => ((ST.model && ST.model.country) === 'CA' ? 'superficial loss' : 'wash sale');
   const CRYSTAL_SITE = 'https://bitcoin.connoraherne.com/crystal-ball/';
   function crystalCard(m) {
@@ -2196,8 +2233,8 @@
       h('div', { class: 'mstrip' },
         mcell('Expiry', shortDate(mn.expiry), '', MARKET_STATE[mn.market] || mn.market),
         mcell('Target', `${mn.target[0]}-${mn.target[1]}% a week`, '', 'premium on the money held'),
-        mcell('Margin cushion', cu ? money(cu.excess, 0) : '-', cu ? tone(cu.excess) : '', cu ? 'equity minus maintenance' : ''),
-        mcell(cu && cu.symbol ? `If ${cu.symbol} moves 10%` : 'A 10% move', cu && isNum(cu.ten_pct) ? money(cu.ten_pct, 0) : '-', '', 'change in the cushion')),
+        ...((ST.model || {}).margin_on ? [mcell('Margin cushion', cu ? money(cu.excess, 0) : '-', cu ? tone(cu.excess) : '', cu ? 'equity minus maintenance' : ''),
+          mcell(cu && cu.symbol ? `If ${cu.symbol} moves 10%` : 'A 10% move', cu && isNum(cu.ten_pct) ? money(cu.ten_pct, 0) : '-', '', 'change in the cushion')] : [])),
       mn.cash ? h('p', { class: 'faint ocash', text: free.length
         ? `Room to secure puts: ${free.map((a) => `${money(a.free, 0)} in ${a.name}`).join(', ')}. Each put is sized to one account.`
         : 'No account has room to secure a put this week, so there are none.' }, helpIcon('Cash for puts')) : null,
@@ -3778,7 +3815,7 @@
       h('div', { class: 'line', style: 'margin-top:10px' },
         h('span', { class: 'faint', style: 'font-size:12.5px', text: `Plus ${scares.length} smaller cycles that peaked between ${rules.start} and ${rules.era - 1}.` })));
     // the war chest leads while no cycle is on (build it); in a cycle it follows the cycle (use it)
-    const w = d.warchest, liq = w ? liquidationCard(w) : null, chest = w ? warChestCard(w, !!cur) : marginCard2;
+    const w = d.warchest, liq = w && (ST.model || {}).margin_on ? liquidationCard(w) : null, chest = w ? warChestCard(w, !!cur) : ((ST.model || {}).margin_on ? marginCard2 : null);
     const cycle = h('div', { class: 'grid g2 stack' + (cur ? '' : ' block') }, cycCard, pathCard);
     const parts = cur
       ? [cycle, h('div', { class: 'block' }, chest), liq ? h('div', { class: 'block' }, liq.el) : null, h('div', { class: 'block' }, eraCard), movesBlock()]
@@ -3872,12 +3909,12 @@
         { label: 'Euphoria', r: true, get: (t) => h('div', { class: 'stackr' }, scoreChip(t.score), Math.round(t.max_before) > Math.round(t.score) ? h('div', { class: 'faint', style: 'font-size:11.5px', text: `${t.max_before.toFixed(0)} on ${shortDate(t.max_before_date)}` }) : null) },
         { label: 'What ran hottest', get: (t) => h('span', { class: 'dim', style: 'font-size:12.5px', text: euHot(d, t.hot) }) },
         { label: '3 months before', r: true, m: true, cls: (t) => tone(t.run_up_3m), get: (t) => spct(t.run_up_3m, 0) },
-        { label: 'Leverage', r: true, m: true, get: (t) => (isNum(t.leverage) ? t.leverage.toFixed(2) + 'x' : '-') },
+        ...((ST.model || {}).margin_on ? [{ label: 'Leverage', r: true, m: true, get: (t) => (isNum(t.leverage) ? t.leverage.toFixed(2) + 'x' : '-') }] : []),
         { label: 'Then you fell', r: true, get: (t) => h('div', { class: 'stackr' }, h('span', { class: 'down', text: spct(t.fall, 1) }), h('div', { class: 'faint', style: 'font-size:11.5px', text: `by ${shortDate(t.low_date)}` })) },
         { label: 'S&P 500 same days', r: true, m: true, cls: (t) => tone(t.spx_same), get: (t) => spct(t.spx_same, 1) },
         { label: 'Doom in the fall', r: true, m: true, get: (t) => scoreChip(t.doom_peak, doomColor) },
         { label: 'Back above it', r: true, sort: (t) => t.back || '9999-12-31', get: (t) => (t.back ? shortDate(t.back) : `not yet (${spct(t.now_vs_high, 0)})`) }], [...tops].reverse()),
-      h('p', { class: 'faint', style: 'font-size:12px;margin:10px 0 0', text: 'Euphoria shows the reading on the day, and under it the highest in the month before when that was higher. What ran hottest is the three readings with the highest scores that day. Leverage is everything held over your own money across all accounts.' }));
+      h('p', { class: 'faint', style: 'font-size:12px;margin:10px 0 0', text: 'Euphoria shows the reading on the day, and under it the highest in the month before when that was higher. What ran hottest is the three readings with the highest scores that day.' + ((ST.model || {}).margin_on ? ' Leverage is everything held over your own money across all accounts.' : '') }));
     // 5. every cycle and the panic after it
     const past = [...(cyc.past || [])].reverse();
     const cycRows = [...(cur ? [{ ...cur, name: 'This cycle', current: true }] : []), ...past];
@@ -3968,8 +4005,8 @@
     const grid = h('div', { class: 'mv-grid' },
       h('span', {}), h('span', { class: 'faint', text: t.live ? 'Then' : `On ${shortDate(mv.d)}` }), h('span', { class: 'faint', text: 'Now' }),
       ...cell('Net worth', t.net_worth, n.net_worth, (v) => money(v, 0), tone((n.net_worth || 0) - (t.net_worth || 0))),
-      ...cell('Margin buffer', t.buffer, n.buffer, (v) => money(v, 0), isNum(n.buffer) ? (n.buffer < 0 ? 'down' : 'up') : ''),
-      ...cell('Margin loan', t.loan, n.loan, (v) => money(v, 0)),
+      ...((ST.model || {}).margin_on ? [...cell('Margin buffer', t.buffer, n.buffer, (v) => money(v, 0), isNum(n.buffer) ? (n.buffer < 0 ? 'down' : 'up') : ''),
+        ...cell('Margin loan', t.loan, n.loan, (v) => money(v, 0))] : []),
       h('span', { class: 'faint', text: 'Doom score' }), h('span', { class: 'mono', text: doomTxt(t.doom, t.doom_label) }), h('span', { class: 'mono', text: doomTxt(n.doom, n.doom_label) }),
       ...cell('S&P 500', t.spx, n.spx, (v) => v.toLocaleString('en-US', { maximumFractionDigits: 0 }), tone((n.spx || 0) - (t.spx || 0))),
       ...cell('Bitcoin', t.btc, n.btc, (v) => price(v, 0), tone((n.btc || 0) - (t.btc || 0))));
@@ -4318,7 +4355,9 @@
 
   function risk(page, m) {
     page.append(h('h1', { text: 'Margin' }));
-    if (!m.margin.length) { page.append(h('p', { class: 'sub', text: 'No margin account. Mark an account as margin in Data and settings.' })); return; }
+    if (!m.margin_on) { page.append(h('p', { class: 'sub', text: 'Margin is off, so Basis leaves the loan, leverage and margin call math out of view.' }), h('div', { class: 'block' }, marginSwitchCard(m))); return; }
+    if (!m.margin.length || m.margin.some((x) => !x.rate)) page.append(h('div', { class: 'block' }, marginSwitchCard(m)));
+    if (!m.margin.length) return;
     for (const mg of m.margin) {
       const acct = m.accounts.find((a) => a.name === mg.account) || {};
       page.append(h('p', { class: 'sub', text: `${mg.account}. ${mg.note}` }), ...alerts({ margin: [mg], gaps: [] }));
@@ -4595,13 +4634,13 @@
     const about = h('div', { class: 'card about' }, h('div', { class: 'loading', text: 'Loading' }));
 
     // settings first, then accounts, then the data behind them
-    const optCards = [countryCard(m), sellCard(m), m.sells_options ? rules : null, tradeCard(m), nfaCard(m), crystalCard(m), estCard(m)];      // the selling switch, its rules while it is on
+    const optCards = [countryCard(m), marginSwitchCard(m), sellCard(m), m.sells_options ? rules : null, tradeCard(m), nfaCard(m), crystalCard(m), estCard(m)];      // the selling switch, its rules while it is on
     const col = (...k) => h('div', { class: 'grid' }, ...k.filter(Boolean));
     const sect = (id, title, ...kids) => h('section', { class: 'setsec', id: 'set-' + id }, title ? h('h2', { class: 'section-title', text: title }) : null, ...kids);
     const jumps = h('nav', { class: 'chips setjump', 'aria-label': 'Sections' }, [['settings', 'Settings'], ['accounts', 'Accounts'], ['data', 'Your data'], ['about', 'About']].map(([k, l]) =>
       h('button', { type: 'button', class: 'chip', text: l, onclick: () => { const el = document.getElementById('set-' + k); if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' }); } })));
     fill(holder, jumps,
-      sect('settings', 'Settings', h('div', { class: 'grid g2' }, col(...optCards), col(desk, phone ? notif : null, maint, types, install))),
+      sect('settings', 'Settings', h('div', { class: 'grid g2' }, col(...optCards), col(desk, phone ? notif : null, m.margin_on ? maint : null, types, install))),
       sect('accounts', 'Accounts', h('div', { class: 'grid g2' }, accts, col(connect, man))),
       sect('data', 'Your data', h('div', { class: 'grid g2' }, up, checks)),
       sect('about', '', h('div', { class: 'block' }, about)));
@@ -4684,7 +4723,7 @@
       chk('news', 'Big news on your 10 largest holdings (earnings, guidance, deals, lawsuits, rating changes, big moves)'),
       ST.model && ST.model.sells_options ? chk('called_away', 'Shares called away (asks if you want them back)') : null,
       ST.model && ST.model.trades_options ? chk('bands', 'Bollinger band setups that tested well, from 3:30 (Eastern)') : null,
-      h('div', { class: 'line' }, chk('margin', 'Margin cushion under'), thr),
+      ST.model && !ST.model.margin_on ? null : h('div', { class: 'line' }, chk('margin', 'Margin cushion under'), thr),
       h('div', { class: 'line' }, h('span', { style: 'font-size:14px', text: 'A day up or down more than' }), mv, h('span', { style: 'font-size:14px', text: '%' })));
   }
   // desktop notifications: the switch (the same as the bell at the top), a test, and which alerts
@@ -5629,7 +5668,7 @@
       kv('Money put in or taken out', smoney(d.net_in, 0)));
     const arrow = (a, b, f) => `${f(a)} to ${f(b)}`;
     const lev = (v) => (isNum(v) ? v.toFixed(2) + 'x' : '-');
-    const margin1 = card('Margin and leverage',
+    const margin1 = !(ST.model || {}).margin_on ? null : card('Margin and leverage',
       d.margin.map((x) => kv(`Cushion${d.margin.length > 1 ? ', ' + x.account : ''}`, arrow(x.cushion_start, x.cushion_end, (v) => money(v, 0)), tone(x.cushion_end - x.cushion_start))),
       kv('Margin loan', arrow(d.loan_start, d.loan_end, (v) => money(v, 0)), tone(d.loan_start - d.loan_end)),
       kv('Leverage, all accounts', arrow(d.leverage_start, d.leverage_end, lev), tone((d.leverage_start || 0) - (d.leverage_end || 0))),
@@ -5646,7 +5685,7 @@
         isNum(d.m2_gain) ? { ret: d.m2, gain: d.m2_gain, beat: d.gain - d.m2_gain } : null, `Your money at the start${d.net_in ? ' and what you put in' : ''}`)));
     fill(body, tiles, same,
       h('section', { class: 'block grid g2 stack' }, card('Day by day', daysBox), moved),
-      h('section', { class: 'block grid g2 stack' }, money1, margin1),
+      h('section', { class: 'block' + (margin1 ? ' grid g2 stack' : '') }, money1, margin1),
       h('section', { class: 'block grid g2 stack' }, stories, comingCard(m)),
       m.sells_options ? h('p', { class: 'wkfoot' }, h('a', { class: 'btn', href: '/options', text: 'This week’s options menu' })) : null);
   }
@@ -6009,7 +6048,7 @@
   }
   function openMore() {
     openSheet(h('h2', { text: 'More' }), h('div', { class: 'more-list' },
-      [...(ST.model && ST.model.trades_options ? [['/trade', 'Option trades']] : []), ['/advice', 'Basis Advising'], ['/market', 'Market'], ['/briefing', 'Briefing'], ['/risk', 'Margin'], ...(ST.model && ST.model.country !== 'US' ? [] : [['/tax', 'Taxes']]), ['/assets', 'Assets dashboard'], ['/doom', 'Doom dashboard'], ['/euphoria', 'Euphoria dashboard'], ['/stock', 'Stock analysis'], ...(ST.model && ST.model.crystal_on ? [['/crystal', 'Crystal Ball']] : []), ['/week', 'Weekly review'], ['/activity', 'Activity'], ['/settings', 'Data and settings'], ['/customize', 'Customize']].map(([href, t]) => h('a', { href, text: t }))));
+      [...(ST.model && ST.model.trades_options ? [['/trade', 'Option trades']] : []), ['/advice', 'Basis Advising'], ['/market', 'Market'], ['/briefing', 'Briefing'], ...(ST.model && !ST.model.margin_on ? [] : [['/risk', 'Margin']]), ...(ST.model && ST.model.country !== 'US' ? [] : [['/tax', 'Taxes']]), ['/assets', 'Assets dashboard'], ['/doom', 'Doom dashboard'], ['/euphoria', 'Euphoria dashboard'], ['/stock', 'Stock analysis'], ...(ST.model && ST.model.crystal_on ? [['/crystal', 'Crystal Ball']] : []), ['/week', 'Weekly review'], ['/activity', 'Activity'], ['/settings', 'Data and settings'], ['/customize', 'Customize']].map(([href, t]) => h('a', { href, text: t }))));
   }
   async function openSymbol(sym) {
     openSheet(h('div', { class: 'loading', text: 'Loading ' + sym }));

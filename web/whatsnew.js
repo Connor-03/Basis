@@ -50,6 +50,8 @@ export const NOTES = {
         items: [
           { title: 'What to sell first', href: '/risk', label: 'Check out the Margin page', need: 'margin',
             text: 'Pick a goal, like a fall your account can take before a margin call, and Basis lists the sales that reach it, weakest-graded holdings first.' },
+          { title: 'Margin, only if you use it', card: 'Margin', label: 'Check your margin setting',
+            text: 'Basis turns margin on when your brokerage says an account uses it, then lists what it still needs from you, like your interest rate. Switched off, the loan, leverage, buffer and margin call math leave every page.' },
           { title: 'Your broker’s margin rates', card: 'Margin rates per stock', label: 'Paste yours', need: 'margin',
             text: 'Paste the positions table from your broker’s margin screen and Basis uses each stock’s own maintenance rate (25% for most, up to 100%), not one rate for all.' },
           { title: 'Overnight estimates', href: '/', label: 'Check out Home',

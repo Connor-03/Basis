@@ -778,6 +778,13 @@ def main():
         ok(code == 200 and sfp.get('before') and isinstance(sfp.get('steps'), list), f"what to sell first answers ({len(sfp.get('steps') or [])} sales)")
         code, wkp = call('/api/week', timeout=120)
         ok(code == 200 and wkp.get('weeks') and 'ret' in wkp, 'the weekly review answers')
+        mm = call('/api/model', timeout=90)[1]
+        ok(mm['margin_on'] and mm['margin_how'].startswith('found: ') and mm['margin'], f"margin is on by itself for an account that borrows ({mm['margin_how']})")
+        ok(call('/api/margin-on', {'on': False}, timeout=120)[1].get('on') is False, 'margin is switched off')
+        mm = call('/api/model', timeout=90)[1]
+        ok(mm['margin'] == [] and mm['leverage'] is None and 'margin' not in mm['grades']['items'] and call('/api/sellfirst', timeout=60)[1].get('none'),
+           'off, no page sees a margin account, leverage, a margin grade or What to sell first')
+        ok(call('/api/margin-on', {'on': None}, timeout=120)[1].get('on') is True, 'back to reading it from the accounts')
         ok(call('/api/crystal')[1] == {'on': False}, 'the Crystal Ball starts off and fetches nothing')
         ok(call('/api/crystal-on', {'on': True})[0] == 200 and call('/api/crystal')[1].get('on') is True, 'the Crystal Ball is switched on')
         ok(call('/api/trades', timeout=60)[1].get('on') is False, 'trading options starts off, with no Option trades page')

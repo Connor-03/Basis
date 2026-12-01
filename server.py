@@ -108,6 +108,12 @@ def model(force=False, stale_ok=False):
         m['crystal_on'] = bool(db.setting('crystal_on', False))
         m['country'], m['country_how'] = region.country(db)
         m['desktop_alerts'] = push.desktop_on(db)
+        m['margin_on'], m['margin_how'] = margin_state(m)
+        if not m['margin_on']:
+            m['margin_off'] = m['margin']                    # kept for Data and settings; every page and alert sees none
+            m['margin'], m['leverage'] = [], None
+            if m.get('grades'):                                # and the report card goes on without its margin grade
+                m['grades'] = analytics.regrade({k: v for k, v in m['grades']['items'].items() if k != 'margin'})
         m['nfa_advising'] = bool(db.setting('nfa_advising', False))
         STATE['model'], STATE['model_key'], STATE['model_at'] = m, key, time.time()
         return m
@@ -323,6 +329,18 @@ def advice_state(force=False):
 
 
 # ---- background market data ----------------------------------------------------------------------------------------
+def margin_state(m):
+    """(on, how) for margin: your choice in Data and settings, else on when an account is a margin account (SnapTrade
+    says so, or you marked it) or owes a loan. Off, Basis leaves the loan, leverage, buffer and margin call math out of
+    view, the way it does for someone with only cash accounts."""
+    picked = db.setting('margin_on')
+    if picked in (True, False):
+        return picked, 'picked'
+    found = [mg['account'] for mg in m['margin']]
+    found += [a['name'] for a in m['accounts'] if (a.get('cash') or 0) < -1 and a['name'] not in found]
+    return bool(found), ('found: ' + ', '.join(found)) if found else 'none'
+
+
 def needed_symbols():
     m = model()
     rules = db.setting('option_rules', {}) or {}
@@ -2228,6 +2246,23 @@ def post_action(p, b):
         STATE['advice'] = None
         bump()
         return {'on': on}
+    if p == '/api/margin-on':
+        on = b.get('on')
+        if on in (True, False):
+            db.set_setting('margin_on', bool(on))
+        else:
+            db.x("DELETE FROM settings WHERE key='margin_on'")     # back to reading it from the accounts
+        STATE['sell_ctx'] = STATE['dip'] = STATE['doom'] = STATE['euphoria'] = STATE['menu'] = STATE['advice'] = None   # pages built with or without margin
+        bump()
+        m = model(force=True)
+        db.log('margin ' + ('on' if m['margin_on'] else 'off'), {'how': m['margin_how']})
+        return {'on': m['margin_on'], 'how': m['margin_how']}
+    if p == '/api/account/margin':
+        db.x('UPDATE accounts SET margin=? WHERE id=?', (1 if b.get('margin') else 0, int(b['id'])))
+        db.log('account margin', {'id': int(b['id']), 'margin': bool(b.get('margin'))})
+        STATE['sell_ctx'] = STATE['dip'] = STATE['doom'] = STATE['euphoria'] = STATE['menu'] = STATE['advice'] = None
+        bump()
+        return {'ok': True}
     if p == '/api/country':
         c = b.get('country')
         if c in region.COUNTRIES:
