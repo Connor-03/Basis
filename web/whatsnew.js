@@ -1,0 +1,78 @@
+// What's new: the window that opens once after an update (app.js openWhatsNew). One entry per release, newest
+// first, written for the person using Basis: what each new thing does in a sentence or two, and where to find it.
+//
+// An item: title, text, and one way in:
+//   href   a page to open ('/briefing'), with label for the button
+//   card   a card in Data and settings to scroll to (its title), with label
+//   on     a switch (a model flag such as 'crystal_on'): off, the button goes to `card` to turn it on; on, to `href`
+//   act    'notify' turns on desktop notifications from the window itself
+//   site   an outside page, shown as a second, quieter link
+//   need   only for some: 'sells_options', 'margin' (a margin account), 'us' (country United States), 'notify'
+//          (the browser can show notifications)
+// small: one-line changes listed at the bottom, no buttons.
+export const NOTES = {
+  '1.0.7': {
+    from: '1.0.6',
+    groups: [
+      {
+        title: 'New pages',
+        items: [
+          { title: 'Briefing', href: '/briefing', label: 'Check out the Briefing',
+            text: 'The week’s news on the market and on what you own, ranked by how much it matters and how much of your money it touches. Pulled every few hours from free sources.' },
+          { title: 'Weekly review', href: '/week', label: 'Check out last week',
+            text: 'Every week in dollars against the S&P 500, the Nasdaq-100 and a hypothetical M2 fund: what the same money would have made elsewhere, the holdings that helped and hurt, and your margin cushion from start to end. Home shows it once when a week ends.' },
+          { title: 'Basis Advising', href: '/advice', label: 'Check out Basis Advising',
+            text: 'Analysis is now Basis Advising: your report card and your returns against VOO, QQQM and M2. Turn on its reads for common-sense takes on your own accounts and a place to try other mixes on your own history, like adding Bitcoin.' },
+          { title: 'Stock analysis', href: '/stock', label: 'Look one up',
+            text: 'Any stock, fund or coin, graded A to F against VOO and M2, with its doom-era value, its euphoria target, and what members of Congress and company insiders have traded in it.' },
+          { title: 'Taxes', href: '/tax', label: 'Check out your taxes', need: 'us',
+            text: 'This year’s federal and state tax on your investing, worked out live from your brokers, and every move that would lower it: losses to take before the year ends, gains at 0%, retirement account room. An estimate, not tax advice.' },
+          { title: 'Crystal Ball', on: 'crystal_on', href: '/crystal', card: 'Crystal Ball', label: 'Check out the Crystal Ball',
+            site: ['bitcoin.connoraherne.com/crystal-ball', 'https://bitcoin.connoraherne.com/crystal-ball/'],
+            text: 'For anyone following Bitcoin: where it is in its four-year cycle, where models put this cycle’s bottom and the next top, and how each model did on past cycles.' },
+        ],
+      },
+      {
+        title: 'Options',
+        items: [
+          { title: 'Getting shares back', href: '/options', label: 'Check out the Options page', need: 'sells_options',
+            text: 'When a covered call takes your shares, Basis asks whether you want them back and pitches puts to get them. In a call’s last two days in the money, it offers rolls to keep them.' },
+          { title: 'Puts you can afford', href: '/options', label: 'Check out this week’s menu', need: 'sells_options',
+            text: 'Every put on the menu is sized to what one account can secure. Contracts nobody bids on are left out, and a wide spread counts the bid, not the middle.' },
+          { title: 'Bollinger band picks', href: '/options', label: 'Check out the menu', need: 'sells_options',
+            text: 'A closer covered call when a stock runs above its upper band, and a closer put when one on your list falls below its lower band while still above its 200-day average.' },
+          { title: 'Option trades', on: 'trades_options', href: '/trade', card: 'Trading options', label: 'Check out Option trades',
+            text: 'If you buy calls and puts to trade: Bollinger band setups on what you hold, a call after a fall below the lower band and a put after a jump above the upper one, with how each kind has tested on your own stocks.' },
+        ],
+      },
+      {
+        title: 'Margin and money',
+        items: [
+          { title: 'What to sell first', href: '/risk', label: 'Check out the Margin page', need: 'margin',
+            text: 'Pick a goal, like a fall your account can take before a margin call, and Basis lists the sales that reach it, weakest-graded holdings first.' },
+          { title: 'Your broker’s margin rates', card: 'Margin rates per stock', label: 'Paste yours', need: 'margin',
+            text: 'Paste the positions table from your broker’s margin screen and Basis uses each stock’s own maintenance rate (25% for most, up to 100%), not one rate for all.' },
+          { title: 'Overnight estimates', href: '/', label: 'Check out Home',
+            text: 'While stock prices are paused, every holding is estimated from futures, Bitcoin and Ether, so your net worth keeps moving overnight and on weekends, marked Estimate.' },
+          { title: 'Other currencies and countries', card: 'Country', label: 'Check your country',
+            text: 'Cash, trades and stocks in Canadian dollars, or any currency, count in US dollars at each day’s rate. Basis reads your country from your brokerage; outside the US, the US tax pages step aside.' },
+        ],
+      },
+      {
+        title: 'Alerts',
+        items: [
+          { title: 'Notifications on this computer', act: 'notify', need: 'notify', card: 'Notifications', label: 'Turn on notifications',
+            text: 'Basis can show its alerts as notifications while it is open: last week’s review, big news on your largest holdings, a thin margin cushion. The bell at the top turns them on and off.' },
+          { title: 'News alerts', card: 'Notifications', label: 'Choose your alerts',
+            text: 'Real news on one of your 10 largest holdings, three a day at most: earnings, guidance, a deal, a lawsuit, a rating change, a big move. It opens that stock’s stories in the Briefing.' },
+        ],
+      },
+    ],
+    small: [
+      'Click any column heading to sort a table by it.',
+      'A calmer sidebar: Briefing beside Market, the weekly review at the bottom.',
+      'Phone alerts reach iPhones again.',
+      'The report card says the date its yearly figures start from.',
+    ],
+  },
+};

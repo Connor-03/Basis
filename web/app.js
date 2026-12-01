@@ -226,6 +226,7 @@
     document.querySelectorAll('[data-page="tax"]').forEach((a) => { a.hidden = !!(m && m.country && m.country !== 'US'); });
     showBell();
     if (m && !ST.notesStarted) { ST.notesStarted = true; pollNotes(); }
+    if (m) maybeWhatsNew();
     if (!m) {
       fill(main, ST.error
         ? h('div', { class: 'loadview' }, h('div', { class: 'ltext', text: 'Basis could not load your numbers' }), h('div', { class: 'lslow faint', text: ST.error }),
@@ -3514,11 +3515,78 @@
     if (show) fill(updateBtn, h('i'), u.last && !u.last.seen && !u.available ? 'Updated' : 'Update');
     paintUpPop(u);
   }
+  // ---- What's new: a window once after each update (web/whatsnew.js), each new thing with a way straight to it ----
+  let wnMod = null;
+  function goCard(title) {
+    go('/settings');
+    let n = 0;
+    const t = setInterval(() => {
+      const el = [...document.querySelectorAll('.card h2')].find((x) => (x.childNodes[0] || {}).textContent === title);
+      if (!el && ++n < 50) return;
+      clearInterval(t);
+      if (!el) return;
+      const c = el.closest('.card');
+      c.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      c.classList.add('flash');
+      setTimeout(() => c.classList.remove('flash'), 2200);
+    }, 100);
+  }
+  async function openWhatsNew(version, auto) {
+    wnMod = wnMod || await import('/static/whatsnew.js').catch(() => null);
+    const n = wnMod && wnMod.NOTES[version];
+    if (!n) return false;
+    const m = ST.model || {};
+    const fits = (it) => !it.need || (it.need === 'sells_options' ? m.sells_options : it.need === 'margin' ? (m.margin || []).length
+      : it.need === 'us' ? (m.country || 'US') === 'US' : it.need === 'notify' ? canNotify() : true);
+    const groups = n.groups.map((g) => ({ ...g, items: g.items.filter(fits) })).filter((g) => g.items.length);
+    const count = groups.reduce((s, g) => s + g.items.length, 0);
+    const prev = document.activeElement;
+    const close = () => {
+      ov.remove(); document.removeEventListener('keydown', esc);
+      api('/api/whatsnew', { json: { version } }).catch(() => null);
+      if (ST.update && ST.update.last && !ST.update.last.seen && ST.update.last.to === version) api('/api/update', { json: { action: 'dismiss' } }).then(checkUpdate).catch(() => null);
+      if (prev && prev.focus) prev.focus();
+    };
+    const esc = (e) => { if (e.key === 'Escape') close(); };
+    const way = (it) => {
+      if (it.act === 'notify') {
+        if (notesOn()) return h('span', { class: 'wnon', text: 'On' });
+        return h('button', { type: 'button', class: 'wnlink', text: it.label + ' →', onclick: async (e) => { e.currentTarget.disabled = true; if (await setNotes(true)) fill(e.currentTarget.parentNode, h('span', { class: 'wnon', text: 'On' })); else e.currentTarget.disabled = false; } });
+      }
+      if (it.on && !m[it.on]) return h('button', { type: 'button', class: 'wnlink', text: 'Turn it on in Data and settings →', onclick: () => { close(); goCard(it.card); } });
+      if (it.href) return h('button', { type: 'button', class: 'wnlink', text: it.label + ' →', onclick: () => { close(); go(it.href); } });
+      if (it.card) return h('button', { type: 'button', class: 'wnlink', text: it.label + ' →', onclick: () => { close(); goCard(it.card); } });
+      return null;
+    };
+    const item = (it) => h('div', { class: 'wnitem' }, h('b', { text: it.title }), h('p', { text: it.text }),
+      h('div', { class: 'wnways' }, way(it), it.site ? h('a', { class: 'wnsite', href: it.site[1], target: '_blank', rel: 'noopener', text: it.site[0] }) : null));
+    const x = h('button', { type: 'button', class: 'wnx', 'aria-label': 'Close', title: 'Close', onclick: close }, '\u00d7');
+    const panel = h('div', { class: 'wnp', tabindex: '-1' },
+      h('div', { class: 'wnhead' }, h('div', {}, h('span', { class: 'wneye', text: auto ? 'Just updated' : 'What\u2019s new' }), h('h2', { id: 'wnTitle', text: `Basis ${version}` }),
+        h('p', { text: `${count} new things since ${n.from}. Each one opens from here.` })), x),
+      h('div', { class: 'wnbody' }, groups.map((g) => h('section', { class: 'wnsec' }, h('h3', { text: g.title }), h('div', { class: 'wngrid' }, g.items.map(item)))),
+        n.small && n.small.length ? h('section', { class: 'wnsec' }, h('h3', { text: 'Smaller things' }), h('ul', { class: 'wnsmall' }, n.small.map((t) => h('li', { text: t })))) : null),
+      h('div', { class: 'wnfoot' }, h('a', { href: `https://github.com/Connor-03/Basis/releases/tag/v${version}`, target: '_blank', rel: 'noopener', text: 'Every change, in detail' }),
+        h('button', { type: 'button', class: 'btn primary', text: 'Got it', onclick: close })));
+    const ov = h('div', { class: 'wn', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'wnTitle', onclick: (e) => { if (e.target === ov) close(); } }, panel);
+    document.body.append(ov);
+    document.addEventListener('keydown', esc);
+    if (auto) upPop.hidden = true;
+    panel.focus();                                   // the window itself, so no button opens with a focus ring
+    return true;
+  }
+  async function maybeWhatsNew() {
+    if (ST.wnChecked || !ST.model || !(ST.model.app || {}).ready) return;
+    ST.wnChecked = true;
+    const d = await api('/api/whatsnew').catch(() => null);
+    if (d && d.seen !== d.version) openWhatsNew(d.version, true);
+  }
+
   // the same news as a pop-up in the top right corner, until it is closed with its X (once per version)
   const upPop = h('div', { class: 'uppop', role: 'status', 'aria-live': 'polite', hidden: true });
   document.body.append(upPop);
   function paintUpPop(u) {
-    const fresh = !!(u.last && !u.last.seen && !u.available && !u.installer_only);
+    const fresh = !!(u.last && !u.last.seen && !u.available && !u.installer_only) && !(wnMod && wnMod.NOTES[u.last.to]);
     const out = (u.available || u.installer_only) && u.popup_closed !== u.latest && !u.busy;
     if (!u.supported || !(fresh || out)) { upPop.hidden = true; return; }
     const x = h('button', { type: 'button', class: 'uppop-x', 'aria-label': 'Close', title: 'Close' }, '\u00d7');
@@ -3603,6 +3671,9 @@
     auto.addEventListener('change', async () => { await api('/api/update', { json: { check: auto.checked } }).catch(() => null); msg.textContent = auto.checked ? 'Basis will look for new versions.' : 'Basis will not look for new versions or contact GitHub.'; });
     fill(box, h('h2', { text: 'About Basis' }),
       kv('Version', (u && u.current) || (f && f.version) || '-'),
+      h('div', { style: 'margin:8px 0 4px' }, h('button', { type: 'button', class: 'btn small', text: 'What\u2019s new in this version', onclick: async () => {
+        if (!(await openWhatsNew((u && u.current) || (f && f.version)))) msg.textContent = 'Nothing is listed for this version.';
+      } })),
       f ? kv('Program folder', f.folder) : null, f && f.data_folder ? kv('Your data', f.data_folder) : null,
       u && u.supported ? h('div', { style: 'margin-top:12px' },
         h('label', { class: 'check' }, auto, ' Look for new versions (asks GitHub twice a day, sends nothing about you)'),

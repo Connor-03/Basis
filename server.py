@@ -1310,6 +1310,7 @@ def first_sync():
             if not cur.get('done'):
                 db.set_setting('first_run', {**cur, 'done': True, 'at': datetime.now().isoformat(timespec='seconds')})
             JOB['done'] = True
+            db.set_setting('whatsnew_seen', paths.version())      # a new install starts on this version: nothing is new yet
             if res['errors']:
                 JOB['error'] = 'Some accounts could not be read: ' + '; '.join(res['errors'])[:300]
         except ValueError as e:
@@ -1516,6 +1517,8 @@ class H(BaseHTTPRequestHandler):
             if p == '/api/bye':                              # the page is closing (see basis.pyw)
                 STATE['bye'] = STATE['seen'] = time.time()
                 return self._send(200, {'ok': True})
+            if p == '/api/whatsnew':
+                return self._send(200, {'version': paths.version(), 'seen': db.setting('whatsnew_seen')})
             if p == '/api/notes':
                 on = push.desktop_on(db)
                 notes, last = push.desk_since(db, qs.get('after'))
@@ -2020,6 +2023,9 @@ def post_action(p, b):
                            'VALUES(?,?,?,?,?,?,?,?)', vals)}
     if p == '/api/manual/delete':
         db.x('DELETE FROM manual WHERE id=?', (int(b['id']),))
+        return {'ok': True}
+    if p == '/api/whatsnew':
+        db.set_setting('whatsnew_seen', str(b.get('version') or paths.version()))
         return {'ok': True}
     if p == '/api/desktop-alerts':
         on = bool(b.get('on'))
