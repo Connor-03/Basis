@@ -1278,6 +1278,7 @@ a.btn { text-decoration: none; }
 .mixrow { display: grid; grid-template-columns: 150px minmax(0, 1fr) 48px; gap: 12px; align-items: center; font-size: 13.5px; color: var(--body); }
 .mixrow b { font-family: var(--mono); font-weight: 500; text-align: right; color: var(--text); }
 .mixrow input[type=range] { width: 100%; accent-color: var(--accent); }
+.mixrow input[type=range]:focus { outline: none; }
 .mixrow.rest span { color: var(--dim); }
 @media (max-width: 900px) {
   .takes { grid-template-columns: 1fr; }
