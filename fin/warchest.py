@@ -20,6 +20,8 @@ import bisect
 import json
 from datetime import date, timedelta
 
+from . import fx
+
 CRASHES = [  # key, name, search window (the lowest close inside it, measured from the highest close before that)
     ('1987', 'Black Monday', '1987-08-01', '1987-12-31'),
     ('dotcom', 'Dot-com bust', '2000-01-01', '2002-12-31'),
@@ -217,7 +219,8 @@ def _buying_power(db, account_id):
     r = db.one('SELECT balances FROM snap_snapshots WHERE account_id=? ORDER BY id DESC LIMIT 1', (account_id,))
     try:
         bal = json.loads((r or {}).get('balances') or '[]')
-        bp = sum(float(x.get('buying_power') or 0) for x in bal if (x.get('currency') or {}).get('code', 'USD') == 'USD')
+        bp, _ = fx.in_dollars([(float(x.get('buying_power') or 0), fx.code(x.get('currency'))) for x in bal],
+                              {fx.code(x.get('currency')): fx.rate_now(db, fx.code(x.get('currency'))) for x in bal})
         return bp if bal else None
     except (ValueError, TypeError):
         return None

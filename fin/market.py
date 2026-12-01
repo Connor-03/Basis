@@ -113,7 +113,7 @@ class Yahoo:
         divs = sorted((datetime.fromtimestamp(int(k) + tz, timezone.utc).date().isoformat(), v.get('amount') or 0)
                       for k, v in (ev.get('dividends') or {}).items())
         return {'bars': bars, 'splits': splits, 'divs': divs, 'type': meta.get('instrumentType'),
-                'name': meta.get('longName') or meta.get('shortName')}
+                'name': meta.get('longName') or meta.get('shortName'), 'currency': meta.get('currency')}
 
     def ath(self, symbol):
         """All-time high (intraday, split-adjusted like the rest of Yahoo's bars) and the day it was set: the highest

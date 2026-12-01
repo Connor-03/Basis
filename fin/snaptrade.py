@@ -27,7 +27,7 @@ import urllib.request
 import uuid
 from datetime import date, datetime, timedelta
 
-from . import paths, secret
+from . import fx, paths, secret
 
 BASE = os.environ.get('SNAPTRADE_BASE', 'https://api.snaptrade.com')
 PREFIX = ''
@@ -273,6 +273,9 @@ def normalize(a):
     ev = {'date': d, 'settle': _d(a.get('settlement_date')) or d, 'ts': a.get('trade_date') if _d(a.get('trade_date')) == d else d, 'code': t,
           'symbol': (opt or {}).get('underlying') or sym, 'qty': abs(units) if units is not None else None,
           'price': price, 'amount': amount, 'desc': desc, 'kind': 'other', 'sub': t.lower(), 'name': name or ''}
+    cur = fx.code(a.get('currency'))
+    if fx.foreign(cur):
+        ev['currency'] = cur
     if t in ('BUY', 'SELL', 'REI'):
         if opt:
             low = desc.lower()
@@ -403,7 +406,8 @@ def _sync(db, log, days_back):
              'excluded.account_id), institution=excluded.institution, name=excluded.name, number=excluded.number, '
              'kind=excluded.kind, authorization_id=excluded.authorization_id, meta=excluded.meta',
              (sa['id'], aid, inst, sa.get('display_name'), num[-8:], _kind(sa), sa.get('connection_id'),
-              json.dumps({k: sa.get(k) for k in ('raw_type', 'cash_or_margin', 'status', 'sync_status', 'net_value')})))
+              json.dumps({**{k: sa.get(k) for k in ('raw_type', 'cash_or_margin', 'status', 'sync_status', 'net_value', 'balance')},
+                          'type': (sa.get('meta') or {}).get('type') if isinstance(sa.get('meta'), dict) else None})))
         aid = db.one('SELECT account_id FROM snap_accounts WHERE snap_id=?', (sa['id'],))['account_id']
         summary['accounts'] += 1
         # a connection made minutes ago: SnapTrade lists the holdings at once but gathers the history over a while
@@ -417,7 +421,12 @@ def _sync(db, log, days_back):
             opts = [p for p in allpos if ((p.get('instrument') or {}).get('kind') or '') == 'option']
             db.x('INSERT INTO snap_snapshots(account_id, at, positions, options, balances) VALUES(?,?,?,?,?)',
                  (aid, datetime.now().isoformat(timespec='seconds'), json.dumps(pos), json.dumps(opts), json.dumps(bal)))
-            cash = sum(_f(b.get('cash')) or 0 for b in bal if ((b.get('currency') or {}).get('code') or 'USD') == 'USD')
+            # cash in every currency the account holds, in US dollars at the latest rate
+            curs = {fx.code(b.get('currency')) for b in bal}
+            rates = fx.fetch_now(_yahoo(), db, curs)
+            cash, missing = fx.in_dollars([(_f(b.get('cash')) or 0, fx.code(b.get('currency'))) for b in bal], rates)
+            if missing:
+                summary['errors'].append(f"{inst}: no exchange rate for {', '.join(sorted(missing))} cash, left out")
             for p in pos:                                     # Fidelity's core money market is cash too
                 ps, pdesc = _sym(p)
                 if is_cash_fund(ps, pdesc) or p.get('cash_equivalent'):
@@ -464,6 +473,11 @@ def _sync(db, log, days_back):
     save(conf)
     db.log('snaptrade sync', summary)
     return summary
+
+
+def _yahoo():
+    from .sync import YH
+    return YH
 
 
 def still_loading(db, account_id):

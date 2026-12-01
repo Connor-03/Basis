@@ -22,7 +22,7 @@ sys.path.insert(0, HERE)
 from fin import paths  # noqa: E402
 
 paths.ensure()
-from fin import advice, agent, analytics, bands, briefing, buyback, congress, crystal, dip, doom, estimate, euphoria, imports, intraday, m2, macro, market, moves, options, push, reconcile, sellfirst, snaptrade, stock, sync, tax, update, valuation, warchest, week, wheel  # noqa: E402
+from fin import advice, agent, analytics, bands, briefing, buyback, congress, crystal, dip, doom, estimate, euphoria, imports, intraday, m2, macro, market, moves, options, push, reconcile, region, sellfirst, snaptrade, stock, sync, tax, update, valuation, warchest, week, wheel  # noqa: E402
 from fin.db import DB  # noqa: E402
 
 DESKTOP = paths.MODE == 'desktop'
@@ -106,6 +106,7 @@ def model(force=False, stale_ok=False):
         m['estimate'] = estimate.summary(m)
         m['trades_options'] = bool(db.setting('trades_options', False))
         m['crystal_on'] = bool(db.setting('crystal_on', False))
+        m['country'], m['country_how'] = region.country(db)
         m['nfa_advising'] = bool(db.setting('nfa_advising', False))
         STATE['model'], STATE['model_key'], STATE['model_at'] = m, key, time.time()
         return m
@@ -694,7 +695,7 @@ def sell_first(qs):
     c = STATE.get('sell_ctx')
     if not c or c['key'] != key:
         try:
-            taxer, wash = tax.pricer(db, m)
+            taxer, wash = tax.pricer(db, m) if m.get('country') == 'US' else (None, set())     # US federal tax only
         except Exception as e:
             log('sell first: tax', e)
             taxer, wash = None, set()
@@ -2206,6 +2207,17 @@ def post_action(p, b):
         STATE['advice'] = None
         bump()
         return {'on': on}
+    if p == '/api/country':
+        c = b.get('country')
+        if c in region.COUNTRIES:
+            db.set_setting('country', c)
+        else:
+            db.x("DELETE FROM settings WHERE key='country'")       # back to reading it from the accounts
+        STATE['sell_ctx'] = None
+        bump()
+        found = region.country(db)
+        db.log('country set', {'country': found[0], 'how': found[1]})
+        return {'country': found[0], 'how': found[1]}
     if p == '/api/crystal-on':
         on = bool(b.get('on'))
         db.set_setting('crystal_on', on)

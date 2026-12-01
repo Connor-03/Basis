@@ -73,6 +73,8 @@ class DB:
                           ('hidden', 'INTEGER NOT NULL DEFAULT 0')):
             if col not in cols:
                 self.c.execute(f'ALTER TABLE accounts ADD COLUMN {col} {decl}')
+        if 'currency' not in {r[1] for r in self.c.execute('PRAGMA table_info(symbols)')}:
+            self.c.execute('ALTER TABLE symbols ADD COLUMN currency TEXT')     # what Yahoo quotes it in; prices are kept in US dollars
         if new:
             os.chmod(path, 0o600)
 

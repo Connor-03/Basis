@@ -181,6 +181,7 @@
     const m = ST.model;
     document.querySelectorAll('[data-page="trade"]').forEach((a) => { a.hidden = !(m && m.trades_options); });
     document.querySelectorAll('[data-page="crystal"]').forEach((a) => { a.hidden = !(m && m.crystal_on); });
+    document.querySelectorAll('[data-page="tax"]').forEach((a) => { a.hidden = !!(m && m.country && m.country !== 'US'); });
     if (!m) {
       fill(main, ST.error
         ? h('div', { class: 'loadview' }, h('div', { class: 'ltext', text: 'Basis could not load your numbers' }), h('div', { class: 'lslow faint', text: ST.error }),
@@ -884,6 +885,10 @@
       'If you sell a stock at a loss and buy the same stock within 30 days before or after, the loss doesn\u2019t count this year: it\u2019s added to the cost of the new shares instead, so it lowers your tax when you sell those. It isn\u2019t lost, only put off.',
       'A put assigned to you counts as buying, and so can selling a put that is deep in the money (Basis never pitches those). It only matters for sales in a taxable account. Buying the shares back in an IRA within the window is worse: that loss is gone for good.',
       'Not tax advice: check with your tax software or a tax professional.'],
+    'Superficial loss': [
+      'Canada\u2019s rule: if you sell at a loss and you (or your spouse, or a company you control) buy the same shares within 30 days before or after, and still hold them 30 days after the sale, the loss is denied. It\u2019s added to the new shares\u2019 adjusted cost base instead, so it counts when you sell those.',
+      'It only matters outside a TFSA, RRSP or FHSA. Buying the shares back inside one of those within the window loses the loss for good.',
+      'Not tax advice: check with your tax software or an accountant.'],
     'Covered calls in the money': [
       'A covered call that is in the money near expiry will likely be assigned: your broker sells the 100 shares at the strike. To keep them, roll the call: buy it back and sell a later call in the same order.',
       'Up and out moves the strike as high as the new premium pays for, for a credit. Same strike buys more time for a credit. Over today\u2019s price moves the strike above the price, for a credit or the smallest debit. Net is what the roll pays (credit) or costs (debit) in all; Chance is the new call\u2019s delta, about the odds it ends in the money too.',
@@ -2016,6 +2021,21 @@
     return card('Trading options',
       h('div', { class: 'sellsw' }, h('p', { class: 'dim', text: 'Turn this on if you buy calls and puts to trade (separate from selling them). An Option trades page then shows Bollinger band setups on what you hold: a call when one falls below its lower band, a put when one jumps above its upper band, each with how that kind of setup has tested on your stocks and a contract to buy.' }), sw));
   }
+  const COUNTRIES = [['', 'Read it from my accounts'], ['US', 'United States'], ['CA', 'Canada'], ['other', 'Somewhere else']];
+  const COUNTRY_NAME = { US: 'the United States', CA: 'Canada', other: 'somewhere outside the United States and Canada' };
+  function countryCard(m) {
+    const picked = m.country_how === 'picked';
+    const sel = h('select', { 'aria-label': 'Country', onchange: async () => {
+      sel.disabled = true;
+      try { await api('/api/country', { json: { country: sel.value } }); await load(true); render(); }
+      catch (er) { sel.disabled = false; alert(er.message); }
+    } }, COUNTRIES.map(([k, t]) => h('option', { value: k, text: t, selected: picked ? k === m.country : k === '' })));
+    const how = picked ? `You picked ${COUNTRY_NAME[m.country]}.`
+      : String(m.country_how || '').startsWith('found: ') ? `Your accounts look like ${COUNTRY_NAME[m.country]} (${m.country_how.slice(7)}).`
+      : 'Nothing in your accounts says otherwise, so Basis assumes the United States.';
+    return card('Country', h('div', { class: 'sellsw' }, h('p', { class: 'dim', text: `${how} The Taxes page and the tax column in What to sell first work out United States federal tax, so they show only there. In Canada, a sale at a loss bought back within 30 days is a superficial loss rather than a wash sale. Amounts are in US dollars: anything held or paid in another currency is turned into dollars at that day's rate.` }), sel));
+  }
+  const washWord = () => ((ST.model && ST.model.country) === 'CA' ? 'superficial loss' : 'wash sale');
   const CRYSTAL_SITE = 'https://bitcoin.connoraherne.com/crystal-ball/';
   function crystalCard(m) {
     const on = !!m.crystal_on;
@@ -2205,9 +2225,9 @@
   const bbWhen = (days) => (days <= 0 ? 'today' : days === 1 ? 'tomorrow' : `in ${days} days`);
   async function bbPost(body) { const r = await api('/api/buyback', { json: body }); menuChanged(); return r; }
   // the wash sale line under a call-away taken at a loss, with its (?)
-  const bbWash = (x, done) => (x.loss && x.wash_until ? h('p', { class: 'bbwash' },
-    done ? (x.washed ? `The ${money(x.loss, 0)} loss became a wash sale: it moves into the new shares’ cost.` : `Back after the wash sale window: the ${money(x.loss, 0)} loss counts this year.`)
-      : `Sold at a ${money(x.loss, 0)} loss. Shares back by ${shortDate(x.wash_until)} make it a wash sale.`, helpIcon('Wash sale')) : null);
+  const bbWash = (x, done) => (x.loss && x.wash_until && (ST.model || {}).country !== 'other' ? h('p', { class: 'bbwash' },
+    done ? (x.washed ? `The ${money(x.loss, 0)} loss became a ${washWord()}: it moves into the new shares’ cost.` : `Back after the ${washWord()} window: the ${money(x.loss, 0)} loss counts this year.`)
+      : `Sold at a ${money(x.loss, 0)} loss. Shares back by ${shortDate(x.wash_until)} make it a ${washWord()}.`, helpIcon(washWord() === 'wash sale' ? 'Wash sale' : 'Superficial loss')) : null);
   // the strike setting: under the price they went for, any strike, or up to a price
   function bbModes(plan, changed) {
     const cap = h('input', { type: 'number', step: '0.5', min: '0', inputmode: 'decimal', value: plan.mode === 'max' && plan.max ? plan.max : '', placeholder: plan.strike, 'aria-label': `Highest strike for ${plan.symbol} puts` });
@@ -2354,7 +2374,7 @@
         { label: 'Back at', r: true, get: (x) => price(x.avg_back) },
         { label: 'Put premium', r: true, get: (x) => money(x.kept, 0) },
         { label: 'Round trip', r: true, cls: (x) => tone(x.round_trip), get: (x) => smoney(x.round_trip, 0) },
-        { label: 'Shares', r: true, m: true, get: (x) => `${qty(x.shares)}${x.washed ? ', wash sale' : ''}` }], record))) : null;
+        { label: 'Shares', r: true, m: true, get: (x) => `${qty(x.shares)}${x.washed ? ', ' + washWord() : ''}` }], record))) : null;
     fill(sec,
       calls.length ? h('div', { class: 'card bbcard' }, ht('Covered calls in the money'),
         h('p', { class: 'dim', style: 'margin:0 0 12px;font-size:13.5px', text: 'If one of these closes over its strike at expiry, your broker sells the shares at the strike. Keep them by rolling: buy the call back and sell a later one in the same order.' }), ...calls) : null,
@@ -2427,7 +2447,7 @@
     box.fillMenu = (mn) => {
       if (mn.error) { fill(puts, h('div', { class: 'alert bad', text: mn.error })); return; }
       const b = (mn.buyback || {})[p.symbol] || { rows: [], note: 'Not in this menu yet. Refresh chains to build it again.' };
-      const pick = { closest: 'best odds', support: 'at support', after_wash: 'after the wash window' };
+      const pick = { closest: 'best odds', support: 'at support', after_wash: 'after the 30 days' };
       const accts = new Set(b.rows.map((r) => r.account)).size > 1 || b.rows.some((r) => r.account_id !== p.account_id);
       fill(puts, b.rows.length ? h('div', { class: 'opt-table' }, table([
         { label: 'Put', get: (r) => h('div', {}, h('span', { class: 'sym', text: price(r.strike) }), fsub(`${shortDate(r.expiry)}${r.contracts > 1 ? ` x${r.contracts}` : ''}, ${r.pick === 'longer' ? `${r.days} days` : pick[r.pick]}${accts ? `, in ${r.account}` : ''}`)) },
@@ -4458,7 +4478,7 @@
     const about = h('div', { class: 'card about' }, h('div', { class: 'loading', text: 'Loading' }));
 
     // settings first, then accounts, then the data behind them
-    const optCards = [sellCard(m), m.sells_options ? rules : null, tradeCard(m), nfaCard(m), crystalCard(m), estCard(m)];      // the selling switch, its rules while it is on
+    const optCards = [countryCard(m), sellCard(m), m.sells_options ? rules : null, tradeCard(m), nfaCard(m), crystalCard(m), estCard(m)];      // the selling switch, its rules while it is on
     const col = (...k) => h('div', { class: 'grid' }, ...k.filter(Boolean));
     const sect = (id, title, ...kids) => h('section', { class: 'setsec', id: 'set-' + id }, title ? h('h2', { class: 'section-title', text: title }) : null, ...kids);
     const jumps = h('nav', { class: 'chips setjump', 'aria-label': 'Sections' }, [['settings', 'Settings'], ['accounts', 'Accounts'], ['data', 'Your data'], ['about', 'About']].map(([k, l]) =>
@@ -5080,6 +5100,10 @@
     const body = h('div', {}, h('div', { class: 'loading', text: 'Working out the year' }));
     page.append(h('div', { class: 'head' }, h('div', {}, h('h1', {}, 'Taxes', helpIcon('Taxes')),
       h('p', { class: 'sub', text: 'Your tax on investing this year, worked out live from what your brokers report, and every move that would make it smaller. An estimate, not tax advice.' }))), body);
+    if (m.country && m.country !== 'US') {
+      fill(body, h('div', { class: 'alert', text: `This page works out United States federal tax, and your country is set to ${COUNTRY_NAME[m.country]}, so it stays out of the way. Change the country below if that is wrong.` }), countryCard(m));
+      return;
+    }
     const d = await api('/api/tax?year=' + year).catch((e) => ({ error: e.message }));
     if (!body.isConnected) return;
     if (d.error) { fill(body, h('div', { class: 'alert bad', text: d.error })); return; }
@@ -5846,7 +5870,7 @@
   }
   function openMore() {
     openSheet(h('h2', { text: 'More' }), h('div', { class: 'more-list' },
-      [...(ST.model && ST.model.trades_options ? [['/trade', 'Option trades']] : []), ['/advice', 'Basis Advising'], ['/market', 'Market'], ['/briefing', 'Briefing'], ['/risk', 'Margin'], ['/tax', 'Taxes'], ['/assets', 'Assets dashboard'], ['/doom', 'Doom dashboard'], ['/euphoria', 'Euphoria dashboard'], ['/stock', 'Stock analysis'], ...(ST.model && ST.model.crystal_on ? [['/crystal', 'Crystal Ball']] : []), ['/week', 'Weekly review'], ['/activity', 'Activity'], ['/settings', 'Data and settings'], ['/customize', 'Customize']].map(([href, t]) => h('a', { href, text: t }))));
+      [...(ST.model && ST.model.trades_options ? [['/trade', 'Option trades']] : []), ['/advice', 'Basis Advising'], ['/market', 'Market'], ['/briefing', 'Briefing'], ['/risk', 'Margin'], ...(ST.model && ST.model.country !== 'US' ? [] : [['/tax', 'Taxes']]), ['/assets', 'Assets dashboard'], ['/doom', 'Doom dashboard'], ['/euphoria', 'Euphoria dashboard'], ['/stock', 'Stock analysis'], ...(ST.model && ST.model.crystal_on ? [['/crystal', 'Crystal Ball']] : []), ['/week', 'Weekly review'], ['/activity', 'Activity'], ['/settings', 'Data and settings'], ['/customize', 'Customize']].map(([href, t]) => h('a', { href, text: t }))));
   }
   async function openSymbol(sym) {
     openSheet(h('div', { class: 'loading', text: 'Loading ' + sym }));

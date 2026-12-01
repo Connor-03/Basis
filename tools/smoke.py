@@ -264,6 +264,41 @@ def crystal_math():
     shutil.rmtree(folder, ignore_errors=True)
 
 
+def fx_region_math():
+    """Other currencies and countries, offline: trades and cash in Canadian dollars become US dollars at that day's
+    rate, pence count a hundredth of a pound, and a Canadian brokerage, account type or currency makes the country
+    Canada until you pick one."""
+    import tempfile
+    from fin import analytics, fx, region, snaptrade
+    from fin.db import DB
+    ok(fx.unit('GBp') == ('GBP', 0.01) and fx.pair('CAD') == 'CADUSD=X' and not fx.foreign(None) and fx.foreign('CAD'),
+       'currency codes and their rate symbols')
+    tot, miss = fx.in_dollars([(100, 'USD'), (100, 'CAD'), (5, 'EUR')], {'CAD': 0.7})
+    ok(abs(tot - 170) < 1e-9 and miss == {'EUR'}, 'cash in two currencies adds up in dollars, one without a rate is named')
+    ev = snaptrade.normalize({'type': 'BUY', 'trade_date': '2026-11-02', 'symbol': {'symbol': 'SHOP.TO'}, 'units': 2,
+                              'price': 200.0, 'amount': -400.0, 'currency': {'code': 'CAD'}})
+    ok(ev and ev.get('currency') == 'CAD', 'a SnapTrade trade in Canadian dollars says so')
+
+    class P:
+        def px(self, s, d):
+            return {'2026-11-02': 0.70, '2026-11-03': 0.72}.get(d) if s == 'CADUSD=X' else None
+    evs = [dict(ev), {'date': '2026-11-03', 'amount': 50.0, 'kind': 'income', 'currency': 'CAD'}, {'date': '2026-11-03', 'amount': 9.0, 'kind': 'income'}]
+    analytics._in_dollars(evs, P())
+    ok(abs(evs[0]['amount'] + 280) < 1e-9 and abs(evs[0]['price'] - 140) < 1e-9 and abs(evs[1]['amount'] - 36) < 1e-9 and evs[2]['amount'] == 9.0,
+       "each event at its own day's rate, dollar events untouched")
+    db = DB(os.path.join(tempfile.mkdtemp(prefix='basis-region-'), 'r.db'))
+    ok(region.country(db) == ('US', 'default'), 'no accounts: the United States')
+    db.x("INSERT INTO snap_accounts(snap_id, institution, name, meta) VALUES('a', 'Robinhood', 'Individual', '{}')")
+    ok(region.detect(db)[0] == 'US', 'a US brokerage stays the United States')
+    db.x("INSERT INTO snap_accounts(snap_id, institution, name, meta) VALUES('b', 'Questrade', 'Margin', '{}')")
+    ok(region.detect(db) == ('CA', 'Questrade'), 'a Canadian brokerage makes it Canada')
+    db.x("DELETE FROM snap_accounts WHERE snap_id='b'")
+    db.x("""INSERT INTO snap_accounts(snap_id, institution, name, meta) VALUES('c', 'Interactive Brokers', 'Main', '{"type": "TFSA"}')""")
+    ok(region.detect(db) == ('CA', 'Interactive Brokers TFSA'), 'a TFSA makes it Canada')
+    db.set_setting('country', 'other')
+    ok(region.country(db) == ('other', 'picked'), 'your own pick wins')
+
+
 def buyback_math():
     """Covered calls, offline: a call-away is asked about once, a yes starts a plan, puts sold since count toward it, puts
     assigned and 100-share buys bring the shares back; a call-away at a loss opens a wash sale window. The menu pitches
@@ -652,6 +687,7 @@ def main():
     stocks()
     congress_math()
     crystal_math()
+    fx_region_math()
     buyback_math()
     tax_math()
     briefing_math()

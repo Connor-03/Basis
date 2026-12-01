@@ -11,7 +11,7 @@ from bisect import bisect_left, bisect_right
 from collections import defaultdict
 from datetime import date, datetime, timedelta
 
-from . import snaptrade
+from . import fx, snaptrade
 from .m2 import M2
 from .engine import Replay
 from .imports import account_events
@@ -268,12 +268,16 @@ def build(db, quotes, today=None, pending=True, hidden=False):
         a['_balances'] = db.q('SELECT d, kind, value, note FROM balances WHERE account_id=? ORDER BY d', (a['id'],))
         sa = db.q('SELECT meta FROM snap_accounts WHERE account_id=?', (a['id'],))
         a['_linked'] = bool(sa)
-        a['_broker_value'] = sum(((json.loads(x['meta'] or '{}').get('net_value') or {}).get('amount') or 0) for x in sa) or None
+        nets = [json.loads(x['meta'] or '{}').get('net_value') or {} for x in sa]
+        a['_broker_value'] = fx.in_dollars([(n.get('amount') or 0, fx.code(n.get('currency'))) for n in nets],
+                                           {fx.code(n.get('currency')): fx.rate_now(db, fx.code(n.get('currency'))) for n in nets})[0] or None
         # the broker's own cash and buying power from the last sync (what can secure a cash-secured put)
         snap = db.one('SELECT at, balances FROM snap_snapshots WHERE account_id=? ORDER BY id DESC LIMIT 1', (a['id'],)) if sa else None
-        bal = [b for b in json.loads((snap or {}).get('balances') or '[]') if ((b.get('currency') or {}).get('code') or 'USD') == 'USD']
-        a['_snapbal'] = {'at': snap['at'], 'cash': sum(b.get('cash') or 0 for b in bal),
-                         'buying_power': sum(b.get('buying_power') or 0 for b in bal) if any(b.get('buying_power') is not None for b in bal) else None} if bal else None
+        bal = json.loads((snap or {}).get('balances') or '[]')
+        rates = {fx.code(b.get('currency')): fx.rate_now(db, fx.code(b.get('currency'))) for b in bal}
+        a['_snapbal'] = {'at': snap['at'], 'cash': fx.in_dollars([(b.get('cash') or 0, fx.code(b.get('currency'))) for b in bal], rates)[0],
+                         'buying_power': fx.in_dollars([(b.get('buying_power') or 0, fx.code(b.get('currency'))) for b in bal], rates)[0]
+                         if any(b.get('buying_power') is not None for b in bal) else None} if bal else None
     profiles = {r['symbol']: json.loads(r['profile']) for r in db.q('SELECT symbol, profile FROM symbols WHERE profile IS NOT NULL')}
     maint_over = db.setting('maintenance', {}) or {}
     groups = type_groups(db)
@@ -288,8 +292,11 @@ def build(db, quotes, today=None, pending=True, hidden=False):
         per.append((a, evs, basis_snap))
     manual = db.q('SELECT * FROM manual ORDER BY id')
     all_syms |= {m['symbol'] for m in manual if m.get('symbol')}
+    curs = {e['currency'] for _, evs, _ in per for e in evs if e.get('currency')}
+    all_syms |= {fx.pair(c) for c in curs}
     prices = Prices(db, all_syms)
     for _, evs, _ in per:
+        _in_dollars(evs, prices)
         prices.add_trade_prices(evs)
     prices.set_live({sym: live_price(q)['live'] for sym, q in quotes.items()}, today)
 
@@ -826,6 +833,22 @@ def live_price(q, est=True):
     if e and e.get('price') and e.get('base_at') == at:      # made from this trade: a newer trade makes it void
         out.update(live=e['price'], est=e)
     return out
+
+
+def _in_dollars(evs, prices):
+    """Events a broker reported in another currency (fin/fx.py), in US dollars at that day's rate. An event from before
+    Basis has a rate stays as reported (the rate history covers every date a holding has a price for)."""
+    for e in evs:
+        cur = e.get('currency')
+        if not cur:
+            continue
+        r = prices.px(fx.pair(cur), e['date'])
+        if not r:
+            continue
+        r *= fx.unit(cur)[1]
+        for k in ('amount', 'price'):
+            if e.get(k):
+                e[k] *= r
 
 
 def _priced_gaps(g, prices, today):
