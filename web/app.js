@@ -911,7 +911,7 @@
       'Basis doesn\u2019t know your goals, your job, your taxes or when you need the money, which is most of what a real adviser asks about. Treat a take as a second look, not an instruction. Worth acting on means the numbers are far from common sense (trailing the index, losing ground to M2, a margin call within an ordinary fall); Watch means worth a look; Going well means just that.'],
     'Same money, somewhere else': [
       'What your money would have made somewhere else: what you had at the start, and every dollar you put in after, grown at the S&P 500\u2019s (VOO), the Nasdaq-100\u2019s (QQQM) or M2\u2019s daily pace instead of your own. Your own return is time-weighted, so money put in is never counted as a gain.',
-      'M2 is the dollars in checking, savings and money market accounts. When it grows, each dollar is a smaller slice of all dollars, so an M2 fund (if there were one) would only keep your slice the same: what it makes is what your money needed just to keep up. Anything over it is a real gain; anything under it means your share of all money shrank, even when the number went up.'],
+      'M2 is the dollars in checking, savings and money market accounts. When it grows, each dollar is a smaller slice of all dollars, so an M2 fund (hypothetical: there isn\u2019t one) would only keep your slice the same: what it makes is what your money needed just to keep up. Anything over it is a real gain; anything under it means your share of all money shrank, even when the number went up.'],
     'Try a different mix': [
       'Your whole portfolio as it really went (leverage included), with a share moved into Bitcoin, the S&P 500 (VOO), the Nasdaq-100 (QQQM) or cash, put back to those shares at the start of each month. The lines are your own money each way: what you had at the start and every deposit since.',
       'A year is the yearly return over the range; worst fall is the deepest drop from a high; swings is volatility, how much it moves in a typical year. Bitcoin prices start in 2021 in Basis, so a mix with Bitcoin starts there too. Past returns, not a forecast.'],
@@ -5589,7 +5589,7 @@
       row('You', 'what really happened', you.ret, you.gain, null, 'you'),
       ...rows.map((r) => row(r.label, r.sub, r.ret, r.gain, vs(r.beat)))];
     if (m2 && isNum(m2.gain)) {
-      out.push(row('An M2 fund', 'grows with the dollar supply', m2.ret, m2.gain, vs(m2.beat), 'm2'));
+      out.push(row('An M2 fund (Hypothetical)', 'grows with the dollar supply', m2.ret, m2.gain, vs(m2.beat), 'm2'));
       const real = isNum(you.ret) && isNum(m2.ret) ? (1 + you.ret) / (1 + m2.ret) - 1 : null;
       const ahead = m2.beat >= 0;
       out.push(h('div', { class: 'smnote ' + (ahead ? 'up' : 'down') },
@@ -5686,7 +5686,7 @@
         { name: 'You', color: 'var(--s-you)', values: hs.value.slice(i0) },
         { name: 'The mix', color: 'var(--accent-hi)', values: path((i) => mixR[i - i0]) },
         { name: 'All in VOO', color: 'var(--s-voo)', values: path((i) => R.voo[i]), dot: true },
-        { name: 'An M2 fund', color: 'var(--s-m2)', values: path((i) => R.m2[i]), dash: true }];
+        { name: 'An M2 fund (Hypothetical)', color: 'var(--s-m2)', values: path((i) => R.m2[i]), dash: true }];
       fill(legend, series.map((s) => h('span', {}, s.dash ? h('i', { class: 'dash', style: `background:repeating-linear-gradient(90deg, ${s.color} 0 4px, transparent 4px 7px)` }) : mkKey(s.color), s.name)));
       lineChart(box, { dates: dates.slice(i0), series, height: 280, label: 'Your money in a different mix', titleFmt: (dd) => longDate(dd) });
       const yrs = Math.max((new Date(dates[n - 1]) - new Date(dates[i0])) / 3.15576e10, 1 / 365);
@@ -5694,7 +5694,7 @@
         if (worst > -5e-4) worst = 0;
         const mean = rs.reduce((a, b) => a + b, 0) / (rs.length || 1), sd = Math.sqrt(rs.reduce((a, b) => a + (b - mean) ** 2, 0) / (rs.length || 1));
         return { ret: g - 1, ann: yrs >= 1 ? g ** (1 / yrs) - 1 : g - 1, worst, vol: sd * Math.sqrt(252) }; };
-      const rowsM = [['You', metr((i) => R.you[i]), series[0].values], ['The mix', metr((i) => mixR[i - i0]), series[1].values], ['All in VOO', metr((i) => R.voo[i]), series[2].values], ['An M2 fund', metr((i) => R.m2[i]), series[3].values]];
+      const rowsM = [['You', metr((i) => R.you[i]), series[0].values], ['The mix', metr((i) => mixR[i - i0]), series[1].values], ['All in VOO', metr((i) => R.voo[i]), series[2].values], ['An M2 fund (Hypothetical)', metr((i) => R.m2[i]), series[3].values]];
       fill(stats, h('div', { class: 'opt-table' }, table([
         { label: '', get: (r) => h('b', { text: r[0] }) },
         { label: yrs >= 1 ? 'A year' : 'Return', r: true, cls: (r) => tone(r[1].ann), get: (r) => spct(r[1].ann, 1) },
