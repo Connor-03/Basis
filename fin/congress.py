@@ -30,7 +30,13 @@ UA = {'User-Agent': 'Mozilla/5.0'}
 PAGE = 100
 TEST_PAGES = 3 if os.environ.get('BASIS_TEST') else None      # tests read a few pages, not the whole history
 MIN_NET = 15000          # a member counts as buying or selling a stock past this, net (or always, if you follow them)
-DEFAULT_FOLLOW = ['P000197']                     # Nancy Pelosi; change it with the Follow button on a member
+# who you follow until you change it (the Follow button on a member): Nancy Pelosi, and the members Unusual Whales'
+# yearly Congress trading reports found with the highest returns. 2024 (Fortune, Jan 8 2025): David Rouzer, best of
+# all, and Ron Wyden. 2025 (Benzinga, Jan 16 2026, the top 10): Warren Davidson, Donald Norcross, Terri Sewell, Bryan
+# Steil, Alex Padilla, Nick LaLota, Rick Scott, Michael Guest, Tom McClintock, Dwight Evans. Bioguide IDs, checked
+# against the congress-legislators list.
+DEFAULT_FOLLOW = ['P000197', 'R000603', 'W000779', 'D000626', 'N000188', 'S001185', 'S001213', 'P000145', 'L000598',
+                  'S001217', 'G000591', 'M001177', 'E000296']
 RANGES = [(1001, 15000), (15001, 50000), (50001, 100000), (100001, 250000), (250001, 500000), (500001, 1000000),
           (1000001, 5000000), (5000001, 25000000), (25000001, 50000000), (50000001, None)]
 OPTION_RE = re.compile(r'([\d,]+)\s+(call|put)\s+options?\s+with\s+a\s+strike\s+price\s+of\s+\$([\d,.]+)\s+and\s+an\s+'
