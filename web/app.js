@@ -4374,7 +4374,7 @@
       const bufIn = h('input', { type: 'number', step: '0.01', placeholder: 'e.g. -700' });
       const cashIn = h('input', { type: 'number', step: '0.01', placeholder: 'e.g. 61250' });
       const msg = h('div', { class: 'msg' });
-      form.append(h('p', { class: 'dim', style: 'margin:0;font-size:13.5px', text: `If your broker’s margin screen shows a different buffer, type it here and the estimate recalibrates the rates of the holdings you have not entered a rate for. Right now the estimate is ${money(mg.excess, 0)}.` + (acct.linked ? ' The loan comes from Robinhood through SnapTrade.' : '') }),
+      form.append(h('p', { class: 'dim', style: 'margin:0;font-size:13.5px', text: `If your broker’s margin screen shows a different buffer, type it here and the estimate recalibrates the rates of the holdings you have not entered a rate for. Right now the estimate is ${money(mg.excess, 0)}.` + (acct.linked ? ' The loan comes from your broker through SnapTrade.' : '') }),
         h('div', { class: 'line' }, h('label', { class: 'f' }, 'Buffer your broker shows now', bufIn),
           acct.linked ? null : h('label', { class: 'f' }, 'Margin balance owed today', cashIn),
           h('button', { class: 'btn primary', text: 'Recalibrate', onclick: async () => {
@@ -4385,7 +4385,7 @@
               await load(true); render();
             } catch (e) { msg.textContent = e.message; }
           } })), msg,
-        mg.scale_note ? h('div', { class: 'dim', style: 'font-size:12.5px', text: mg.scale_note }) : null);
+        mg.scale_note ? h('div', { class: 'dim', style: 'font-size:12.5px', text: mg.scale_note }) : '');
       // the loan's rate: typed in, or else read from the last interest charge
       const rateIn = h('input', { type: 'number', step: '0.01', min: '0', max: '30', placeholder: 'e.g. 6.25' }), freeIn = h('input', { type: 'number', step: '1', min: '0', placeholder: '0' });
       const rmsg = h('div', { class: 'msg' });
