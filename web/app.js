@@ -43,8 +43,9 @@
   // a dollar change with its percent; censored, the percent alone
   const chgText = (v, p, dp = 2, mdp = 0) => (CENSOR ? spct(p, dp) : `${smoney(v, mdp)} (${spct(p, dp)})`);
   const SCRUB = /\$\s?\d[\d,]*(\.\d+)?(\s?(k|K|M|million|billion|trillion)\b)?/g;
+  const isPublic = (n) => !!(n.parentElement && n.parentElement.closest('[data-public]'));
   const scrubText = (root) => {
-    const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, { acceptNode: (n) => (isPublic(n) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT) });
     for (let n = w.nextNode(); n; n = w.nextNode()) {
       const t = n.nodeValue;
       if (t && t.indexOf('$') >= 0 && SCRUB.test(t)) { SCRUB.lastIndex = 0; n.nodeValue = t.replace(SCRUB, '$' + HID); }
@@ -171,14 +172,15 @@
   new MutationObserver((list) => {
     if (!CENSOR) return;
     for (const mu of list) {
-      if (mu.type === 'characterData') { const t = mu.target.nodeValue; if (t && t.indexOf('$') >= 0 && SCRUB.test(t)) { SCRUB.lastIndex = 0; mu.target.nodeValue = t.replace(SCRUB, '$' + HID); } SCRUB.lastIndex = 0; }
-      else for (const nd of mu.addedNodes) { if (nd.nodeType === 3) { const t = nd.nodeValue; if (t && t.indexOf('$') >= 0 && SCRUB.test(t)) { SCRUB.lastIndex = 0; nd.nodeValue = t.replace(SCRUB, '$' + HID); } SCRUB.lastIndex = 0; } else if (nd.nodeType === 1) scrubText(nd); }
+      if (mu.type === 'characterData') { if (isPublic(mu.target)) continue; const t = mu.target.nodeValue; if (t && t.indexOf('$') >= 0 && SCRUB.test(t)) { SCRUB.lastIndex = 0; mu.target.nodeValue = t.replace(SCRUB, '$' + HID); } SCRUB.lastIndex = 0; }
+      else for (const nd of mu.addedNodes) { if (nd.nodeType === 3) { if (isPublic(nd)) continue; const t = nd.nodeValue; if (t && t.indexOf('$') >= 0 && SCRUB.test(t)) { SCRUB.lastIndex = 0; nd.nodeValue = t.replace(SCRUB, '$' + HID); } SCRUB.lastIndex = 0; } else if (nd.nodeType === 1) scrubText(nd); }
     }
   }).observe(document.body, { childList: true, subtree: true, characterData: true });
 
   function render() {
     const m = ST.model;
     document.querySelectorAll('[data-page="trade"]').forEach((a) => { a.hidden = !(m && m.trades_options); });
+    document.querySelectorAll('[data-page="crystal"]').forEach((a) => { a.hidden = !(m && m.crystal_on); });
     if (!m) {
       fill(main, ST.error
         ? h('div', { class: 'loadview' }, h('div', { class: 'ltext', text: 'Basis could not load your numbers' }), h('div', { class: 'lslow faint', text: ST.error }),
@@ -976,7 +978,7 @@
       'Your holdings, your Doom watch list and the tickers you looked up lately are graded in the background and listed here. These are yardsticks, not advice; every number shows how it was worked out.'],
     'Crystal Ball': [
       'A guide to where Bitcoin is in its four-year cycle. Every rule is a take: one guess at where the bottom is, when it comes, when the next top comes, how high it goes, or what Bitcoin is worth now. The answer is the median of the takes, and each take was replayed on the 2017 and 2021 cycles with only the data that existed then, so its record shows beside it.',
-      'The treasury table at the bottom moves each company with Bitcoin at the price you pick, and shows what your own shares would be worth there. The same page runs at bitcoin.connoraherne.com/crystal-ball. Not advice: past cycles are three data points.'],
+      'The chart shows this cycle with a bottom era and a top era: the price and date windows the models agree on, followed once the price enters them. The dashed path is one way to the top target, shaped like a past recovery. The same page runs at bitcoin.connoraherne.com/crystal-ball. Not advice: past cycles are three data points.'],
     'Graded stocks': ['Each stock’s overall grade (the average of its grades, as a GPA from 0 to 4), its doom-era value and euphoria target, forward P/E, and its yearly return against VOO and M2. Click a column to sort; click a row for the full analysis.'],
     'Basis grade': [
       'Nine grades, A to F, each with a fixed rule (hover a grade to see it): return vs VOO and vs M2, forward P/E, growth for the price (PEG), value against its own past, price against its doom-era value, room to its euphoria target, expected growth, and the analysts.',
@@ -2013,6 +2015,19 @@
       } }, h('i'), h('span', { text: on ? 'On' : 'Off' }));
     return card('Trading options',
       h('div', { class: 'sellsw' }, h('p', { class: 'dim', text: 'Turn this on if you buy calls and puts to trade (separate from selling them). An Option trades page then shows Bollinger band setups on what you hold: a call when one falls below its lower band, a put when one jumps above its upper band, each with how that kind of setup has tested on your stocks and a contract to buy.' }), sw));
+  }
+  const CRYSTAL_SITE = 'https://bitcoin.connoraherne.com/crystal-ball/';
+  function crystalCard(m) {
+    const on = !!m.crystal_on;
+    const sw = h('button', { type: 'button', class: 'acsw', role: 'switch', 'aria-checked': String(on), 'aria-label': 'Show the Crystal Ball',
+      onclick: async (e) => {
+        const b = e.currentTarget; b.disabled = true; b.setAttribute('aria-checked', String(!on)); b.lastChild.textContent = on ? 'Off' : 'On';
+        try { await api('/api/crystal-on', { json: { on: !on } }); await load(true); render(); }
+        catch (er) { b.disabled = false; b.setAttribute('aria-checked', String(on)); b.lastChild.textContent = on ? 'On' : 'Off'; alert(er.message); }
+      } }, h('i'), h('span', { text: on ? 'On' : 'Off' }));
+    return card('Crystal Ball',
+      h('div', { class: 'sellsw' }, h('p', { class: 'dim' }, 'For anyone following Bitcoin. Turn this on and a Crystal Ball page shows where Bitcoin is in its four-year cycle, read from its own history: where models put this cycle’s bottom, when the next top comes and how high it goes, each replayed on past cycles. It runs on the web too, at ',
+        h('a', { href: CRYSTAL_SITE, target: '_blank', rel: 'noopener', text: 'bitcoin.connoraherne.com/crystal-ball' }), '.'), sw));
   }
   function sellCard(m) {
     return card('Selling options',
@@ -4443,7 +4458,7 @@
     const about = h('div', { class: 'card about' }, h('div', { class: 'loading', text: 'Loading' }));
 
     // settings first, then accounts, then the data behind them
-    const optCards = [sellCard(m), m.sells_options ? rules : null, tradeCard(m), nfaCard(m), estCard(m)];      // the selling switch, its rules while it is on
+    const optCards = [sellCard(m), m.sells_options ? rules : null, tradeCard(m), nfaCard(m), crystalCard(m), estCard(m)];      // the selling switch, its rules while it is on
     const col = (...k) => h('div', { class: 'grid' }, ...k.filter(Boolean));
     const sect = (id, title, ...kids) => h('section', { class: 'setsec', id: 'set-' + id }, title ? h('h2', { class: 'section-title', text: title }) : null, ...kids);
     const jumps = h('nav', { class: 'chips setjump', 'aria-label': 'Sections' }, [['settings', 'Settings'], ['accounts', 'Accounts'], ['data', 'Your data'], ['about', 'About']].map(([k, l]) =>
@@ -4613,12 +4628,17 @@
     return { rates, total };
   }
 
-  // Crystal Ball: the Bitcoin cycle guide (fin/crystal.py), drawn by the same script as bitcoin.connoraherne.com/crystal-ball
+  // Crystal Ball: the Bitcoin cycle guide (fin/crystal.py), drawn by the same files as bitcoin.connoraherne.com/crystal-ball
+  // (web/crystal, brought over from the site's source by tools/crystal_sync.py). Bitcoin's price is not yours, so the
+  // page is marked data-public and hiding amounts leaves it alone.
   let crystalMod = null;
   async function crystalPage(page) {
     page.classList.add('wide');
-    page.append(h('div', { class: 'head' }, h('div', {}, h('h1', {}, 'Crystal Ball', helpIcon('Crystal Ball')),
-      h('p', { class: 'sub', text: 'Where Bitcoin is in its four-year cycle, read from its own history, as a crowd of takes on where the bottom is, when the next top comes and how high it goes.' }))));
+    const quote = h('div', { class: 'quote' });
+    page.append(h('div', { class: 'head cbhead' }, h('div', {}, h('h1', {}, 'Crystal Ball', helpIcon('Crystal Ball')),
+      h('p', { class: 'sub' }, 'Bitcoin’s four-year cycle, from the last peak to the next. The same page runs at ', h('a', { href: CRYSTAL_SITE, target: '_blank', rel: 'noopener', text: 'bitcoin.connoraherne.com/crystal-ball' }), '.')),
+      h('div', { class: 'cbx', 'data-public': '' }, quote)));
+    if (!ST.model.crystal_on) { page.append(crystalCard(ST.model)); return; }
     const body = h('div', {}, loadingView('Reading the Bitcoin cycle', 'The first look fetches the whole history since 2010. After that it opens at once.'));
     page.append(body);
     if (!document.getElementById('crystalCss')) document.head.append(h('link', { id: 'crystalCss', rel: 'stylesheet', href: '/static/crystal/crystal.css' }));
@@ -4629,12 +4649,13 @@
       if (!d.waiting) break;
       await new Promise((r) => setTimeout(r, 3000));
     }
+    if (d.on === false) { fill(body, crystalCard(ST.model)); return; }
     if (d.error || d.waiting) { fill(body, h('div', { class: 'alert bad', text: d.error || 'The Bitcoin history is still downloading. Try again in a minute.' })); return; }
-    crystalMod = crystalMod || await import('/static/crystal/crystal.js');
+    crystalMod = crystalMod || await import('/static/crystal/page.js');
     if (ST.page !== 'crystal' || !body.isConnected) return;
-    const root = h('div', { class: 'cb-host' });
+    const root = h('div', { class: 'cbx cb-host', 'data-public': '' });
     fill(body, root);
-    crystalMod.mount(root, d, { publicPrices: true, node: 'your node', mine: CENSOR ? null : d.mine });
+    crystalMod.mountInto(root, quote, d, { node: 'your Bitcoin node' });
   }
 
   async function stockList(body) {
@@ -5825,7 +5846,7 @@
   }
   function openMore() {
     openSheet(h('h2', { text: 'More' }), h('div', { class: 'more-list' },
-      [...(ST.model && ST.model.trades_options ? [['/trade', 'Option trades']] : []), ['/advice', 'Basis Advising'], ['/market', 'Market'], ['/briefing', 'Briefing'], ['/risk', 'Margin'], ['/tax', 'Taxes'], ['/assets', 'Assets dashboard'], ['/doom', 'Doom dashboard'], ['/euphoria', 'Euphoria dashboard'], ['/stock', 'Stock analysis'], ['/crystal', 'Crystal Ball'], ['/week', 'Weekly review'], ['/activity', 'Activity'], ['/settings', 'Data and settings'], ['/customize', 'Customize']].map(([href, t]) => h('a', { href, text: t }))));
+      [...(ST.model && ST.model.trades_options ? [['/trade', 'Option trades']] : []), ['/advice', 'Basis Advising'], ['/market', 'Market'], ['/briefing', 'Briefing'], ['/risk', 'Margin'], ['/tax', 'Taxes'], ['/assets', 'Assets dashboard'], ['/doom', 'Doom dashboard'], ['/euphoria', 'Euphoria dashboard'], ['/stock', 'Stock analysis'], ...(ST.model && ST.model.crystal_on ? [['/crystal', 'Crystal Ball']] : []), ['/week', 'Weekly review'], ['/activity', 'Activity'], ['/settings', 'Data and settings'], ['/customize', 'Customize']].map(([href, t]) => h('a', { href, text: t }))));
   }
   async function openSymbol(sym) {
     openSheet(h('div', { class: 'loading', text: 'Loading ' + sym }));

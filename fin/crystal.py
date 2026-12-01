@@ -20,7 +20,9 @@ Data, all free and keyless:
   the next retarget from a mempool API (a local mempool backend or mempool.space).
 - Spot price from Coinbase. Treasury companies: holdings from CoinGecko, prices from Yahoo.
 
-refresh() fetches into a folder; analyze() reads only that folder.
+refresh() fetches into a folder; analyze() reads only that folder. eras() then follows the bottom and top eras: each
+era is the model's price and date window, locked the first time price enters it, and its lowest (or highest)
+reading from daily closes and the spot quotes seen on each run. It keeps what it saw in the folder.
 """
 import json
 import math
@@ -1587,3 +1589,105 @@ def analyze(folder):
         'series': _series_out(s),
         'treasury': _treasury(folder, s, k, levels),
     }
+
+
+# ---- bottom and top eras: windows the price is tracked through once it enters them ----
+def _era_track(window, samples, as_of, side='bottom'):
+    """Replay quotes and closes in timestamp order, including late-arriving closes."""
+    better = (lambda a, b: a > b) if side == 'top' else (lambda a, b: a < b)
+    entered = exited = extreme = provisional = None
+    expiry = (date.fromisoformat(window['end']) + timedelta(days=1)).isoformat() + 'T00:00:00'
+    for at, price, source in sorted(samples):
+        day = at[:10]
+        if day > as_of or day < window['start'] or not price or not math.isfinite(price) or price <= 0:
+            continue
+        reading = {'date': day, 'price': price, 'source': source, 'at': at}
+        inside = day <= window['end'] and window['lo'] <= price <= window['hi']
+        if entered is None:
+            if not inside:
+                continue
+            entered = at
+        if exited is None:
+            if inside:
+                if extreme is None or better(price, extreme['price']):
+                    extreme = reading
+                continue
+            exited, provisional = min(at, expiry), extreme
+        if better(price, provisional['price']):
+            provisional = reading
+    if entered and not exited and as_of > window['end']:
+        exited = expiry
+        provisional = extreme
+    return {'window': window, 'entered': entered, 'exited': exited,
+            ('high' if side == 'top' else 'low'): extreme, side: provisional}
+
+
+def _era_scan(data, saved, closes, window, first, cutoff, side):
+    if data['spot'] and data.get('spot_at'):
+        at = datetime.fromtimestamp(data['spot_at'], timezone.utc).isoformat(timespec='microseconds')[:26]
+        if first <= at[:10] < cutoff:
+            saved['quotes'][at] = data['price']
+    samples = [(day + 'T23:59:59.999999', row[0], 'close') for day, row in closes.items()
+               if first <= day < cutoff and day <= data['cm_last']]
+    samples.extend((at, price, 'spot') for at, price in saved['quotes'].items() if first <= at[:10] < cutoff)
+    return _era_track(window, samples, data['as_of'], side)
+
+
+def _bottom_era(data, folder, closes):
+    peak = data['now']['top']
+    if not peak:
+        return None
+    saved = _load(folder, 'bottom-era', {}) or {}
+    if saved.get('peak') != peak:
+        saved = {'peak': peak, 'quotes': {}}
+    window = saved.get('window')
+    if not window:
+        price = data['questions']['bottom_price']['crowd']
+        dates = data['questions']['bottom_date']['crowd']
+        if not price or not dates or data['now']['bottom_set']:
+            return None
+        window = dict(start=dates['lo'], end=dates['hi'], lo=price['lo'], hi=price['hi'])
+    next_halving = next((h for h in data['halvings'] if h > peak), '9999-12-31')
+    result = _era_scan(data, saved, closes, window, max(peak, window['start']), next_halving, 'bottom')
+    if result['entered']:
+        saved['window'] = window            # new hourly estimates cannot move an era price has already entered
+    _save(folder, 'bottom-era', saved)
+    return result
+
+
+def _top_eras(data, folder, closes):
+    """Each following top, tracked across its halving and the forecast rollover."""
+    records = _load(folder, 'top-eras', {}) or {}
+    peak = data['now']['top']
+    # a revised peak date within the same halving cycle still forecasts the same next top
+    key = next((c['halving'] for c in data['cycles'] if c['top'] == peak), peak)
+    price = data['questions']['top_price']['crowd']
+    dates = data['questions']['top_date']['crowd']
+    if key and price and dates:
+        current = records.setdefault(key, {'quotes': {}})
+        if not current.get('locked'):
+            current['window'] = dict(start=dates['lo'], end=dates['hi'], lo=price['lo'], hi=price['hi'])
+    active, history = None, []
+    for cycle, record in sorted(records.items()):
+        window = record['window']
+        # follow highs through the forecast peak's own cycle, its recovery after the halving between included;
+        # the record freezes at the halving after it
+        cutoff = next((h for h in data['halvings'] if h > window['end']), '9999-12-31')
+        result = _era_scan(data, record, closes, window, window['start'], cutoff, 'top')
+        if result['entered']:
+            record['locked'] = True
+        if cycle == key:
+            active = result
+        elif result['entered']:
+            history.append(result)
+    _save(folder, 'top-eras', records)
+    return active, history
+
+
+def eras(data, folder):
+    """Add bottom_era, top_era and past_top_eras to analyze()'s result. Run it once per refresh, after analyze(): each run
+    records the spot quote it sees."""
+    closes = _load(folder, 'cm', {}) or {}
+    data['bottom_era'] = _bottom_era(data, folder, closes)
+    data['top_era'], data['past_top_eras'] = _top_eras(data, folder, closes)
+    return data

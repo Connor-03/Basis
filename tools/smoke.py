@@ -251,6 +251,16 @@ def crystal_math():
     ok(any(t['record'] for t in a['questions']['bottom_price']['takes']) and a['questions']['top_date']['record'],
        'takes are replayed on past cycles')
     ok(a['questions']['top_date']['crowd']['mid'] > a['as_of'], 'the next top is ahead')
+    # eras: a window the price sits in is entered, and its low is the lowest reading inside it
+    a['now'].update(top='2025-10-06', bottom_set=False)
+    a['questions']['bottom_price']['crowd'] = {'lo': 1.0, 'mid': 2.0, 'hi': 1e9}
+    a['questions']['bottom_date']['crowd'] = {'lo': '2025-10-07', 'mid': '2025-12-01', 'hi': '2026-03-01'}
+    crystal.eras(a, folder)
+    e = a['bottom_era']
+    inside = [v[0] for d, v in cm.items() if '2025-10-07' <= d <= '2026-03-01' and d <= a['cm_last']]
+    ok(e and e['entered'] and e['low']['price'] == min(inside) and os.path.exists(os.path.join(folder, 'bottom-era.json')),
+       'the bottom era is entered and keeps its lowest reading')
+    ok('top_era' in a and isinstance(a['past_top_eras'], list), 'the top era is followed')
     shutil.rmtree(folder, ignore_errors=True)
 
 
@@ -709,12 +719,14 @@ def main():
         ok(all(not a['gaps']['shares'] for a in m['accounts']), 'share counts match the broker')
         types = {p.get('type') for p in m['positions']}
         ok('Bitcoin & Equivalents' in types and 'Crypto & Equivalents' in types, 'Bitcoin and crypto are grouped on their own')
-        for p in ('/api/setup', '/api/snaptrade', '/api/agent', '/api/update', '/api/doom?brief=1', '/api/euphoria?brief=1', '/api/dip', '/api/activity', '/api/stocks', '/api/crystal', '/api/buyback', '/api/tax', '/api/briefing', '/api/briefing?s=VOO'):
+        for p in ('/api/setup', '/api/snaptrade', '/api/agent', '/api/update', '/api/doom?brief=1', '/api/euphoria?brief=1', '/api/dip', '/api/activity', '/api/stocks', '/api/buyback', '/api/tax', '/api/briefing', '/api/briefing?s=VOO'):
             ok(call(p, timeout=120)[0] == 200, f'{p} answers')
         code, sfp = call('/api/sellfirst?goal=drop&target=30', timeout=120)
         ok(code == 200 and sfp.get('before') and isinstance(sfp.get('steps'), list), f"what to sell first answers ({len(sfp.get('steps') or [])} sales)")
         code, wkp = call('/api/week', timeout=120)
         ok(code == 200 and wkp.get('weeks') and 'ret' in wkp, 'the weekly review answers')
+        ok(call('/api/crystal')[1] == {'on': False}, 'the Crystal Ball starts off and fetches nothing')
+        ok(call('/api/crystal-on', {'on': True})[0] == 200 and call('/api/crystal')[1].get('on') is True, 'the Crystal Ball is switched on')
         ok(call('/api/trades', timeout=60)[1].get('on') is False, 'trading options starts off, with no Option trades page')
         ok(call('/api/trades-options', {'on': True})[0] == 200, 'trading options is switched on')
         code, trp = call('/api/trades', timeout=180)

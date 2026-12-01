@@ -105,6 +105,7 @@ def model(force=False, stale_ok=False):
         m['sync'] = STATE['sync']
         m['estimate'] = estimate.summary(m)
         m['trades_options'] = bool(db.setting('trades_options', False))
+        m['crystal_on'] = bool(db.setting('crystal_on', False))
         m['nfa_advising'] = bool(db.setting('nfa_advising', False))
         STATE['model'], STATE['model_key'], STATE['model_at'] = m, key, time.time()
         return m
@@ -578,7 +579,7 @@ def start_crystal_refresh():
         try:
             crystal.refresh(CRYSTAL, log=log, yahoo=sync.YH, node=cfg.get('node') or None,
                             mempool=cfg.get('mempool') or 'https://mempool.space')
-            STATE['crystal'] = crystal.analyze(CRYSTAL)
+            STATE['crystal'] = crystal.eras(crystal.analyze(CRYSTAL), CRYSTAL)
         except Exception as e:
             log('crystal:', e)
         finally:
@@ -759,26 +760,21 @@ def week_line(d):
     return f"You {d['ret'] * 100:+.1f}% ({vs})." + (f" Moved it most: {', '.join(x['symbol'] for x in big)}." if big else '')
 
 
-def crystal_state(m):
+def crystal_state():
+    """The Crystal Ball's reading, once the switch is on (Data and settings). Off, nothing is fetched."""
+    if not db.setting('crystal_on', False):
+        return {'on': False}
     d = STATE.get('crystal')
     if d is None and os.path.exists(os.path.join(CRYSTAL, 'cm.json')):
         try:
-            d = STATE['crystal'] = crystal.analyze(CRYSTAL)
+            d = STATE['crystal'] = crystal.eras(crystal.analyze(CRYSTAL), CRYSTAL)
         except Exception as e:
             log('crystal:', e)
     if d is None:
         if not os.environ.get('BASIS_TEST'):
             start_crystal_refresh()
-        return {'waiting': True}
-    # your shares of the treasury companies and your Bitcoin, for the price slider
-    syms = {c['symbol'] for c in d['treasury']['companies']} | {'BTC-USD'}
-    mine = {}
-    for p in m['positions']:
-        if p['symbol'] in syms and p.get('qty'):
-            r = mine.setdefault(p['symbol'], {'qty': 0.0, 'value': 0.0})
-            r['qty'] += p['qty']
-            r['value'] += p.get('value') or 0
-    return {**d, 'mine': mine}
+        return {'on': True, 'waiting': True}
+    return {**d, 'on': True}
 
 
 def start_stock_refresh(m):
@@ -898,7 +894,7 @@ def worker():
                 STATE['congress_at'] = now
                 start_congress_refresh()
             # Crystal Ball: once it has been opened, its data every hour (each source only when it is due)
-            if now - STATE.get('crystal_at', 0) > 3600 and os.path.exists(os.path.join(CRYSTAL, 'cm.json')):
+            if now - STATE.get('crystal_at', 0) > 3600 and os.path.exists(os.path.join(CRYSTAL, 'cm.json')) and db.setting('crystal_on', False):
                 STATE['crystal_at'] = now
                 start_crystal_refresh()
             # Briefing: once it has been opened, the news every 3 hours (a pull also starts when the page is opened an hour on)
@@ -1555,7 +1551,7 @@ class H(BaseHTTPRequestHandler):
             if p == '/api/stock':
                 return self._send(200, stock_state(qs.get('s')))
             if p == '/api/crystal':
-                return self._send(200, crystal_state(model(stale_ok=True)))
+                return self._send(200, crystal_state())
             if p == '/api/stocks':
                 return self._send(200, stocks_state())
             if p == '/api/congress':
@@ -2209,6 +2205,14 @@ def post_action(p, b):
         db.log('Basis Advising reads turned ' + ('on' if on else 'off'))
         STATE['advice'] = None
         bump()
+        return {'on': on}
+    if p == '/api/crystal-on':
+        on = bool(b.get('on'))
+        db.set_setting('crystal_on', on)
+        db.log('Crystal Ball turned ' + ('on' if on else 'off'))
+        bump()
+        if on and not os.environ.get('BASIS_TEST'):
+            start_crystal_refresh()
         return {'on': on}
     if p == '/api/trades-options':
         on = bool(b.get('on'))

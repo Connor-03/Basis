@@ -44,7 +44,7 @@ data in the background.
 | `fin/warchest.py` | The Doom dashboard's war chest and liquidation line, against past crashes back to 1987 |
 | `fin/stock.py` | Stock analysis: any symbol's Yahoo data, its performance against VOO and M2, its eras of doom and euphoria, doom-era value, euphoria target and grades |
 | `fin/congress.py` | Trades members of Congress report (from Capitol Trades), kept locally, by stock and by member |
-| `fin/crystal.py` | Crystal Ball: Bitcoin's daily history (CoinMetrics, coin days destroyed, difficulty), its cycles, every take and the crowd, replays on past cycles, mining and treasury companies |
+| `fin/crystal.py` | Crystal Ball: Bitcoin's daily history (CoinMetrics, coin days destroyed, difficulty), its cycles, every take and the crowd, replays on past cycles, mining and treasury companies; eras() follows the bottom and top eras |
 | `fin/euphoria.py` | The Euphoria score (the Doom score's mirror), its cycles, and your own highs against it |
 | `fin/valuation.py` | Index P/E and CAPE for the Market page |
 | `fin/m2.py` | M2 money supply from the Federal Reserve's H.6 release |
@@ -56,7 +56,7 @@ data in the background.
 | `fin/proc.py` | Starts and stops other programs the same way on Windows and Linux |
 | `fin/push.py` | Phone alerts by web push (server copies only; needs the `cryptography` package and https) |
 | `web/app.js`, `web/app.css`, `web/index.html` | The page. No framework; every element is built by the `h()` helper |
-| `web/crystal/crystal.js`, `web/crystal/crystal.css` | The Crystal Ball page, an ES module loaded by the Crystal Ball route; the same files draw bitcoin.connoraherne.com/crystal-ball |
+| `web/crystal/` | The Crystal Ball page (page.js, the chart crystal.js, the projected path cycle-path.js, crystal.css), ES modules loaded by the Crystal Ball route. They come from bitcoin.connoraherne.com/crystal-ball's source through `tools/crystal_sync.py`; change the site, then run the tool |
 | `web/recover.html`, `web/recover.js` | A separate small page that can undo a Customize change when the main page is broken |
 | `agent/RULES.md` | The rules the Customize chat follows |
 | `tools/` | `mock_snaptrade.py` and `demo_data.json` (a made-up portfolio for tests), `build_release.py`, `smoke.py` |
