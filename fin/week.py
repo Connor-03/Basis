@@ -8,6 +8,11 @@ count at that day's price. What is left (options, interest, cash and rounding) i
 
 The cushion at the start is worked out the way the Margin page works it out now: the account's value then, less each
 holding's maintenance at today's rates, less the puts that were open then.
+
+The same money somewhere else: your net worth at the start, and each day's money put in, grown at VOO's, QQQM's or M2's
+daily pace instead of yours. M2 is the dollars in checking, savings and money market accounts; when it grows, each
+dollar is a smaller slice of all dollars, so what an M2 fund would have made is what your money needed just to keep its
+share. What you made over that is your real gain.
 """
 from collections import defaultdict
 from datetime import date, datetime, timedelta
@@ -32,6 +37,16 @@ def weeks(dates, today):
     ms = [m for m in ms if dates and m.isoformat() > dates[0]][:KEEP]
     done = [m for m in ms if m + timedelta(days=4) < t or t.weekday() >= 5]
     return [m.isoformat() for m in ms], (done[0] if done else (ms[0] if ms else None))
+
+
+def same_money(value, flow, rets, i0, i1):
+    """The gain the money had at i0, and each day's money in after it, would have made at these daily returns (rets[i]:
+    the return from day i-1 to day i). Money that comes in on a day starts earning the next one, as in your own."""
+    v, put = value[i0], 0.0
+    for i in range(i0 + 1, i1 + 1):
+        v = v * (1 + (rets[i] or 0.0)) + flow[i]
+        put += flow[i]
+    return v - value[i0] - put
 
 
 def _key_parts(key):
@@ -72,9 +87,16 @@ def review(m, prices, mon, today, live=None, m2_yoy=None, stories=None):
     for sym, label in BENCH:
         a, b = prices.px(sym, s), px_end(sym)
         if a and b:
-            bench.append({'symbol': sym, 'label': label, 'ret': b / a - 1})
+            pts = {i: (px_end(sym) if i == i_e else prices.px(sym, dates[i])) for i in range(i_s, i_e + 1)}
+            rets = {i: (pts[i] / pts[i - 1] - 1) if pts[i] and pts[i - 1] else 0.0 for i in range(i_s + 1, i_e + 1)}
+            g = same_money(value, flow, rets, i_s, i_e)
+            bench.append({'symbol': sym, 'label': label, 'ret': b / a - 1, 'gain': round(g, 2), 'beat': round(gain - g, 2)})
     span = (date.fromisoformat(e) - date.fromisoformat(s)).days
     m2 = ((1 + m2_yoy) ** (span / 365) - 1) if m2_yoy is not None else None
+    m2_gain = None
+    if m2_yoy is not None:
+        rets = {i: (1 + m2_yoy) ** ((date.fromisoformat(dates[i]) - date.fromisoformat(dates[i - 1])).days / 365) - 1 for i in range(i_s + 1, i_e + 1)}
+        m2_gain = round(same_money(value, flow, rets, i_s, i_e), 2)
 
     # ---- each holding's part ----
     now_qty = defaultdict(float)
@@ -179,7 +201,7 @@ def review(m, prices, mon, today, live=None, m2_yoy=None, stories=None):
         return (value[i] + loan[i]) / value[i] if value[i] > 0 else None
 
     return {'week': mon, 'start': s, 'end': e, 'friday': fri, 'current': current, 'days': days,
-            'gain': round(gain, 2), 'ret': ret, 'bench': bench, 'm2': m2,
+            'gain': round(gain, 2), 'ret': ret, 'bench': bench, 'm2': m2, 'm2_gain': m2_gain,
             'value_start': round(value[i_s], 2), 'value_end': round(value[i_e], 2),
             'net_in': round(sum(flow[i_s + 1:i_e + 1]), 2),
             'movers': movers, 'rest': round(rest, 2), 'money': {k: round(v, 2) for k, v in money.items()},

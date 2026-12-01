@@ -70,8 +70,11 @@ folder yourself.
 - Briefing: the week's news on the market and on what you own, from free sources, ranked by how much each story
   matters and how much of your money it touches, every story with its picture and opening lines. Big news on your 10
   largest holdings can come as a phone alert.
-- Weekly review: each week against the S&P 500, the Nasdaq-100 and M2, what moved it, money in and out, the margin
-  cushion, the week's top stories and what is coming, with a Monday alert.
+- Weekly review: each week against the S&P 500, the Nasdaq-100 and M2, in percent and in dollars on your own money,
+  what moved it, money in and out, the margin cushion, the week's top stories and what is coming, with a Monday alert
+  and a card on Home once the week ends.
+- Basis NFA Advising (opt in; not financial advice): common-sense reads of your accounts against the same money in the
+  S&P 500, the Nasdaq-100 and M2, what stands out, and a place to try mixes like adding Bitcoin on your own history.
 - Taxes: this year's federal and state tax on your investing, live from your brokers' activity (gains lot by lot,
   options, wash sales, dividends, the safe harbor), and every move that lowers it, priced at your rates: losses to
   take, gains to take at 0%, IRA and business retirement plans, and the deadline for each.

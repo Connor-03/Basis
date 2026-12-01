@@ -1121,7 +1121,7 @@ def _combine(hists, prices):
     for h in hists:
         if not h['dates']:
             continue
-        series = [None] * len(dates)
+        series, fser = [None] * len(dates), [0.0] * len(dates)
         last = last_loan = None
         hi = {d: i for i, d in enumerate(h['dates'])}
         for d in dates:
@@ -1130,6 +1130,7 @@ def _combine(hists, prices):
                 last = h['value'][hi[d]]
                 last_loan = (h.get('loan') or [0.0] * len(h['dates']))[hi[d]]
                 flow[i] += h['flow'][hi[d]]
+                fser[i] = h['flow'][hi[d]]
                 if h.get('held'):
                     held[i] += h['held'][hi[d]]
                     held_prev[i] += h['held_prev'][hi[d]]
@@ -1137,7 +1138,7 @@ def _combine(hists, prices):
                 value[i] += last
                 loan[i] += last_loan or 0.0
                 series[i] = last
-        per.append({'account': h['account'], 'value': series})
+        per.append({'account': h['account'], 'value': series, 'flow': fser})
     net, run = [], 0.0
     for i, d in enumerate(dates):
         if i == 0:

@@ -90,7 +90,7 @@
   const ST = { model: null, page: 'home', range: 'All', mode: 'value', sort: ['value', -1], filter: '', acct: null,
                actFilter: { kind: '', symbol: '', account: '' }, menu: null, setup: null };
   const PAGES = { '/': 'home', '/positions': 'positions', '/options': 'options', '/income': 'income', '/analysis': 'analysis',
-                  '/risk': 'risk', '/activity': 'activity', '/settings': 'settings', '/market': 'market', '/doom': 'doom', '/euphoria': 'euphoria', '/assets': 'assets', '/customize': 'customize', '/stock': 'stock', '/crystal': 'crystal', '/tax': 'tax', '/briefing': 'briefing', '/week': 'week', '/trade': 'trade' };
+                  '/risk': 'risk', '/activity': 'activity', '/settings': 'settings', '/market': 'market', '/doom': 'doom', '/euphoria': 'euphoria', '/assets': 'assets', '/customize': 'customize', '/stock': 'stock', '/crystal': 'crystal', '/tax': 'tax', '/briefing': 'briefing', '/week': 'week', '/trade': 'trade', '/advice': 'advice' };
   const main = $('#main');
 
   function go(path, push = true) {
@@ -179,6 +179,7 @@
   function render() {
     const m = ST.model;
     document.querySelectorAll('[data-page="trade"]').forEach((a) => { a.hidden = !(m && m.trades_options); });
+    document.querySelectorAll('[data-page="advice"]').forEach((a) => { a.hidden = !(m && m.nfa_advising); });
     if (!m) {
       fill(main, ST.error
         ? h('div', { class: 'loadview' }, h('div', { class: 'ltext', text: 'Basis could not load your numbers' }), h('div', { class: 'lslow faint', text: ST.error }),
@@ -186,8 +187,8 @@
         : loadingView('Opening Basis', 'Working through your history. The first load after a start takes the longest; after that pages open at once.'));
       return;
     }
-    const fn = { home, positions, options, income, analysis, risk, activity, settings, market, doom: doomPage, euphoria: euphoriaPage, assets: assetsPage, customize: customizePage, stock: stockPage, crystal: crystalPage, tax: taxPage, briefing: briefingPage, week: weekPage, trade: tradePage }[ST.page] || home;
-    const page = h('div', { class: 'page' + (['market', 'analysis', 'income', 'options', 'tax', 'briefing', 'week', 'trade'].includes(ST.page) ? ' mid-w' : '') });
+    const fn = { home, positions, options, income, analysis, risk, activity, settings, market, doom: doomPage, euphoria: euphoriaPage, assets: assetsPage, customize: customizePage, stock: stockPage, crystal: crystalPage, tax: taxPage, briefing: briefingPage, week: weekPage, trade: tradePage, advice: advicePage }[ST.page] || home;
+    const page = h('div', { class: 'page' + (['market', 'analysis', 'income', 'options', 'tax', 'briefing', 'week', 'trade', 'advice'].includes(ST.page) ? ' mid-w' : '') });
     fill(main, page);
     desktopHooks();
     if (m.app && m.app.mode === 'desktop' && (!m.app.ready || ST.welcome) && ST.page !== 'customize') { welcomePage(page); return; }
@@ -905,6 +906,15 @@
       'The sales that bring this account to a goal: a fall it can take before a margin call (everything falling together), a cushion over maintenance, a leverage, or an amount of cash. A sale pays down the loan by what it brings in, so your equity stays the same while the maintenance falls by the holding\u2019s rate: selling $\u20601,000 of a stock at 25% maintenance frees $\u2060250 of cushion, at 40% it frees $\u2060400.',
       'The order: the weakest-graded holdings first (F, then D, then C and the ungraded, then B, then A, from Stock analysis), and within a grade the sale that costs the least tax this year for each dollar of cushion it frees, then the higher maintenance rate. Each sale is priced on top of the ones before it, by working your return again, so losses that wipe out this year\u2019s gains come up as the saving they are. The lots are losses first, then long-term gains, then short-term gains.',
       'Shares that back a covered call are left out: sold, they would leave the call uncovered. The last sale is only as many shares as the goal needs.'],
+    'Basis NFA Advising': [
+      'NFA: not financial advice. Every take on this page is arithmetic on the accounts you linked, said plainly: how they did against the same money in an index fund or an M2 fund, how much leverage and how big a single bet you carry, holdings Stock analysis grades D or F, cash sitting while a loan costs interest, and what Bitcoin would have done in your mix.',
+      'Basis doesn\u2019t know your goals, your job, your taxes or when you need the money, which is most of what a real adviser asks about. Treat a take as a second look, not an instruction. Worth acting on means the numbers are far from common sense (trailing the index, losing ground to M2, a margin call within an ordinary fall); Watch means worth a look; Going well means just that.'],
+    'Same money, somewhere else': [
+      'What your money would have made somewhere else: what you had at the start, and every dollar you put in after, grown at the S&P 500\u2019s (VOO), the Nasdaq-100\u2019s (QQQM) or M2\u2019s daily pace instead of your own. Your own return is time-weighted, so money put in is never counted as a gain.',
+      'M2 is the dollars in checking, savings and money market accounts. When it grows, each dollar is a smaller slice of all dollars, so an M2 fund (if there were one) would only keep your slice the same: what it makes is what your money needed just to keep up. Anything over it is a real gain; anything under it means your share of all money shrank, even when the number went up.'],
+    'Try a different mix': [
+      'Your whole portfolio as it really went (leverage included), with a share moved into Bitcoin, the S&P 500 (VOO), the Nasdaq-100 (QQQM) or cash, put back to those shares at the start of each month. The lines are your own money each way: what you had at the start and every deposit since.',
+      'A year is the yearly return over the range; worst fall is the deepest drop from a high; swings is volatility, how much it moves in a typical year. Bitcoin prices start in 2021 in Basis, so a mix with Bitcoin starts there too. Past returns, not a forecast.'],
     'Option trades': [
       'Bollinger bands are the 20-day average of a stock\u2019s closes with a band two standard deviations above and below it, so the bands widen when the stock swings and squeeze together when it goes quiet. On the stocks Basis follows, about 88% of daily closes since 2009 land inside them.',
       'The idea: a stock that has already had a run and then jumps above its upper band tends to snap back, so buy a put; one that has already fallen and drops below its lower band tends to bounce, so buy a call. Not when it has been going sideways and jumps out of a quiet stretch: that is a breakout, not the trade. Sell at the middle band (the 20-day average) or after 10 trading days, whichever comes first; the most you can lose is what the option cost.',
@@ -1902,7 +1912,7 @@
   function home(page, m) {
     page.classList.add('wide');
     const t = tier();
-    const al = alerts(m);
+    const al = [...alerts(m), weekPeek()];
     const hero = heroCard(m), chart = chartCard(m), assets = assetsCard(m), heat = heatmap(m), income = incomeCard(m), alloc = allocationCard(m);
     const opts = m.sells_options ? optionsCard() : null, mkt = marketCard(), margin = marginCard(m), accts = accountsCard(m), movers = moversCard(m), coming = comingCard(m), recv = receivedCard(m);
     const doomc = doomCard(), rank = wealthCard(m);
@@ -4416,7 +4426,7 @@
     const about = h('div', { class: 'card about' }, h('div', { class: 'loading', text: 'Loading' }));
 
     // settings first, then accounts, then the data behind them
-    const optCards = [sellCard(m), m.sells_options ? rules : null, tradeCard(m), estCard(m)];      // the selling switch, its rules while it is on
+    const optCards = [sellCard(m), m.sells_options ? rules : null, tradeCard(m), nfaCard(m), estCard(m)];      // the selling switch, its rules while it is on
     const col = (...k) => h('div', { class: 'grid' }, ...k.filter(Boolean));
     const sect = (id, title, ...kids) => h('section', { class: 'setsec', id: 'set-' + id }, title ? h('h2', { class: 'section-title', text: title }) : null, ...kids);
     const jumps = h('nav', { class: 'chips setjump', 'aria-label': 'Sections' }, [['settings', 'Settings'], ['accounts', 'Accounts'], ['data', 'Your data'], ['about', 'About']].map(([k, l]) =>
@@ -5356,14 +5366,15 @@
       h('button', { class: 'btn small', text: 'Newer', disabled: i <= 0, onclick: () => go(d.weeks[i - 1]) }));
     if (d.empty) { fill(body, h('div', { class: 'card' }, h('p', { class: 'dim', style: 'margin:0', text: 'No closes in this week yet.' }))); return; }
     sub.textContent = `${d.current ? `This week so far (${wkSpan(d.week, d.end)})` : `The week of ${wkSpan(d.week, d.end)}`}, from the close on ${wkDay(d.start)} ${shortDate(d.start)}.`;
+    if (d.week === d.default && !(ST.peek && !ST.peek.show)) { ST.peek = { show: false }; api('/api/week-seen', { json: { week: d.week } }).catch(() => {}); }
 
     // the headline numbers
     const best = d.days.reduce((a, b) => (!a || b.ret > a.ret ? b : a), null), worst = d.days.reduce((a, b) => (!a || b.ret < a.ret ? b : a), null);
     const vs = (b) => { const gap = d.ret - b.ret; return `you ${Math.abs(gap * 100).toFixed(1)} pts ${gap >= 0 ? 'ahead' : 'behind'}`; };
     const tiles = h('div', { class: 'grid g6' },
       tile('Your return', spct(d.ret, 1), tone(d.ret), CENSOR ? 'after money in and out' : `${smoney(d.gain, 0)} after money in and out`),
-      d.bench.map((b) => tile(b.label, spct(b.ret, 1), tone(b.ret), vs(b))),
-      tile('M2', isNum(d.m2) ? spct(d.m2, 2) : '-', '', isNum(d.m2) ? vs({ ret: d.m2 }) : 'no reading'),
+      d.bench.map((b) => tile(b.label, spct(b.ret, 1), tone(b.ret), CENSOR || !isNum(b.gain) ? vs(b) : `${smoney(b.gain, 0)} on your money`)),
+      tile('M2', isNum(d.m2) ? spct(d.m2, 2) : '-', '', !isNum(d.m2) ? 'no reading' : CENSOR || !isNum(d.m2_gain) ? vs({ ret: d.m2 }) : `${smoney(d.m2_gain, 0)} just to keep up`),
       d.days.length > 1 ? tile('Best day', spct(best.ret, 1), tone(best.ret), `${wkDay(best.d)} ${shortDate(best.d)}`) : null,
       d.days.length > 1 ? tile('Worst day', spct(worst.ret, 1), tone(worst.ret), `${wkDay(worst.d)} ${shortDate(worst.d)}`) : null);
 
@@ -5406,7 +5417,10 @@
       d.stories.length ? h('div', { class: 'bflist' }, d.stories.map((x) => bfRow(x, { compact: true })))
         : h('p', { class: 'dim', style: 'margin:0;font-size:13.5px', text: 'The Briefing keeps a week of news, so older weeks have no stories. Open the Briefing once to start collecting them.' }),
       h('div', { class: 'cardfoot' }, h('a', { class: 'btn small', href: '/briefing', text: 'Open the Briefing' })));
-    fill(body, tiles,
+    const same = h('section', { class: 'block' }, h('div', { class: 'card' }, ht('Same money, somewhere else'),
+      sameMoney({ ret: d.ret, gain: d.gain }, d.bench.filter((b) => isNum(b.gain)).map((b) => ({ label: `All in the ${b.label}`, sub: b.symbol, ret: b.ret, gain: b.gain, beat: b.beat })),
+        isNum(d.m2_gain) ? { ret: d.m2, gain: d.m2_gain, beat: d.gain - d.m2_gain } : null, `Your money at the start${d.net_in ? ' and what you put in' : ''}`)));
+    fill(body, tiles, same,
       h('section', { class: 'block grid g2 stack' }, card('Day by day', daysBox), moved),
       h('section', { class: 'block grid g2 stack' }, money1, margin1),
       h('section', { class: 'block grid g2 stack' }, stories, comingCard(m)),
@@ -5558,6 +5572,195 @@
       h('p', { class: 'note', style: 'margin-top:14px', text: `Built ${new Date(d.at).toLocaleString()}. Bands: the 20-day average of closes, 2 standard deviations each way, with today’s price as today’s close while the market is open. Not advice: a bought option can lose all it cost.` }));
   }
 
+  // ---- the same money somewhere else: you against the same money in the S&P 500, the Nasdaq-100 and an M2 fund
+  // (fin/week.py same_money). Used by the Weekly review and NFA Advising.
+  function sameMoney(you, rows, m2, span) {
+    const vals = [you.gain, ...rows.map((r) => r.gain), m2 ? m2.gain : null].filter(isNum);
+    const top = Math.max(1, ...vals.map(Math.abs));
+    const bar = (v) => h('div', { class: 'smbar' }, h('i', { class: v >= 0 ? 'up' : 'down', style: `width:${Math.max(1.5, (Math.abs(v) / top) * 100).toFixed(1)}%` }));
+    const row = (label, sub, ret, gain, vs, cls) => h('div', { class: 'smrow' + (cls ? ' ' + cls : '') },
+      h('div', { class: 'sml' }, h('b', { text: label }), sub ? h('span', { text: sub }) : null),
+      h('div', { class: 'smret ' + tone(ret), text: isNum(ret) ? spct(ret, ret && Math.abs(ret) < 0.01 ? 2 : 1) : '-' }),
+      h('div', { class: 'smgain' }, h('div', { class: tone(gain), text: smoney(gain, 0) }), bar(gain)),
+      h('div', { class: 'smvs' }, vs || ''));
+    const vs = (beat) => (!isNum(beat) ? '' : CENSOR ? (beat >= 0 ? 'you did better' : 'better than you')
+      : beat >= 0 ? h('span', { class: 'up', text: `you made ${money(beat, 0)} more` }) : h('span', { class: 'down', text: `${money(-beat, 0)} more than you` }));
+    const out = [h('div', { class: 'smhead' }, h('span', { text: span || '' }), h('span', { text: 'Return' }), h('span', { text: 'On your money' }), h('span', {})),
+      row('You', 'what really happened', you.ret, you.gain, null, 'you'),
+      ...rows.map((r) => row(r.label, r.sub, r.ret, r.gain, vs(r.beat)))];
+    if (m2 && isNum(m2.gain)) {
+      out.push(row('An M2 fund', 'grows with the dollar supply', m2.ret, m2.gain, vs(m2.beat), 'm2'));
+      const real = isNum(you.ret) && isNum(m2.ret) ? (1 + you.ret) / (1 + m2.ret) - 1 : null;
+      const ahead = m2.beat >= 0;
+      out.push(h('div', { class: 'smnote ' + (ahead ? 'up' : 'down') },
+        h('b', { text: ahead ? `Real gain after M2: ${CENSOR ? spct(real, 2) : smoney(m2.beat, 0)}` : `Short of M2 by ${CENSOR ? spct(-real, 2) : money(-m2.beat, 0)}` }),
+        h('span', { text: ` M2, the dollars in checking, savings and money market accounts, grew ${spct(m2.ret, 2)}, so each dollar became that much smaller a slice of all dollars. `
+          + (ahead ? `${CENSOR ? 'Part' : money(Math.max(m2.gain, 0), 0)} of your gain only kept your slice the same; the rest made you richer in real terms.`
+            : 'Your money didn’t keep its slice: in real terms you got poorer, even if the number went up.') })));
+    }
+    return h('div', { class: 'smtable' }, ...out);
+  }
+
+  // ---- the weekly review on Home, once: from the end of a week until you open it or dismiss it ----------------
+  function weekPeek() {
+    const box = h('div', { class: 'wkpeek' });
+    box.hidden = true;
+    const seen = (w) => { ST.peek = { show: false }; api('/api/week-seen', { json: { week: w } }).catch(() => {}); };
+    const show = (d) => {
+      const voo = d.bench.find((b) => b.symbol === 'VOO');
+      const big = d.movers.slice(0, 3).map((x) => x.symbol).join(', ');
+      fill(box, h('div', { class: 'card wkpeekcard' },
+        h('div', { class: 'wkph' }, h('div', {}, h('div', { class: 'label', text: 'Last week' }), h('b', { text: wkSpan(d.week, d.end) })),
+          h('button', { class: 'linkbtn faint', type: 'button', text: 'Dismiss', onclick: () => { seen(d.week); box.remove(); } })),
+        h('div', { class: 'wkpnums' },
+          h('div', {}, h('span', { text: 'You' }), h('b', { class: tone(d.ret), text: spct(d.ret, 1) }), h('em', { class: tone(d.gain), text: CENSOR ? '' : smoney(d.gain, 0) })),
+          ...d.bench.map((b) => h('div', {}, h('span', { text: b.label }), h('b', { class: tone(b.ret), text: spct(b.ret, 1) }), h('em', { text: CENSOR ? '' : `same money ${smoney(b.gain, 0)}` }))),
+          isNum(d.m2) ? h('div', {}, h('span', { text: 'M2' }), h('b', { text: spct(d.m2, 2) }), h('em', { text: CENSOR || !isNum(d.m2_gain) ? '' : `to keep up ${smoney(d.m2_gain, 0)}` })) : null),
+        h('p', { class: 'wkpline', text: (voo && !CENSOR ? (voo.beat >= 0 ? `You made ${money(voo.beat, 0)} more than the same money in the S&P 500. ` : `The same money in the S&P 500 would have made ${money(-voo.beat, 0)} more. `) : '')
+          + (big ? `Moved it most: ${big}.` : '') }),
+        h('a', { class: 'btn small primary', href: '/week?week=' + d.week, onclick: () => seen(d.week), text: 'Open the weekly review' })));
+      box.hidden = false;
+    };
+    if (ST.peek && !ST.peek.show) return box;
+    (ST.peek ? Promise.resolve(ST.peek) : api('/api/week-peek').catch(() => ({ show: false }))).then((d) => { ST.peek = d; if (d.show && box.isConnected) show(d); });
+    return box;
+  }
+
+  // ---- Basis NFA Advising (fin/advice.py): common-sense reads of your own numbers. Not financial advice. --------
+  const TONE_TAG = { act: ['bad', 'Worth acting on'], watch: ['est', 'Watch'], good: ['good', 'Going well'], info: ['', 'Idea'] };
+  function nfaCard(m) {
+    const on = !!m.nfa_advising;
+    const sw = h('button', { type: 'button', class: 'acsw', role: 'switch', 'aria-checked': String(on), 'aria-label': 'Basis NFA Advising',
+      onclick: async (e) => {
+        const b = e.currentTarget; b.disabled = true; b.setAttribute('aria-checked', String(!on)); b.lastChild.textContent = on ? 'Off' : 'On';
+        try { await api('/api/nfa-advising', { json: { on: !on } }); ST.advice = null; await load(true); render(); }
+        catch (er) { b.disabled = false; b.setAttribute('aria-checked', String(on)); b.lastChild.textContent = on ? 'On' : 'Off'; alert(er.message); }
+      } }, h('i'), h('span', { text: on ? 'On' : 'Off' }));
+    return card('Basis NFA Advising',
+      h('div', { class: 'sellsw' }, h('p', { class: 'dim', text: 'NFA means not financial advice. Turn this on for a page of common-sense reads of your own accounts: how they did against the same money in the S&P 500, the Nasdaq-100 and M2, what stands out (leverage, one big bet, weak holdings, idle cash), and a place to try mixes like adding Bitcoin on your own history. Basis does the arithmetic; it doesn’t know your goals, taxes or life.' }), sw));
+  }
+  function adviceExplore(d, m) {
+    const p = m.performance || {}, hs = m.history || {};
+    const dates = d.dates, n = dates.length;
+    if (!p.index || p.index.length !== n || !hs.value || hs.value.length !== n) return null;
+    const rets = (px) => px.map((v, i) => (i && isNum(v) && isNum(px[i - 1]) && px[i - 1] ? v / px[i - 1] - 1 : 0));
+    const R = { you: rets(p.index), voo: rets((p.bench.VOO || {}).px || []), qqqm: rets((p.bench.QQQM || {}).px || []), btc: rets(d.btc_px), m2: rets((p.bench.M2 || {}).px || []) };
+    const st = ST.adviceMix || (ST.adviceMix = { btc: 10, voo: 0, qqqm: 0, cash: 0, range: '3Y' });
+    const firstBtc = d.btc_px.findIndex(isNum);
+    const box = h('div', { class: 'chart' }), legend = h('div', { class: 'legend' }), stats = h('div', {});
+    const slider = (k, label) => {
+      const out = h('b', { text: st[k] + '%' });
+      const inp = h('input', { type: 'range', min: 0, max: 100, step: 5, value: st[k], 'aria-label': label, oninput: (e) => {
+        st[k] = +e.target.value;
+        const others = ['btc', 'voo', 'qqqm', 'cash'].filter((x) => x !== k);
+        let over = others.reduce((a, x) => a + st[x], 0) + st[k] - 100;
+        for (const x of others) { if (over <= 0) break; const cut = Math.min(st[x], over); st[x] -= cut; over -= cut; }
+        sliders.forEach((s) => { s.inp.value = st[s.k]; s.out.textContent = st[s.k] + '%'; });
+        rest.textContent = `${100 - st.btc - st.voo - st.qqqm - st.cash}%`;
+        draw();
+      } });
+      return { k, inp, out, el: h('label', { class: 'mixrow' }, h('span', { text: label }), inp, out) };
+    };
+    const sliders = [slider('btc', 'Bitcoin'), slider('voo', 'S&P 500 (VOO)'), slider('qqqm', 'Nasdaq-100 (QQQM)'), slider('cash', 'Cash, earning nothing')];
+    const rest = h('b', { text: `${100 - st.btc - st.voo - st.qqqm - st.cash}%` });
+    const chips = h('div', { class: 'chips' }, ['1Y', '3Y', 'All'].map((k) => h('button', { class: 'chip' + (st.range === k ? ' on' : ''), text: k, onclick: (e) => {
+      st.range = k; chips.querySelectorAll('.chip').forEach((c) => c.classList.toggle('on', c === e.target)); draw(); } })));
+    function draw() {
+      const back = { '1Y': 365, '3Y': 1095 }[st.range];
+      const cut = back ? new Date(Date.now() - back * 864e5).toISOString().slice(0, 10) : '';
+      let i0 = Math.max(0, dates.findIndex((x) => x >= cut));
+      if (st.btc > 0 && firstBtc > i0) i0 = firstBtc;
+      const w = { you: (100 - st.btc - st.voo - st.qqqm - st.cash) / 100, btc: st.btc / 100, voo: st.voo / 100, qqqm: st.qqqm / 100, cash: st.cash / 100 };
+      // the mix: each part grows at its own daily return, put back to its share at each month's start
+      const mixR = [0];
+      let parts = { ...w };
+      for (let i = i0 + 1; i < n; i++) {
+        if (dates[i].slice(0, 7) !== dates[i - 1].slice(0, 7)) { const t = Object.values(parts).reduce((a, b) => a + b, 0); parts = Object.fromEntries(Object.keys(w).map((k) => [k, t * w[k]])); }
+        const before = Object.values(parts).reduce((a, b) => a + b, 0);
+        for (const k of Object.keys(parts)) if (k !== 'cash') parts[k] *= 1 + (R[k][i] || 0);
+        mixR.push(Object.values(parts).reduce((a, b) => a + b, 0) / before - 1);
+      }
+      // your money (the value at the start and each day's money in) grown at each one's daily returns
+      const path = (r) => { const out = [hs.value[i0]]; let v = hs.value[i0]; for (let i = i0 + 1; i < n; i++) { v = v * (1 + r(i)) + hs.flow[i]; out.push(v); } return out; };
+      const series = [
+        { name: 'You', color: 'var(--s-you)', values: hs.value.slice(i0) },
+        { name: 'The mix', color: 'var(--accent-hi)', values: path((i) => mixR[i - i0]) },
+        { name: 'All in VOO', color: 'var(--s-voo)', values: path((i) => R.voo[i]), dot: true },
+        { name: 'An M2 fund', color: 'var(--s-m2)', values: path((i) => R.m2[i]), dash: true }];
+      fill(legend, series.map((s) => h('span', {}, s.dash ? h('i', { class: 'dash', style: `background:repeating-linear-gradient(90deg, ${s.color} 0 4px, transparent 4px 7px)` }) : mkKey(s.color), s.name)));
+      lineChart(box, { dates: dates.slice(i0), series, height: 280, label: 'Your money in a different mix', titleFmt: (dd) => longDate(dd) });
+      const yrs = Math.max((new Date(dates[n - 1]) - new Date(dates[i0])) / 3.15576e10, 1 / 365);
+      const metr = (r0) => { let g = 1, pk = 1, worst = 0; const rs = []; for (let i = i0 + 1; i < n; i++) { const r = r0(i); g *= 1 + r; rs.push(r); pk = Math.max(pk, g); worst = Math.min(worst, g / pk - 1); }
+        if (worst > -5e-4) worst = 0;
+        const mean = rs.reduce((a, b) => a + b, 0) / (rs.length || 1), sd = Math.sqrt(rs.reduce((a, b) => a + (b - mean) ** 2, 0) / (rs.length || 1));
+        return { ret: g - 1, ann: yrs >= 1 ? g ** (1 / yrs) - 1 : g - 1, worst, vol: sd * Math.sqrt(252) }; };
+      const rowsM = [['You', metr((i) => R.you[i]), series[0].values], ['The mix', metr((i) => mixR[i - i0]), series[1].values], ['All in VOO', metr((i) => R.voo[i]), series[2].values], ['An M2 fund', metr((i) => R.m2[i]), series[3].values]];
+      fill(stats, h('div', { class: 'opt-table' }, table([
+        { label: '', get: (r) => h('b', { text: r[0] }) },
+        { label: yrs >= 1 ? 'A year' : 'Return', r: true, cls: (r) => tone(r[1].ann), get: (r) => spct(r[1].ann, 1) },
+        { label: 'Worst fall', r: true, get: (r) => pct(r[1].worst, 0) },
+        { label: 'Swings (volatility)', r: true, get: (r) => pct(r[1].vol, 0) },
+        { label: 'Your money now', r: true, get: (r) => money(r[2][r[2].length - 1], 0) }], rowsM, { sort: false })),
+        h('p', { class: 'note', text: `From ${shortDate(dates[i0])}${st.btc > 0 && firstBtc === i0 ? ' (the first Bitcoin price Basis has)' : ''}. "You" is your whole portfolio as it really went, leverage included; the mix moves the shares above out of it. Your money: what you had at the start and every deposit since, grown each way. Past returns, not a forecast.` }));
+    }
+    requestAnimationFrame(draw);
+    return h('div', { class: 'card', id: 'explore' }, h('div', { class: 'panel-head ahead' }, ht('Try a different mix', 'Try a different mix'), chips),
+      h('div', { class: 'mixgrid' }, h('div', { class: 'mixctl' }, ...sliders.map((s) => s.el), h('div', { class: 'mixrow rest' }, h('span', { text: 'Your portfolio, as it was' }), h('i'), rest))),
+      legend, box, stats);
+  }
+  async function advicePage(page, m) {
+    const body = h('div', {}, h('div', { class: 'loading', text: 'Reading your accounts' }));
+    page.append(h('div', { class: 'head' }, h('div', {}, h('h1', {}, 'Basis NFA Advising', helpIcon('Basis NFA Advising')),
+      h('p', { class: 'sub', text: 'NFA: not financial advice. Common-sense reads of your own accounts against the same money in the S&P 500, the Nasdaq-100 and M2, and a place to try other mixes on your own history.' }))), body);
+    if (!m.nfa_advising) { fill(body, h('section', { class: 'block' }, nfaCard(m))); return; }
+    const d = ST.advice || await api('/api/advice').catch((e) => ({ error: e.message }));
+    if (ST.page !== 'advice' || !body.isConnected) return;
+    if (d.error) { fill(body, h('div', { class: 'alert bad', text: d.error })); return; }
+    ST.advice = d;
+    setTimeout(() => { if (ST.advice === d) ST.advice = null; }, 5 * 60 * 1000);
+    const fact = (f) => { const [label, v, kind] = f; return h('div', { class: 'kv' }, h('span', { text: label }),
+      h('span', { class: kind === 'smoney' ? tone(v) : '', text: kind === 'money' ? money(v, 0) : kind === 'smoney' ? smoney(v, 0) : kind === 'pct' ? pct(v, 0) : kind === 'count' ? String(v) : String(v) })); };
+    const takeCard = (x) => h('div', { class: 'card take ' + x.tone },
+      h('div', { class: 'takeh' }, h('h3', { text: x.title }), h('span', { class: 'tag ' + TONE_TAG[x.tone][0], text: TONE_TAG[x.tone][1] })),
+      h('p', { class: 'taket', text: x.text }),
+      x.facts.length ? h('div', { class: 'takef' }, x.facts.map(fact)) : null,
+      x.link ? h('div', { class: 'cardfoot' }, x.link.href[0] === '#'
+        ? h('button', { class: 'btn small', type: 'button', text: x.link.text, onclick: () => { const el = $(x.link.href); if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' }); } })
+        : h('a', { class: 'btn small', href: x.link.href, text: x.link.text })) : null);
+    // the scorecard: a period at a time
+    const per = ST.advicePer && d.scorecard.find((r) => r.key === ST.advicePer) ? ST.advicePer : (d.scorecard[0] || {}).key;
+    const scoreBox = h('div', {});
+    const scoreChips = h('div', { class: 'chips' }, d.scorecard.map((r) => h('button', { class: 'chip' + (r.key === per ? ' on' : ''), text: r.label, onclick: (e) => {
+      ST.advicePer = r.key; scoreChips.querySelectorAll('.chip').forEach((c) => c.classList.toggle('on', c === e.target)); showScore(r); } })));
+    const showScore = (r) => fill(scoreBox, sameMoney(r.you,
+      [['VOO', 'All in the S&P 500', 'VOO'], ['QQQM', 'All in the Nasdaq-100', 'QQQM']].filter(([k]) => r[k]).map(([k, label, sub]) => ({ label, sub, ret: r[k].ret, gain: r[k].gain, beat: r[k].beat })),
+      r.M2 ? { ret: r.M2.ret, gain: r.M2.gain, beat: r.M2.beat } : null, `From ${shortDate(r.from)}${r.years >= 1.5 ? `, ${spct(r.you.annual, 1)} a year for you` : ''}`));
+    const cur = d.scorecard.find((r) => r.key === per);
+    if (cur) showScore(cur);
+    const n = (t) => d.takes.filter((x) => x.tone === t).length;
+    const acctCols = [
+      { label: 'Account', get: (a) => h('div', {}, h('div', { text: a.account }), fsub(a.full_year ? 'last 12 months' : `since ${shortDate(a.from)}`)) },
+      { label: 'Return', r: true, cls: (a) => tone(a.ret), get: (a) => spct(a.ret, 1) },
+      { label: 'VOO', r: true, get: (a) => spct(a.voo, 1) },
+      { label: 'You made', r: true, cls: (a) => tone(a.gain), get: (a) => smoney(a.gain, 0) },
+      { label: 'Same money in VOO', r: true, get: (a) => smoney(a.voo_gain, 0) },
+      { label: 'You against it', r: true, cls: (a) => tone(a.beat), get: (a) => smoney(a.beat, 0) }];
+    fill(body,
+      h('div', { class: 'card nfahero' }, h('div', {}, h('div', { class: 'label', text: 'The read' }), h('p', { class: 'nfaverdict', text: d.verdict })),
+        h('div', { class: 'nfacount' }, [['act', 'Worth acting on'], ['watch', 'Watch'], ['good', 'Going well']].map(([t, l]) => h('div', { class: t }, h('b', { text: String(n(t)) }), h('span', { text: l }))))),
+      d.scorecard.length ? h('section', { class: 'block' }, h('div', { class: 'card' }, h('div', { class: 'panel-head ahead' }, ht('Same money, somewhere else', 'Same money, somewhere else'), scoreChips), scoreBox)) : null,
+      h('section', { class: 'block takes' }, ...d.takes.map(takeCard)),
+      d.accounts.length ? h('section', { class: 'block' }, h('div', { class: 'card' }, ht('Each account against the S&P 500'),
+        h('div', { class: 'opt-table tlwide' }, table(acctCols, d.accounts, { sort: false })),
+        h('div', { class: 'tlrows' }, d.accounts.map((a) => h('div', { class: 'tlrow' }, h('div', { class: 'tltop' },
+          h('div', {}, h('div', { text: a.account }), fsub(`${a.full_year ? 'last 12 months' : 'since ' + shortDate(a.from)}, VOO ${spct(a.voo, 1)}${CENSOR ? '' : `, you made ${smoney(a.gain, 0)}`}`)),
+          h('div', { class: 'tlnum' }, h('b', { class: tone(a.ret), text: spct(a.ret, 1) }), h('span', { class: tone(a.beat), text: CENSOR ? '' : `${smoney(a.beat, 0)} vs VOO` })))))),
+        h('p', { class: 'note', text: 'Return is per dollar over time, so money moved in or out (between your own accounts too) never counts as a gain. The dollars follow when the money was there: a fall right after a big deposit costs more dollars than the percent suggests, so an account can be up in percent and down in dollars. Same money in VOO: the account’s value at the start and every deposit since, grown at VOO’s pace instead.' }))) : null,
+      h('section', { class: 'block' }, adviceExplore(d, m)),
+      h('p', { class: 'note', style: 'margin-top:14px', text: `Read ${new Date(d.at).toLocaleString()}. Not financial advice: Basis only knows the accounts you linked, not your goals, your taxes, your job or your timeline. Past returns are not a forecast.` }));
+    if (location.hash === '#explore') requestAnimationFrame(() => { const el = $('#explore'); if (el) el.scrollIntoView({ block: 'start' }); });
+  }
+
   // ---- symbol sheet -------------------------------------------------------------------------------------------
   const sheet = $('#sheet'), back = $('#sheetBack');
   function closeSheet() { sheet.hidden = true; back.hidden = true; hideTip(); }
@@ -5570,7 +5773,7 @@
   }
   function openMore() {
     openSheet(h('h2', { text: 'More' }), h('div', { class: 'more-list' },
-      [['/briefing', 'Briefing'], ['/week', 'Weekly review'], ...(ST.model && ST.model.trades_options ? [['/trade', 'Option trades']] : []), ['/analysis', 'Analysis'], ['/market', 'Market'], ['/risk', 'Margin'], ['/tax', 'Taxes'], ['/assets', 'Assets dashboard'], ['/doom', 'Doom dashboard'], ['/euphoria', 'Euphoria dashboard'], ['/stock', 'Stock analysis'], ['/crystal', 'Crystal Ball'], ['/activity', 'Activity'], ['/settings', 'Data and settings'], ['/customize', 'Customize']].map(([href, t]) => h('a', { href, text: t }))));
+      [...(ST.model && ST.model.trades_options ? [['/trade', 'Option trades']] : []), ['/analysis', 'Analysis'], ...(ST.model && ST.model.nfa_advising ? [['/advice', 'Basis NFA Advising']] : []), ['/market', 'Market'], ['/briefing', 'Briefing'], ['/risk', 'Margin'], ['/tax', 'Taxes'], ['/assets', 'Assets dashboard'], ['/doom', 'Doom dashboard'], ['/euphoria', 'Euphoria dashboard'], ['/stock', 'Stock analysis'], ['/crystal', 'Crystal Ball'], ['/week', 'Weekly review'], ['/activity', 'Activity'], ['/settings', 'Data and settings'], ['/customize', 'Customize']].map(([href, t]) => h('a', { href, text: t }))));
   }
   async function openSymbol(sym) {
     openSheet(h('div', { class: 'loading', text: 'Loading ' + sym }));

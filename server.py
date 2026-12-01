@@ -22,7 +22,7 @@ sys.path.insert(0, HERE)
 from fin import paths  # noqa: E402
 
 paths.ensure()
-from fin import agent, analytics, bands, briefing, buyback, congress, crystal, dip, doom, estimate, euphoria, imports, intraday, m2, macro, market, moves, options, push, reconcile, sellfirst, snaptrade, stock, sync, tax, update, valuation, warchest, week, wheel  # noqa: E402
+from fin import advice, agent, analytics, bands, briefing, buyback, congress, crystal, dip, doom, estimate, euphoria, imports, intraday, m2, macro, market, moves, options, push, reconcile, sellfirst, snaptrade, stock, sync, tax, update, valuation, warchest, week, wheel  # noqa: E402
 from fin.db import DB  # noqa: E402
 
 DESKTOP = paths.MODE == 'desktop'
@@ -105,6 +105,7 @@ def model(force=False, stale_ok=False):
         m['sync'] = STATE['sync']
         m['estimate'] = estimate.summary(m)
         m['trades_options'] = bool(db.setting('trades_options', False))
+        m['nfa_advising'] = bool(db.setting('nfa_advising', False))
         STATE['model'], STATE['model_key'], STATE['model_at'] = m, key, time.time()
         return m
 
@@ -281,6 +282,41 @@ def trade_state(force=False):
                      'cap': bands.CAP, 'delta': options.BAND_DELTA}}
     STATE['trades'] = {'at': time.time(), 'd': out}
     return out
+
+
+# ---- Basis NFA Advising (fin/advice.py) -----------------------------------------------------------------------------
+def advice_state(force=False):
+    """The NFA Advising page: the scorecard, each account against VOO, the takes and Bitcoin tried on your history.
+    Worked out again when the data or prices change, at most every 5 minutes."""
+    m = model(stale_ok=True)
+    if not m.get('nfa_advising'):
+        return {'on': False}
+    key = (STATE['data_v'], STATE['quote_v'])
+    c = STATE.get('advice')
+    if c and not force and (c['key'] == key or time.time() - c['at'] < 300):
+        return c['d']
+    dates = m['history']['dates']
+    px = analytics.Prices(db, ['BTC-USD'])
+    btc = [px.on('BTC-USD', d) for d in dates]
+    ctx = {}
+    try:
+        ctx['grades'] = {r['symbol']: r['grade'] for r in stocks_state()['rows'] if r.get('grade')}
+    except Exception as e:
+        log('advice: grades', e)
+    try:
+        ch = warchest.summary(db, m, doom.compute(db), personal_series(m)) if m.get('margin') else None
+        if ch:
+            ctx['line'], ctx['crashes'] = ch.get('line'), [r for r in ch.get('crashes') or () if r.get('spx') is not None]
+    except Exception as e:
+        log('advice: liquidation line', e)
+    try:
+        ctx['cash_held'] = {a['name']: a['held'] for a in options.put_room(m)}
+    except Exception as e:
+        log('advice: puts', e)
+    d = advice.build(m, btc, ctx)
+    d.update({'on': True, 'at': datetime.now().isoformat(timespec='seconds'), 'dates': dates})
+    STATE['advice'] = {'key': key, 'at': time.time(), 'd': d}
+    return d
 
 
 # ---- background market data ----------------------------------------------------------------------------------------
@@ -698,6 +734,20 @@ def week_state(mon=None):
     d['weeks'] = weeks
     d['default'] = dflt.isoformat() if hasattr(dflt, 'isoformat') else dflt
     return d
+
+
+def week_peek():
+    """The week just ended, for a card on Home until it is opened or dismissed (setting week_seen)."""
+    m = model(stale_ok=True)
+    weeks, dflt = week.weeks(m['history']['dates'], m['today'])
+    mon = dflt.isoformat() if hasattr(dflt, 'isoformat') else dflt
+    if not mon or db.setting('week_seen') == mon:
+        return {'show': False}
+    d = week_state(mon)
+    if d.get('empty') or d.get('current'):
+        return {'show': False}
+    return {'show': True, 'week': mon, 'end': d['end'], 'ret': d['ret'], 'gain': d['gain'], 'bench': d['bench'], 'm2': d['m2'],
+            'm2_gain': d.get('m2_gain'), 'movers': [{'symbol': x['symbol']} for x in sorted(d['movers'], key=lambda x: -abs(x['gain']))[:3]]}
 
 
 def week_line(d):
@@ -1399,7 +1449,7 @@ class H(BaseHTTPRequestHandler):
         if p != '/api/status':
             STATE['seen'] = time.time()                 # the launcher reads this to tell an open window from a closed one
         try:
-            if p == '/' or p in ('/positions', '/income', '/analysis', '/risk', '/options', '/activity', '/settings', '/market', '/doom', '/euphoria', '/assets', '/customize', '/stock', '/crystal', '/tax', '/briefing', '/week', '/trade'):
+            if p == '/' or p in ('/positions', '/income', '/analysis', '/risk', '/options', '/activity', '/settings', '/market', '/doom', '/euphoria', '/assets', '/customize', '/stock', '/crystal', '/tax', '/briefing', '/week', '/trade', '/advice'):
                 return self._file('index.html')
             if p == '/recover':
                 return self._file('recover.html')
@@ -1434,10 +1484,14 @@ class H(BaseHTTPRequestHandler):
                 return self._send(200, buyback_state(model(stale_ok=True)))
             if p == '/api/briefing':
                 return self._send(200, briefing_state((qs.get('s') or '').upper()[:20] or None))
+            if p == '/api/week-peek':
+                return self._send(200, week_peek())
             if p == '/api/week':
                 return self._send(200, week_state(qs.get('week')))
             if p == '/api/sellfirst':
                 return self._send(200, sell_first(qs))
+            if p == '/api/advice':
+                return self._send(200, advice_state(force=qs.get('refresh') == '1'))
             if p == '/api/trades':
                 return self._send(200, trade_state(force=qs.get('refresh') == '1'))
             if p == '/api/briefing/img':
@@ -1594,6 +1648,7 @@ def slim(m):
     """What the page needs: drop per-lot detail and long arrays from positions."""
     out = dict(m)
     out['positions'] = [{k: v for k, v in p.items() if k != 'lots'} for p in m['positions']]
+    out['history'] = {**m['history'], 'accounts': [{k: v for k, v in a.items() if k != 'flow'} for a in m['history'].get('accounts') or ()]}
     today = date.today().isoformat()
     out['macro'] = [x for x in (db.setting('macro_auto', []) or []) if x['d'] >= today and x['label'] == 'FOMC decision'][:3]
     out['app'] = {'mode': paths.MODE, 'version': paths.version(), 'ready': setup_done(), 'alerts': push.AVAILABLE,
@@ -2130,6 +2185,18 @@ def post_action(p, b):
         on = b.get('on')
         db.set_setting('sells_options', None if on is None else bool(on))
         db.log('selling options turned ' + ('on' if on else 'off'))
+        bump()
+        return {'on': on}
+    if p == '/api/week-seen':
+        w = str(b.get('week') or '')[:10]
+        if len(w) == 10:
+            db.set_setting('week_seen', w)
+        return {'ok': True}
+    if p == '/api/nfa-advising':
+        on = bool(b.get('on'))
+        db.set_setting('nfa_advising', on)
+        db.log('NFA Advising turned ' + ('on' if on else 'off'))
+        STATE['advice'] = None
         bump()
         return {'on': on}
     if p == '/api/trades-options':

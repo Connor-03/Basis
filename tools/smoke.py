@@ -560,6 +560,10 @@ def week_math():
        and d['money']['bought'] == 525 and abs(d['bench'][0]['ret'] - 0.02) < 1e-9,
        'the holding (bought more, paid a dividend) is the whole gain, and the S&P 500 is read over the same closes')
 
+    voo = d['bench'][0]
+    ok(abs(voo['gain'] - (1000 + 525) * 0.02) < 1e-6 and abs(voo['beat'] - (d['gain'] - voo['gain'])) < 1e-6,
+       'the same money in VOO grows what you had and the deposit at its pace: what you made against it')
+    ok(d['m2_gain'] is None or d['m2_gain'] >= 0, 'an M2 fund keeps up with the dollar supply')
 
 def bands_math():
     """Bollinger bands, offline: the bands are the 20-day average plus and minus two standard deviations, a jump after
@@ -603,6 +607,36 @@ def bands_math():
     ok(str(bd.trading_days('2026-12-04', 10)) == '2026-12-18', 'ten trading days on from a Friday is two Fridays later')
 
 
+def advice_math():
+    """NFA Advising, offline: the scorecard's dollars are the same money grown another way, each take has a tone and
+    numbers behind it, and a trailing, leveraged, concentrated portfolio is told so."""
+    from fin import advice as ad
+    dates = [f'2025-{mo:02d}-{d:02d}' for mo in range(1, 13) for d in (5, 15, 25)] + ['2026-01-05', '2026-01-15']
+    n = len(dates)
+    voo = [100 * (1.004 ** i) for i in range(n)]
+    you = [100 * (0.997 ** i) for i in range(n)]
+    value = [1000 * (0.997 ** i) for i in range(n)]
+    m = {'today': dates[-1], 'net_worth': value[-1], 'margin': [], 'leverage': {}, 'm2': {'yoy': 0.05}, 'accounts': [], 'income': {}, 'costs': {},
+         'history': {'dates': dates, 'value': value, 'flow': [0.0] * n, 'loan': [0.0] * n,
+                     'accounts': [{'account': 'A', 'value': value, 'flow': [0.0] * n}]},
+         'performance': {'index': [v / 100 for v in you], 'stats': {'max_dd': -0.1}, 'bench': {'VOO': {'px': voo, 'stats': {'max_dd': -0.05}},
+                         'M2': {'px': [100 * (1.0015 ** i) for i in range(n)]}}},
+         'positions': [{'symbol': 'BIG', 'value': 700, 'class': 'Stock'}, {'symbol': 'SML', 'value': 300, 'class': 'Stock'}],
+         'diversification': {'top5': 1.0, 'count': 2, 'effective_n': 1.7}}
+    sc = ad.scorecard(m)
+    yr = sc[0]
+    ok(yr['key'] == '1y' and yr['VOO']['ret'] > 0 > yr['you']['ret'] and abs(yr['VOO']['beat'] - (yr['you']['gain'] - yr['VOO']['gain'])) < 1e-6,
+       'the scorecard sets your year against the same money in VOO')
+    tk = ad.takes(m, {'score': sc})
+    keys = {x['key']: x for x in tk}
+    ok(keys.get('market', {}).get('tone') == 'act' and keys.get('m2', {}).get('tone') == 'act' and 'concentration' in keys,
+       f"trailing the index and M2, and one big holding, are called out ({', '.join(keys)})")
+    ok(all(x['tone'] in ad.TONES and x['text'] and '$' not in x['text'] for x in tk), 'every take has a tone and keeps amounts out of its sentence')
+    ok(tk[0]['tone'] == 'act' and ad.verdict(tk).startswith(str(sum(1 for x in tk if x['tone'] == 'act'))), 'the most pressing come first, and the read counts them')
+    btc = [None] * 3 + [50000 * (1.002 ** i) for i in range(n - 3)]
+    ok(ad.btc_mixes(m, btc) == [], 'Bitcoin mixes wait for a year of prices')
+
+
 def main():
     estimates()
     stocks()
@@ -614,6 +648,7 @@ def main():
     sellfirst_math()
     week_math()
     bands_math()
+    advice_math()
     stage = os.path.abspath(sys.argv[sys.argv.index('--stage') + 1]) if '--stage' in sys.argv else None
     if not stage:                                       # no built files handed over: build them now
         from tools import build_release
@@ -686,6 +721,16 @@ def main():
         ok(code == 200 and trp.get('on') and isinstance(trp.get('setups'), list) and trp.get('test') is not None,
            f"the Option trades page answers ({len(trp.get('setups') or [])} setups, {trp.get('covered')} holdings with bands)")
         call('/api/trades-options', {'on': False})
+        ok(call('/api/advice', timeout=60)[1].get('on') is False, 'NFA Advising starts off')
+        ok(call('/api/nfa-advising', {'on': True})[0] == 200, 'NFA Advising is switched on')
+        code, adv = call('/api/advice', timeout=180)
+        ok(code == 200 and adv.get('on') and isinstance(adv.get('takes'), list) and adv.get('verdict'), f"NFA Advising answers ({len(adv.get('takes') or [])} takes: {adv.get('verdict')})")
+        call('/api/nfa-advising', {'on': False})
+        code, pk = call('/api/week-peek', timeout=60)
+        ok(code == 200 and 'show' in pk, 'the week just ended answers for Home')
+        if pk.get('show'):
+            call('/api/week-seen', {'week': pk['week']})
+            ok(call('/api/week-peek', timeout=60)[1].get('show') is False, 'and is gone once seen')
         ok(call('/api/congress', timeout=60)[0] == 200, '/api/congress answers')
         code, st = call('/api/stock?s=VOO', timeout=120)
         ok(code == 200 and st.get('symbol') == 'VOO' and st.get('performance'), 'a stock analysis is pulled from Yahoo')

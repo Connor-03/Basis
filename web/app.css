@@ -1207,3 +1207,81 @@ a.btn { text-decoration: none; }
 @media (max-width: 900px) {
   .tsbody { grid-template-columns: 1fr; gap: 10px; }
 }
+
+/* same money, somewhere else (Weekly review, NFA Advising) */
+.smtable { display: grid; }
+.smhead, .smrow { display: grid; grid-template-columns: minmax(0, 1.35fr) 88px minmax(0, 1.25fr) minmax(0, 1fr); gap: 14px; align-items: center; }
+.smhead { font-size: 12px; color: var(--dim); padding: 0 0 8px; }
+.smhead span:nth-child(2) { text-align: right; }
+.smrow { padding: 11px 0; border-top: 1px solid var(--line-soft); }
+.smrow.you { border-top: 0; }
+.smrow.you .sml b { color: var(--text); }
+.sml b { display: block; font-weight: 500; font-size: 14px; color: var(--body); }
+.sml span { display: block; font-size: 12px; color: var(--dim); margin-top: 1px; }
+.smret { font-family: var(--mono); font-size: 14px; text-align: right; }
+.smgain > div:first-child { font-family: var(--mono); font-size: 14px; }
+.smbar { height: 6px; margin-top: 6px; border-radius: 3px; background: var(--line-soft); overflow: hidden; }
+.smbar i { display: block; height: 100%; border-radius: 3px; }
+.smbar i.up { background: var(--bar-up); }
+.smbar i.down { background: var(--bar-down); }
+.smrow.m2 .smbar i.up { background: rgba(25, 158, 112, 0.55); }
+.smvs { font-size: 13px; color: var(--dim); }
+.smnote { margin-top: 12px; padding: 12px 14px; border-radius: 10px; font-size: 13.5px; line-height: 1.55; color: var(--body); border: 1px solid var(--line); }
+.smnote.up { background: var(--up-soft); border-color: #1F6A4E; }
+.smnote.down { background: var(--down-soft); border-color: #6A2A36; }
+.smnote b { color: var(--text); font-weight: 600; }
+@media (max-width: 700px) {
+  .smhead { display: none; }
+  .smrow { grid-template-columns: minmax(0, 1fr) auto; gap: 4px 12px; }
+  .smret { grid-column: 2; grid-row: 1; }
+  .smgain { grid-column: 1 / -1; }
+  .smvs { grid-column: 1 / -1; }
+}
+
+/* the week just ended, on Home */
+.wkpeekcard { border-color: var(--line-hi); }
+.wkph { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
+.wkph .label { font-size: 12px; color: var(--dim); text-transform: uppercase; letter-spacing: 0.06em; }
+.wkph b { font-size: 17px; color: var(--text); font-weight: 600; }
+.wkpnums { display: grid; grid-template-columns: repeat(auto-fit, minmax(118px, 1fr)); gap: 10px; margin: 14px 0 10px; }
+.wkpnums > div { display: flex; flex-direction: column; gap: 2px; }
+.wkpnums span { font-size: 12px; color: var(--dim); }
+.wkpnums b { font-family: var(--mono); font-size: 18px; font-weight: 500; }
+.wkpnums em { font-style: normal; font-family: var(--mono); font-size: 12px; color: var(--dim); }
+.wkpline { margin: 0 0 12px; font-size: 13.5px; line-height: 1.5; color: var(--body); }
+
+/* Basis NFA Advising */
+.nfahero { display: flex; justify-content: space-between; align-items: center; gap: 20px; }
+.nfahero .label { font-size: 12px; color: var(--dim); text-transform: uppercase; letter-spacing: 0.06em; }
+.nfaverdict { margin: 4px 0 0; font-size: 20px; line-height: 1.35; color: var(--text); font-weight: 500; }
+.nfacount { display: flex; gap: 10px; flex: none; }
+.nfacount > div { min-width: 92px; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--line); text-align: center; }
+.nfacount b { display: block; font-family: var(--mono); font-size: 22px; font-weight: 500; color: var(--text); }
+.nfacount span { font-size: 12px; color: var(--dim); }
+.nfacount .act { border-color: #6A2A36; } .nfacount .act b { color: var(--down); }
+.nfacount .watch { border-color: #5A4A1E; } .nfacount .watch b { color: #E8C877; }
+.nfacount .good { border-color: #1F6A4E; } .nfacount .good b { color: var(--up); }
+.takes { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; align-items: start; }
+.take { border-left: 3px solid var(--line); }
+.take.act { border-left-color: var(--down); }
+.take.watch { border-left-color: var(--warn); }
+.take.good { border-left-color: var(--up); }
+.take.info { border-left-color: var(--accent); }
+.takeh { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
+.takeh h3 { margin: 0; font-size: 16px; color: var(--text); font-weight: 600; }
+.taket { margin: 8px 0 0; font-size: 14px; line-height: 1.6; color: var(--body); }
+.takef { margin-top: 10px; }
+.takef .kv { font-size: 13.5px; }
+.takef .kv span:first-child { color: var(--dim); }
+.mixgrid { margin: 4px 0 12px; }
+.mixctl { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 28px; }
+.mixrow { display: grid; grid-template-columns: 150px minmax(0, 1fr) 48px; gap: 12px; align-items: center; font-size: 13.5px; color: var(--body); }
+.mixrow b { font-family: var(--mono); font-weight: 500; text-align: right; color: var(--text); }
+.mixrow input[type=range] { width: 100%; accent-color: var(--accent); }
+.mixrow.rest span { color: var(--dim); }
+@media (max-width: 900px) {
+  .takes { grid-template-columns: 1fr; }
+  .mixctl { grid-template-columns: 1fr; }
+  .nfahero { flex-direction: column; align-items: stretch; }
+  .nfacount > div { flex: 1; min-width: 0; }
+}
