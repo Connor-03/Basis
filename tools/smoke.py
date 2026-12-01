@@ -299,6 +299,22 @@ def fx_region_math():
     ok(region.country(db) == ('other', 'picked'), 'your own pick wins')
 
 
+def desk_notes_math():
+    """Desktop notifications, offline: with them on, an alert goes into the window's queue once per key; off, and with
+    no phone, nothing is kept."""
+    import tempfile
+    from fin import push
+    from fin.db import DB
+    db = DB(os.path.join(tempfile.mkdtemp(prefix='basis-notes-'), 'n.db'))
+    push.init(db)
+    ok(push.once(db, 'move:x', {'title': 'T', 'body': 'B'}) == 0 and not push.desk_since(db, 0)[0], 'off: no alert is kept')
+    db.set_setting('desktop_alerts', True)
+    ok(push.once(db, 'move:y', {'title': 'T', 'body': 'B', 'url': '/'}) == 1 and push.once(db, 'move:y', {'title': 'T'}) == 0,
+       'on: an alert is queued once per key')
+    notes, last = push.desk_since(db, 0)
+    ok(len(notes) == 1 and notes[0]['title'] == 'T' and push.desk_since(db, last)[0] == [], 'the window reads what is new since its last look')
+
+
 def buyback_math():
     """Covered calls, offline: a call-away is asked about once, a yes starts a plan, puts sold since count toward it, puts
     assigned and 100-share buys bring the shares back; a call-away at a loss opens a wash sale window. The menu pitches
@@ -688,6 +704,7 @@ def main():
     congress_math()
     crystal_math()
     fx_region_math()
+    desk_notes_math()
     buyback_math()
     tax_math()
     briefing_math()

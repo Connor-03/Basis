@@ -1,5 +1,8 @@
 """Web push for the Home Screen app: alerts for the Monday options menu, a thin margin cushion and big daily moves.
 
+The desktop program has no push service: with desktop notifications on (Data and settings, or the bell at the top),
+each alert also goes into desk_notes, and the open Basis window shows it as a system notification (desk_since).
+
 The VAPID signing and aes128gcm encryption are the same code as ~/calendar/push.py (RFC 8292 / RFC 8291 on the
 cryptography package), with this app's own key in data/vapid.json (600) and subscriptions in the push_subs table.
 """
@@ -115,7 +118,8 @@ def check_endpoint(endpoint):
 
 SCHEMA = """CREATE TABLE IF NOT EXISTS push_subs(id INTEGER PRIMARY KEY, endpoint TEXT UNIQUE NOT NULL, p256dh TEXT NOT NULL,
   auth TEXT NOT NULL, label TEXT, created TEXT DEFAULT CURRENT_TIMESTAMP, last_ok TEXT, last_error TEXT);
-CREATE TABLE IF NOT EXISTS push_sent(key TEXT PRIMARY KEY, at TEXT DEFAULT CURRENT_TIMESTAMP);"""
+CREATE TABLE IF NOT EXISTS push_sent(key TEXT PRIMARY KEY, at TEXT DEFAULT CURRENT_TIMESTAMP);
+CREATE TABLE IF NOT EXISTS desk_notes(id INTEGER PRIMARY KEY, at REAL, payload TEXT);"""
 
 
 def init(db):
@@ -176,11 +180,38 @@ def deliver(db, payload, only=None, log=print):
     return ok
 
 
+def desktop_on(db):
+    return bool(db.setting('desktop_alerts', False))
+
+
+def listening(db):
+    """Someone would see an alert: a phone that turned them on, or the desktop window."""
+    return desktop_on(db) or bool(db.one('SELECT id FROM push_subs LIMIT 1'))
+
+
+def desk_add(db, payload):
+    db.x('INSERT INTO desk_notes(at, payload) VALUES(?,?)', (time.time(), json.dumps(payload)))
+    db.x('DELETE FROM desk_notes WHERE at < ?', (time.time() - 7 * 86400,))
+
+
+def desk_since(db, after):
+    """Desktop notifications after id `after` from the last day (a window opened later shows the newest three)."""
+    rows = db.q('SELECT id, at, payload FROM desk_notes WHERE id > ? AND at > ? ORDER BY id', (int(after or 0), time.time() - 86400))
+    last = (db.one('SELECT MAX(id) AS n FROM desk_notes') or {}).get('n') or 0
+    return [{'id': r['id'], 'at': r['at'], **json.loads(r['payload'])} for r in rows][-3:], last
+
+
 def once(db, key, payload, log=print):
     """Send a notification only the first time this key is seen (e.g. 'menu:2026-11-23')."""
     if db.one('SELECT key FROM push_sent WHERE key=?', (key,)):
         return 0
-    if not db.one('SELECT id FROM push_subs LIMIT 1'):
+    if not listening(db):
         return 0
     db.x('INSERT INTO push_sent(key) VALUES(?)', (key,))
-    return deliver(db, payload, log=log)
+    n = 0
+    if desktop_on(db):
+        desk_add(db, payload)
+        n += 1
+    if db.one('SELECT id FROM push_subs LIMIT 1'):
+        n += deliver(db, payload, log=log)
+    return n

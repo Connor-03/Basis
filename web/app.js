@@ -168,6 +168,48 @@
     showCensor(); hideTip(); closeSheet(); render();
   });
   showCensor();
+  // ---- desktop notifications: the open window shows Basis's alerts as system notifications (fin/push.py desk_notes).
+  // The bell at the top turns them on and off; the first time, the browser asks whether to allow them.
+  const bellBtn = $('#bellBtn');
+  const NOTE_KEY = 'basis.noteLast';
+  const canNotify = () => 'Notification' in window && window.isSecureContext;
+  const notesOn = () => !!(ST.model && ST.model.desktop_alerts) && canNotify() && Notification.permission === 'granted';
+  const noteLast = (v) => { try { if (v === undefined) return localStorage.getItem(NOTE_KEY); localStorage.setItem(NOTE_KEY, String(v)); } catch (e) { /* no storage */ } return null; };
+  async function pollNotes() {
+    if (!notesOn()) return;
+    const after = noteLast();
+    const d = await api('/api/notes?after=' + (after == null ? '' : after)).catch(() => null);
+    if (!d) return;
+    if (after != null) {
+      for (const n of d.notes) {
+        const note = new Notification(n.title, { body: n.body, tag: n.tag || undefined, icon: '/static/icon-192.png' });
+        note.onclick = () => { window.focus(); if (n.url) go(n.url); note.close(); };
+      }
+    }
+    noteLast(d.last);                            // a first look only notes where the list is, so nothing old pops up
+  }
+  async function setNotes(on) {
+    if (on) {
+      if (!canNotify()) { alert('Notifications need the Basis window (or an https address).'); return false; }
+      if (Notification.permission === 'denied') { alert('Notifications are blocked for Basis. Allow them in the browser\u2019s site settings for this address, then try again.'); return false; }
+      if (Notification.permission !== 'granted' && (await Notification.requestPermission()) !== 'granted') return false;
+      const d = await api('/api/notes').catch(() => null);
+      noteLast(d ? d.last : 0);
+    }
+    await api('/api/desktop-alerts', { json: { on, test: on } });
+    await load(true); render();
+    if (on) pollNotes();
+    return true;
+  }
+  const showBell = () => {
+    bellBtn.hidden = !canNotify() || !ST.model;
+    const on = notesOn();
+    bellBtn.classList.toggle('on', on); bellBtn.setAttribute('aria-pressed', String(on));
+    bellBtn.title = on ? 'Notifications are on (click to turn off)' : 'Turn on notifications';
+  };
+  bellBtn.addEventListener('click', async () => { bellBtn.disabled = true; try { await setNotes(!notesOn()); } finally { bellBtn.disabled = false; showBell(); } });
+  setInterval(pollNotes, 60000);
+
   // amounts inside text the server wrote (notes, reasons) are dotted out as they reach the page
   new MutationObserver((list) => {
     if (!CENSOR) return;
@@ -182,6 +224,8 @@
     document.querySelectorAll('[data-page="trade"]').forEach((a) => { a.hidden = !(m && m.trades_options); });
     document.querySelectorAll('[data-page="crystal"]').forEach((a) => { a.hidden = !(m && m.crystal_on); });
     document.querySelectorAll('[data-page="tax"]').forEach((a) => { a.hidden = !!(m && m.country && m.country !== 'US'); });
+    showBell();
+    if (m && !ST.notesStarted) { ST.notesStarted = true; pollNotes(); }
     if (!m) {
       fill(main, ST.error
         ? h('div', { class: 'loadview' }, h('div', { class: 'ltext', text: 'Basis could not load your numbers' }), h('div', { class: 'lslow faint', text: ST.error }),
@@ -879,7 +923,7 @@
       'Only assigned shares and 100-share blocks belong to a trade, so shares you bought on your own stay out. Called-away shares and whole 100-share sales come out of the trade first; odd-lot sales come out of your other shares first. When a call covers more shares than the trade holds, only the trade\u2019s part of its premium counts. Under water is the strike minus that day\u2019s closing price, for each assignment.'],
     'Cash for puts': [
       'A short put needs the money to buy the shares if they are put to you: the broker sets aside the strike times 100 for each contract until the put expires or you close it.',
-      'In a cash account or an IRA, that comes from cash: Basis counts the cash from the last sync, less the cash already holding your open puts. In a margin account it comes out of the margin buffer (what you hold over maintenance), the way the Margin page counts each open put at its full strike, and Basis keeps the buffer above your margin alert line (Data and settings, Phone alerts) after the put. Either way it never goes past the buying power the broker reports.',
+      'In a cash account or an IRA, that comes from cash: Basis counts the cash from the last sync, less the cash already holding your open puts. In a margin account it comes out of the margin buffer (what you hold over maintenance), the way the Margin page counts each open put at its full strike, and Basis keeps the buffer above your margin alert line (Data and settings, under Notifications or Phone alerts) after the put. Either way it never goes past the buying power the broker reports.',
       'Every put in the menu is sized to what one account can secure, and stocks it can\u2019t are listed under Skip this week. Each idea is checked on its own: selling two of them uses the same room twice.'],
     'Wash sale': [
       'If you sell a stock at a loss and buy the same stock within 30 days before or after, the loss doesn\u2019t count this year: it\u2019s added to the cost of the new shares instead, so it lowers your tax when you sell those. It isn\u2019t lost, only put off.',
@@ -4475,6 +4519,7 @@
       h('li', { text: 'Android: in Chrome, open the menu, then Add to Home screen.' }),
       h('li', { text: 'It opens full screen, like an app.' }))) : null;
     const notif = card('Phone alerts', h('div', { class: 'loading', text: 'Loading' }));
+    const desk = canNotify() ? card('Notifications', h('div', { class: 'loading', text: 'Loading' })) : null;
     const about = h('div', { class: 'card about' }, h('div', { class: 'loading', text: 'Loading' }));
 
     // settings first, then accounts, then the data behind them
@@ -4484,11 +4529,12 @@
     const jumps = h('nav', { class: 'chips setjump', 'aria-label': 'Sections' }, [['settings', 'Settings'], ['accounts', 'Accounts'], ['data', 'Your data'], ['about', 'About']].map(([k, l]) =>
       h('button', { type: 'button', class: 'chip', text: l, onclick: () => { const el = document.getElementById('set-' + k); if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' }); } })));
     fill(holder, jumps,
-      sect('settings', 'Settings', h('div', { class: 'grid g2' }, col(...optCards), col(phone ? notif : null, maint, types, install))),
+      sect('settings', 'Settings', h('div', { class: 'grid g2' }, col(...optCards), col(desk, phone ? notif : null, maint, types, install))),
       sect('accounts', 'Accounts', h('div', { class: 'grid g2' }, accts, col(connect, man))),
       sect('data', 'Your data', h('div', { class: 'grid g2' }, up, checks)),
       sect('about', '', h('div', { class: 'block' }, about)));
     if (phone) notifCard(notif);
+    if (desk) deskCard(desk);
     snapCard(connect, sd);
     aboutCard(about);
   }
@@ -4554,6 +4600,38 @@
       } }))) : null);
   }
 
+  // which alerts go out, shared by the phone and the desktop: one setting for both
+  function alertKinds(a) {
+    const chk = (k, text) => h('label', { style: 'display:flex;gap:8px;align-items:center;font-size:14px' },
+      h('input', { type: 'checkbox', checked: !!a[k], onchange: (e) => api('/api/alerts', { json: { [k]: e.target.checked } }) }), text);
+    const thr = h('input', { type: 'number', value: a.margin_threshold, style: 'width:100px', onchange: (e) => api('/api/alerts', { json: { margin_threshold: e.target.value } }) });
+    const mv = h('input', { type: 'number', step: '0.5', value: a.big_move_pct, style: 'width:80px', onchange: (e) => api('/api/alerts', { json: { big_move_pct: e.target.value } }) });
+    return h('div', { class: 'form', style: 'margin-top:10px' },
+      chk('weekly', 'The weekly review, Monday at 9:45 (Eastern)' + (ST.model && ST.model.sells_options ? ', with the options menu' : '')),
+      chk('monday_menu', ST.model && ST.model.sells_options ? 'The options menu, Monday at 9:45 (Eastern), on its own when the weekly review is off' : 'The options menu, Monday at 9:45 (Eastern)'),
+      chk('news', 'Big news on your 10 largest holdings (earnings, guidance, deals, lawsuits, rating changes, big moves)'),
+      ST.model && ST.model.sells_options ? chk('called_away', 'Shares called away (asks if you want them back)') : null,
+      ST.model && ST.model.trades_options ? chk('bands', 'Bollinger band setups that tested well, from 3:30 (Eastern)') : null,
+      h('div', { class: 'line' }, chk('margin', 'Margin cushion under'), thr),
+      h('div', { class: 'line' }, h('span', { style: 'font-size:14px', text: 'A day up or down more than' }), mv, h('span', { style: 'font-size:14px', text: '%' })));
+  }
+  // desktop notifications: the switch (the same as the bell at the top), a test, and which alerts
+  async function deskCard(box) {
+    const d = await api('/api/notes').catch((e) => ({ error: e.message }));
+    const title = h('h2', { text: 'Notifications' });
+    if (d.error) { fill(box, title, h('p', { class: 'down', text: d.error })); return; }
+    const on = notesOn(), msg = h('div', { class: 'msg' });
+    const blocked = canNotify() && Notification.permission === 'denied';
+    const sw = h('button', { type: 'button', class: 'acsw', role: 'switch', 'aria-checked': String(on), 'aria-label': 'Notifications on this computer',
+      onclick: async (e) => { e.currentTarget.disabled = true; await setNotes(!on); deskCard(box); } }, h('i'), h('span', { text: on ? 'On' : 'Off' }));
+    fill(box, title,
+      h('div', { class: 'sellsw' }, h('p', { class: 'dim', text: 'Basis shows its alerts as notifications on this computer while it is open: the weekly review, big news on your largest holdings, a thin margin cushion, a big day up or down and the rest below. Turn them on and off here or with the bell at the top.' }), sw),
+      blocked ? h('p', { class: 'down', style: 'font-size:13.5px', text: 'Notifications are blocked for Basis. Allow them in the browser\u2019s site settings for this address, then turn them on here.' }) : null,
+      on ? h('div', { style: 'display:flex;gap:12px;align-items:center;margin-top:6px' }, h('button', { class: 'btn small', text: 'Send a test', onclick: async () => {
+        await api('/api/desktop-alerts', { json: { on: true, test: true } }); await pollNotes(); msg.textContent = 'Sent. It shows in a moment.';
+      } }), msg) : null,
+      alertKinds(d.alerts));
+  }
   async function notifCard(box) {
     const d = await api('/api/push').catch((e) => ({ error: e.message }));
     if (d.error) { fill(box, h('h2', { text: 'Phone alerts' }), h('p', { class: 'down', text: d.error })); return; }
@@ -4570,10 +4648,6 @@
         notifCard(box);
       } catch (e) { msg.textContent = e.message; }
     };
-    const chk = (k, text) => h('label', { style: 'display:flex;gap:8px;align-items:center;font-size:14px' },
-      h('input', { type: 'checkbox', checked: !!a[k], onchange: (e) => api('/api/alerts', { json: { [k]: e.target.checked } }) }), text);
-    const thr = h('input', { type: 'number', value: a.margin_threshold, style: 'width:100px', onchange: (e) => api('/api/alerts', { json: { margin_threshold: e.target.value } }) });
-    const mv = h('input', { type: 'number', step: '0.5', value: a.big_move_pct, style: 'width:80px', onchange: (e) => api('/api/alerts', { json: { big_move_pct: e.target.value } }) });
     fill(box, h('h2', { text: 'Phone alerts' }),
       can ? h('button', { class: 'btn primary', text: 'Turn on for this device', onclick: turnOn })
         : h('p', { class: 'dim', style: 'font-size:13.5px;margin-top:0', text: 'Alerts need the https address. On the iPhone, open the app from the Home Screen icon, then turn them on here.' }),
@@ -4582,14 +4656,7 @@
         h('div', { class: 'l' }, h('div', { text: v.label }), h('div', { class: 'faint', style: 'font-size:12px', text: v.last_error ? 'Last error: ' + v.last_error : v.last_ok ? 'Last alert ' + v.last_ok.replace('T', ' ') : 'No alerts yet' })),
         h('div', { class: 'chips' }, h('button', { class: 'btn small', text: 'Test', onclick: async () => { const r = await api('/api/push/test', { json: { id: v.id } }); msg.textContent = r.sent ? 'Sent.' : 'Not delivered; see the error above.'; notifCard(box); } }),
           h('button', { class: 'btn small danger', text: 'Remove', onclick: async () => { await api('/api/push/remove', { json: { id: v.id } }); notifCard(box); } }))))) : null,
-      h('div', { class: 'form', style: 'margin-top:10px' },
-        chk('weekly', 'The weekly review, Monday at 9:45 (Eastern)' + (ST.model && ST.model.sells_options ? ', with the options menu' : '')),
-        chk('monday_menu', ST.model && ST.model.sells_options ? 'The options menu, Monday at 9:45 (Eastern), on its own when the weekly review is off' : 'The options menu, Monday at 9:45 (Eastern)'),
-        chk('news', 'Big news on your 10 largest holdings (earnings, guidance, deals, lawsuits, rating changes, big moves)'),
-        ST.model && ST.model.sells_options ? chk('called_away', 'Shares called away (asks if you want them back)') : null,
-        ST.model && ST.model.trades_options ? chk('bands', 'Bollinger band setups that tested well, from 3:30 (Eastern)') : null,
-        h('div', { class: 'line' }, chk('margin', 'Margin cushion under'), thr),
-        h('div', { class: 'line' }, h('span', { style: 'font-size:14px', text: 'A day up or down more than' }), mv, h('span', { style: 'font-size:14px', text: '%' }))),
+      alertKinds(a),
       d.macro.length ? h('p', { class: 'note', text: 'Coming Fed meetings (the menu warns that week): ' + d.macro.filter((x) => x.label === 'FOMC decision').map((x) => shortDate(x.d)).join(', ') + '. CPI and jobs days go in the rules box.' }) : null);
   }
 

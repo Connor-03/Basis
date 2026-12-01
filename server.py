@@ -107,6 +107,7 @@ def model(force=False, stale_ok=False):
         m['trades_options'] = bool(db.setting('trades_options', False))
         m['crystal_on'] = bool(db.setting('crystal_on', False))
         m['country'], m['country_how'] = region.country(db)
+        m['desktop_alerts'] = push.desktop_on(db)
         m['nfa_advising'] = bool(db.setting('nfa_advising', False))
         STATE['model'], STATE['model_key'], STATE['model_at'] = m, key, time.time()
         return m
@@ -656,7 +657,7 @@ def news_alerts():
     hours: once per holding, kind of news and day, three a day at most. The first time, what is already out is only
     marked as seen, so turning alerts on doesn't set off a burst."""
     cfg = {**ALERT_DEFAULTS, **(db.setting('alerts', {}) or {})}
-    if not cfg.get('news') or not db.one('SELECT id FROM push_subs LIMIT 1'):
+    if not cfg.get('news') or not push.listening(db):
         return 0
     d = briefing_built()
     now = time.time()
@@ -1515,6 +1516,12 @@ class H(BaseHTTPRequestHandler):
             if p == '/api/bye':                              # the page is closing (see basis.pyw)
                 STATE['bye'] = STATE['seen'] = time.time()
                 return self._send(200, {'ok': True})
+            if p == '/api/notes':
+                on = push.desktop_on(db)
+                notes, last = push.desk_since(db, qs.get('after'))
+                notes = notes if on else []
+                return self._send(200, {'on': on, 'notes': notes, 'last': last,
+                                        'alerts': {**ALERT_DEFAULTS, **(db.setting('alerts', {}) or {})}})
             if p == '/api/push':
                 if not push.AVAILABLE:
                     return self._send(200, {'available': False})
@@ -2014,6 +2021,14 @@ def post_action(p, b):
     if p == '/api/manual/delete':
         db.x('DELETE FROM manual WHERE id=?', (int(b['id']),))
         return {'ok': True}
+    if p == '/api/desktop-alerts':
+        on = bool(b.get('on'))
+        db.set_setting('desktop_alerts', on)
+        db.log('desktop notifications turned ' + ('on' if on else 'off'))
+        if b.get('test'):
+            push.desk_add(db, {'title': 'Basis', 'body': 'Notifications are on. Basis shows its alerts here while it is open.', 'url': '/settings', 'tag': 'test'})
+        bump()
+        return {'on': on}
     if p == '/api/push/subscribe':
         return {'id': push.subscribe(db, b.get('subscription'), b.get('label'))}
     if p == '/api/push/remove':

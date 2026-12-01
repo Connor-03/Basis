@@ -93,6 +93,7 @@ main { outline: none; }
 .iconbtn .eye-off { display: none; }
 .iconbtn.on .eye-off { display: block; }
 .iconbtn.on .eye-on { display: none; }
+.iconbtn.on .bell-x { display: none; }                 /* the bell is struck through while notifications are off */
 .page { max-width: 1440px; margin: 0 auto; }
 .page.mid-w { max-width: 1680px; }
 .page.wide { max-width: none; }
