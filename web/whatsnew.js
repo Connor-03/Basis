@@ -75,6 +75,8 @@ export const NOTES = {
       'A calmer sidebar: Briefing beside Market, the weekly review at the bottom.',
       'Phone alerts reach iPhones again.',
       'The report card says the date its yearly figures start from.',
+      'Congress: you follow Nancy Pelosi and 12 more members with some of the highest returns, until you pick your own.',
+      'If Capitol Trades goes down, Congress trades keep coming in from the House and Senate filings themselves.',
     ],
   },
 };

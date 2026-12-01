@@ -5202,7 +5202,7 @@
         { label: 'Shares', r: true, get: (x) => (isNum(x.shares) ? x.shares.toLocaleString('en-US') : '-') },
         { label: 'Price', r: true, m: true, get: (x) => price(x.price) },
         { label: 'Value', r: true, get: (x) => big$(x.value) }], insRows, { id: 'stock:insiders', limit: 6, what: 'trades' })) : null,
-      h('p', { class: 'faint', style: 'font-size:12px;margin:12px 0 0', text: `Congress: trades members reported (they have up to 45 days), from Capitol Trades${st.trades ? `, ${st.trades.toLocaleString('en-US')} kept, newest reported ${shortDate(st.last)}` : ''}${st.full === false ? '. The full history is still downloading' : ''}. Amounts are ranges unless the filing gives the shares. Insiders: their SEC Form 4 filings, from Yahoo.` }));
+      h('p', { class: 'faint', style: 'font-size:12px;margin:12px 0 0', text: `Congress: trades members reported (they have up to 45 days), from Capitol Trades${st.official ? ' (and the House and Senate filings themselves while it was failing)' : ''}${st.trades ? `, ${st.trades.toLocaleString('en-US')} kept, newest reported ${shortDate(st.last)}` : ''}${st.full === false ? '. The full history is still downloading' : ''}. Amounts are ranges unless the filing gives the shares. Insiders: their SEC Form 4 filings, from Yahoo.` }));
   }
 
   async function openMember(id, sym) {
@@ -5268,7 +5268,7 @@
           { label: 'Did', get: (t) => h('div', {}, h('div', { class: t.kind === 'buy' ? 'up' : t.kind === 'sell' ? 'down' : '', text: tradeWord(t) }), t.opt ? h('div', { class: 'faint', style: 'font-size:12px', text: optText(t.opt) }) : null) },
           { label: 'Amount', r: true, get: (t) => tradeAmount(t) }], d.followed, { id: 'congress:follow', onRow: (t) => openMember(t.pol_id) })
           : h('p', { class: 'dim', text: 'Nobody yet. Open a member from a stock’s Congress list and press Follow.' }),
-        h('p', { class: 'faint', style: 'font-size:12px;margin:10px 0 0', text: `${st.trades.toLocaleString('en-US')} reported trades kept, newest reported ${shortDate(st.last)}${st.full ? '' : '; the full history is still downloading'}. From Capitol Trades.` })));
+        h('p', { class: 'faint', style: 'font-size:12px;margin:10px 0 0', text: `${st.trades.toLocaleString('en-US')} reported trades kept, newest reported ${shortDate(st.last)}${st.full ? '' : '; the full history is still downloading'}. From Capitol Trades${st.official ? ', and the House and Senate filings themselves while it was failing' : ''}.` })));
   }
 
   // ---- taxes (fin/tax.py): this year's federal and state tax on your investing, live from the brokers' activity -----
