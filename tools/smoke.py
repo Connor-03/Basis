@@ -217,6 +217,132 @@ def congress_math():
     ok(congress.recent(trades, '2026-11-25', 180, ['C'])['sellers'] == ['B', 'C'], 'unless you follow them')
 
 
+def _pdf(pieces):
+    """A one-page PDF with Helvetica strings at (x, y), its content inflated with zlib: a stand-in for an e-filed
+    House report."""
+    import zlib
+    esc = lambda t: t.replace('\\', '\\\\').replace('(', '\\(').replace(')', '\\)')
+    body = zlib.compress(('BT /F1 9 Tf\n' + '\n'.join(f'1 0 0 1 {x} {y} Tm ({esc(t)}) Tj' for x, y, t in pieces) + '\nET').encode('latin-1'))
+    objs = [b'<< /Type /Catalog /Pages 2 0 R >>', b'<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+            b'<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>',
+            b'<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+            b'<< /Length %d /Filter /FlateDecode >>\nstream\n' % len(body) + body + b'\nendstream']
+    return b'%PDF-1.4\n' + b''.join(b'%d 0 obj\n' % i + o + b'\nendobj\n' for i, o in enumerate(objs, 1)) + b'trailer << /Root 1 0 R >>\n%%EOF\n'
+
+
+def congress_filings_math():
+    """The official filings, offline: a House report's table is read out of a PDF (a scanned one is told apart), a
+    Senate report's table out of its page, names are matched to members, and the rows land in the shape Capitol
+    Trades' do. Rows read from a filing give way once Capitol Trades lists that filing, and a failing Capitol Trades
+    turns to the filings, which tests never read."""
+    import tempfile
+    from fin import congress, congress_filings as cf, db as fdb, pdftext
+    ok(pdftext.rc4(b'Key', b'Plaintext').hex() == 'bbf316e8d940af0ad3', 'RC4 (locked House PDFs) matches the known test vector')
+    head = [(25, 700, 'ID'), (65, 700, 'Owner'), (104, 700, 'Asset'), (262, 700, 'Transaction'), (326, 700, 'Date'),
+            (383, 700, 'Notification'), (447, 700, 'Amount'), (525, 700, 'Cap.'), (262, 690, 'Type'), (383, 690, 'Date'), (525, 690, 'Gains >')]
+    row = lambda y, owner, asset, typ, d, amt: ([(65, y, owner)] if owner else []) + [(104, y, asset), (262, y, typ), (326, y, d), (383, y, d), (447, y, amt)]
+    pdf = _pdf([(485, 760, 'Filing ID #20099999')] + head
+               + row(670, 'SP', 'Bloom Energy Corporation Class A', 'P', '07/24/2026', '$1,000,001 -')
+               + [(104, 660, 'Common Stock (BE) [ST]'), (447, 660, '$5,000,000'), (104, 650, 'F'), (131, 650, 'S'), (154, 650, ': New'),
+                  (104, 640, 'D'), (152, 640, ': Purchased'), (210, 640, '10,000'), (245, 640, 'shares.')]
+               + row(620, 'SP', 'Bloom Energy Corporation Class A', 'P', '07/24/2026', '$500,001 - $1,000,000')
+               + [(104, 610, 'Common Stock (BE) [OP]'),
+                  (104, 600, 'D'), (152, 600, ': Purchased 100 call options with a strike price of $100 and an expiration date of 6/17/27.')]
+               + row(580, '', 'US Treasury Bill [GS]', 'S (partial)', '08/03/2026', '$1,001 - $15,000')
+               + [(104, 570, 'S'), (131, 570, 'O'), (154, 570, ': Brokerage > IRA'),
+                  (25, 550, '* For the complete list of asset type abbreviations, please visit the Clerk.'),
+                  (43, 530, 'D: Independent professionally managed account.')])
+    txs = cf.house_trades(pdftext.pages(pdf))
+    ok(len(txs or []) == 3 and txs[0]['asset'] == 'Bloom Energy Corporation Class A Common Stock (BE) [ST]' and txs[0]['amount'] == '$1,000,001 - $5,000,000'
+       and txs[2]['type'] == 'S (partial)', f"a House report's trades are read from the PDF, wrapped lines joined ({len(txs or [])} trades)")
+    scanned = _pdf([]).replace(b'/Font << /F1 4 0 R >>', b'/XObject << /Im0 4 0 R >>')
+    ok(cf.house_trades(pdftext.pages(scanned)) is None, 'a scanned report (no text) is told apart')
+    m = {'id': 'X000001', 'name': 'Pat Doe', 'party': 'democrat', 'state': 'CA'}
+    f = {'url': f'{cf.HOUSE}/ptr-pdfs/2026/20099999.pdf', 'filed': '2026-08-20'}
+    rows = [congress._row(cf.house_item(m, f, tx, i)) for i, tx in enumerate(txs or [])]
+    if len(rows) == 3:
+        a, b, c = rows
+        ok(a[0] < 0 and a[0] == congress._row(cf.house_item(m, f, txs[0], 0))[0] and len({r[0] for r in rows}) == 3,
+           'each row gets a negative id that stays the same for the same row of the same filing')
+        ok(a[1:12] == ('X000001', 'Pat Doe', 'democrat', 'house', 'CA', 'BE', 'Bloom Energy Corporation Class A Common Stock', 'stock', 'buy', 'buy', '2026-07-24')
+           and a[12:18] == ('2026-08-20', None, 10000.0, 1, 3000000, 'spouse'),
+           'a House stock buy: ticker, day, the middle of the range, and the shares the description gives')
+        ok(json.loads(b[20] or 'null') == {'contracts': 100, 'right': 'C', 'strike': 100.0, 'expiry': '2027-06-17'} and b[8] == 'stock-options',
+           'a House option buy keeps its contracts, strike and expiry')
+        ok(c[6] is None and c[10] == 'sell' and c[16] == 8000 and c[17] == 'not-disclosed' and c[18] == 'Subholding Of: Brokerage > IRA',
+           'a partial sale with no ticker and no owner code, and nothing after the table is taken in')
+    page = '''<table><thead><tr><th>#</th><th>Transaction Date</th></tr></thead><tbody>
+      <tr><td>1</td><td> 11/05/2026 </td><td>Self</td><td><a href="https://finance.yahoo.com/quote/NVDA">NVDA</a></td>
+        <td> NVIDIA Corporation - Common Stock </td><td>Stock</td><td>Purchase</td><td>$1,001 - $15,000</td><td>--</td></tr>
+      <tr><td>2</td><td>08/20/2026</td><td>Joint</td><td>--</td><td> Williams Companies, Inc. (WMB)
+        <div class="text-muted">Option Type: Call <br/><em>Strike price:</em> $75.00 <br> <em>Expires:</em> 2026-08-21</div></td>
+        <td>Stock Option</td><td>Sale (Partial)</td><td>Over $50,000,000</td><td>Notified Sept 1</td></tr></tbody></table>'''
+    st = cf.senate_trades(page)
+    sf = {'url': f'{cf.SENATE}/search/view/ptr/99dc7269-2f99-4c8b-8d0c-a3a91328af84/', 'filed': '2026-11-25'}
+    sr = [congress._row(cf.senate_item(m, sf, tx, i)) for i, tx in enumerate(st)]
+    ok(len(sr) == 2 and sr[0][6] == 'NVDA' and sr[0][9] == 'buy' and sr[0][11] == '2026-11-05' and sr[0][16] == 8000 and sr[0][17] == 'self'
+       and sr[1][8] == 'stock-options' and sr[1][9] == 'sell' and sr[1][16] == 50000001 and congress.range_of(sr[1][16]) == (50000001, None)
+       and sr[1][18] == 'Option Type: Call Strike price: $75.00 Expires: 2026-08-21 Notified Sept 1',
+       "a Senate report's trades are read from its page (ticker, side, range, owner, the option's note)")
+    pool = [{'id': 'H1', 'name': 'Ann Lee', 'party': 'democrat', 'chamber': 'house', 'state': 'CA', 'district': 11, 'last': ['lee'], 'first': {'ann'}},
+            {'id': 'H2', 'name': 'Bo Lee', 'party': 'republican', 'chamber': 'house', 'state': 'TX', 'district': 3, 'last': ['lee'], 'first': {'bo'}},
+            {'id': 'S1', 'name': 'Rick Scott', 'party': 'republican', 'chamber': 'senate', 'state': 'FL', 'district': None, 'last': ['scott'], 'first': {'rick'}},
+            {'id': 'S2', 'name': 'Tim Scott', 'party': 'republican', 'chamber': 'senate', 'state': 'SC', 'district': None, 'last': ['scott'], 'first': {'tim'}}]
+    ok((cf.match(pool, 'house', 'Lee', 'Ann M.', 'CA', 11) or {}).get('id') == 'H1' and cf.match(pool, 'house', 'Lee', 'Ann', 'NY', 4) is None
+       and (cf.match(pool, 'senate', 'Scott', 'Tim') or {}).get('id') == 'S2' and cf.match(pool, 'senate', 'Scott', '') is None,
+       'official names are matched to members by state and district or by name, never across states or on a guess')
+    # in a throwaway database: Capitol Trades' rows win over rows from the same filing; prices come from closes kept
+    folder = tempfile.mkdtemp(prefix='basis-congress-')
+    d = fdb.DB(os.path.join(folder, 'test.db'))
+    congress.init(d)
+    official = [cf.house_item(m, f, tx, i) for i, tx in enumerate(txs or [])]
+    g = {'url': f'{cf.HOUSE}/ptr-pdfs/2026/20088888.pdf', 'filed': '2026-08-21'}           # the same report filed again
+    again = [cf.house_item(m, g, tx, i) for i, tx in enumerate(txs or [])]
+    congress._store(d, official)
+    unseen = congress._unseen(d)
+    kept = unseen(again + official[:1])
+    ok(len(again) == 3 and unseen.dropped == 2 and [r[0] for r in kept] == [again[2]['_txId'], official[0]['_txId']],
+       'a trade already kept from another filing is not added again (one with no ticker is matched by its filing only)')
+    congress._put(d, kept)
+    d.x('CREATE TABLE IF NOT EXISTS stock_daily(symbol TEXT NOT NULL, d TEXT NOT NULL, close REAL NOT NULL, adj REAL, PRIMARY KEY(symbol, d))')
+    d.x("INSERT INTO stock_daily VALUES('BE', '2026-07-23', 25.0, 25.0)")
+    bt = {t['tx_id']: t for t in congress.for_symbol(d, 'BE')}
+    first = bt.get(rows[0][0]) if rows else None
+    ok(bool(first) and first['price'] == 25.0 and first['exact'] and first['dollars'] == 250000.0 and len(bt) == 2,
+       'a row read from a filing gets the last close kept before its day, and its shares are worth that')
+    ct = {'_txId': 77, '_politicianId': 'X000001', 'txDate': '2026-07-24', 'txType': 'buy', 'price': 26.0, 'size': 10000, 'sizeRangeLow': None,
+          'value': 3000000, 'chamber': 'house', 'filingURL': f['url'], 'asset': {'assetType': 'stock', 'assetTicker': 'BE:US'},
+          'issuer': {'issuerName': 'Bloom Energy Corp', 'issuerTicker': 'BE:US'}, 'politician': {'firstName': 'Pat', 'lastName': 'Doe', 'party': 'democrat', '_stateId': 'ca'}}
+    late = cf.house_item(m, {'url': f'{cf.HOUSE}/ptr-pdfs/2026/20077777.pdf', 'filed': '2026-08-22'}, (txs or [{}])[0], 0) if txs else None
+    if late:                                         # a filing Capitol Trades skips, with a trade it has from another one
+        congress._put(d, [congress._row(late)])
+    congress._store(d, [ct])
+    said = []
+    gone = congress._drop_covered(d, log=lambda *a: said.append(' '.join(map(str, a))))
+    left = [r['tx_id'] for r in d.q('SELECT tx_id FROM congress_trades ORDER BY tx_id')]
+    ok(gone == 4 and len(left) == 2 and 77 in left and again and again[2]['_txId'] in left and congress.state(d)['official'] == 1,
+       f'once Capitol Trades lists a filing or the same trade, those rows give way to its own ({gone} replaced, {len(left)} left)')
+    real_page, real_official, before = congress._page, congress.official, os.environ.get('BASIS_TEST')
+    try:
+        def broken(n):
+            raise ValueError('not the shape expected')
+        congress._page, congress.official = broken, lambda db, log=print, force=False: 5
+        ok(congress.refresh(d, log=lambda *a: said.append(' '.join(map(str, a)))) == 5 and any('Capitol Trades failed' in s for s in said),
+           'a failing Capitol Trades turns the refresh to the official filings, and says so')
+        congress.official = real_official
+        os.environ['BASIS_TEST'] = '1'
+        ok(congress.official(d, log=lambda *a: said.append(' '.join(map(str, a))), force=True) == 0 and 'not read in tests' in said[-1],
+           'tests never read the official filings')
+    finally:
+        congress._page, congress.official = real_page, real_official
+        if before is None:
+            os.environ.pop('BASIS_TEST', None)
+        else:
+            os.environ['BASIS_TEST'] = before
+        d.c.close()
+        shutil.rmtree(folder, ignore_errors=True)
+
+
 def crystal_math():
     """Crystal Ball, offline: a made-up Bitcoin with a four-year wave on a power law. The cycles are found in the
     windows after each halving, every question gets a crowd, and the takes are replayed on past cycles."""
@@ -641,6 +767,7 @@ def main():
     estimates()
     stocks()
     congress_math()
+    congress_filings_math()
     crystal_math()
     buyback_math()
     tax_math()
