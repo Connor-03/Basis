@@ -89,7 +89,7 @@
   // ---- state and routing --------------------------------------------------------------------------------------
   const ST = { model: null, page: 'home', range: 'All', mode: 'value', sort: ['value', -1], filter: '', acct: null,
                actFilter: { kind: '', symbol: '', account: '' }, menu: null, setup: null };
-  const PAGES = { '/': 'home', '/positions': 'positions', '/options': 'options', '/income': 'income', '/analysis': 'analysis',
+  const PAGES = { '/': 'home', '/positions': 'positions', '/options': 'options', '/income': 'income', '/analysis': 'advice',
                   '/risk': 'risk', '/activity': 'activity', '/settings': 'settings', '/market': 'market', '/doom': 'doom', '/euphoria': 'euphoria', '/assets': 'assets', '/customize': 'customize', '/stock': 'stock', '/crystal': 'crystal', '/tax': 'tax', '/briefing': 'briefing', '/week': 'week', '/trade': 'trade', '/advice': 'advice' };
   const main = $('#main');
 
@@ -179,7 +179,6 @@
   function render() {
     const m = ST.model;
     document.querySelectorAll('[data-page="trade"]').forEach((a) => { a.hidden = !(m && m.trades_options); });
-    document.querySelectorAll('[data-page="advice"]').forEach((a) => { a.hidden = !(m && m.nfa_advising); });
     if (!m) {
       fill(main, ST.error
         ? h('div', { class: 'loadview' }, h('div', { class: 'ltext', text: 'Basis could not load your numbers' }), h('div', { class: 'lslow faint', text: ST.error }),
@@ -187,7 +186,7 @@
         : loadingView('Opening Basis', 'Working through your history. The first load after a start takes the longest; after that pages open at once.'));
       return;
     }
-    const fn = { home, positions, options, income, analysis, risk, activity, settings, market, doom: doomPage, euphoria: euphoriaPage, assets: assetsPage, customize: customizePage, stock: stockPage, crystal: crystalPage, tax: taxPage, briefing: briefingPage, week: weekPage, trade: tradePage, advice: advicePage }[ST.page] || home;
+    const fn = { home, positions, options, income, risk, activity, settings, market, doom: doomPage, euphoria: euphoriaPage, assets: assetsPage, customize: customizePage, stock: stockPage, crystal: crystalPage, tax: taxPage, briefing: briefingPage, week: weekPage, trade: tradePage, advice: advicePage }[ST.page] || home;
     const page = h('div', { class: 'page' + (['market', 'analysis', 'income', 'options', 'tax', 'briefing', 'week', 'trade', 'advice'].includes(ST.page) ? ' mid-w' : '') });
     fill(main, page);
     desktopHooks();
@@ -906,8 +905,8 @@
       'The sales that bring this account to a goal: a fall it can take before a margin call (everything falling together), a cushion over maintenance, a leverage, or an amount of cash. A sale pays down the loan by what it brings in, so your equity stays the same while the maintenance falls by the holding\u2019s rate: selling $\u20601,000 of a stock at 25% maintenance frees $\u2060250 of cushion, at 40% it frees $\u2060400.',
       'The order: the weakest-graded holdings first (F, then D, then C and the ungraded, then B, then A, from Stock analysis), and within a grade the sale that costs the least tax this year for each dollar of cushion it frees, then the higher maintenance rate. Each sale is priced on top of the ones before it, by working your return again, so losses that wipe out this year\u2019s gains come up as the saving they are. The lots are losses first, then long-term gains, then short-term gains.',
       'Shares that back a covered call are left out: sold, they would leave the call uncovered. The last sale is only as many shares as the goal needs.'],
-    'Basis NFA Advising': [
-      'NFA: not financial advice. Every take on this page is arithmetic on the accounts you linked, said plainly: how they did against the same money in an index fund or an M2 fund, how much leverage and how big a single bet you carry, holdings Stock analysis grades D or F, cash sitting while a loan costs interest, and what Bitcoin would have done in your mix.',
+    'Basis Advising': [
+      'Your report card, your returns and risk against VOO, QQQM and M2, and what you hold, with (once you turn the reads on in Data and settings) common-sense takes on the accounts you linked, said plainly: how they did against the same money in an index fund or a hypothetical M2 fund, how much leverage and how big a single bet you carry, holdings Stock analysis grades D or F, cash sitting while a loan costs interest, and what Bitcoin would have done in your mix.',
       'Basis doesn\u2019t know your goals, your job, your taxes or when you need the money, which is most of what a real adviser asks about. Treat a take as a second look, not an instruction. Worth acting on means the numbers are far from common sense (trailing the index, losing ground to M2, a margin call within an ordinary fall); Watch means worth a look; Going well means just that.'],
     'Same money, somewhere else': [
       'What your money would have made somewhere else: what you had at the start, and every dollar you put in after, grown at the S&P 500\u2019s (VOO), the Nasdaq-100\u2019s (QQQM) or M2\u2019s daily pace instead of your own. Your own return is time-weighted, so money put in is never counted as a gain.',
@@ -981,7 +980,7 @@
     'Graded stocks': ['Each stock’s overall grade (the average of its grades, as a GPA from 0 to 4), its doom-era value and euphoria target, forward P/E, and its yearly return against VOO and M2. Click a column to sort; click a row for the full analysis.'],
     'Basis grade': [
       'Nine grades, A to F, each with a fixed rule (hover a grade to see it): return vs VOO and vs M2, forward P/E, growth for the price (PEG), value against its own past, price against its doom-era value, room to its euphoria target, expected growth, and the analysts.',
-      'A grade only counts when Yahoo has the data for it: a fund has no forward P/E, a coin has no analysts. The overall grade is their average, the way the Analysis page grades your portfolio.'],
+      'A grade only counts when Yahoo has the data for it: a fund has no forward P/E, a coin has no analysts. The overall grade is their average, the way Basis Advising grades your portfolio.'],
     'Doom to euphoria': [
       'Its recent high is measured the way each era is: its highest close since three months before the doom cycle that is on began (the last three months when none is on).',
       'Doom-era value: what it would cost if it fell the way it has in past eras of doom (doom cycles that peaked at 80 or higher). The average of two readings: its recent high less its median fall in those eras, and its median P/E at those lows times its earnings now (price/sales and its sales now when it has no earnings).',
@@ -1345,7 +1344,7 @@
     const d = m.diversification || {};
     const rank = (n) => { const i = TYPE_ORDER.indexOf(n); return i < 0 ? 99 : i; };
     const classes = (d.classes || []).map((c) => ({ name: c.name, v: c.weight * m.invested })).sort((a, b) => rank(a.name) - rank(b.name));
-    return panel('What you own', ['/analysis', 'Analysis'],
+    return panel('What you own', ['/advice', 'Basis Advising'],
       h('h3', { text: 'By type' }), segbar(classes, classes.map((c) => TYPE_COLORS[c.name] || '#77739C')),
       h('h3', { text: 'Top sectors (funds looked through)', style: 'margin-top:16px' }), hbars((d.sectors || []).slice(0, 8), pct, sectorColor),
       h('div', { style: 'margin-top:10px' },
@@ -2578,16 +2577,16 @@
       { label: 'Amount', r: true, get: (r) => money(r.amount) }], inc.received_rows, { limit: 80, what: 'payments' }))));
   }
 
-  function analysis(page, m) {
-    const p = m.performance, g = m.grades, d = m.diversification;
-    page.append(h('h1', { text: 'Analysis' }), h('p', { class: 'sub', text: p.ready ? p.note : 'Needs history first.' }));
+  // the report card, you against VOO, QQQM and M2, and what you hold: the analysis half of Basis Advising
+  function analysisParts(m) {
+    const p = m.performance, g = m.grades, d = m.diversification, out = {};
     // report card
     const items = Object.entries(g.items || {});
-    page.append(h('div', { class: 'report' },
+    out.report = h('div', { class: 'report', id: 'report' },
       h('div', { class: 'card gpa' }, h('div', { class: 'label', text: 'Overall' }), h('div', { class: 'letter g-' + (g.overall || 'C'), text: g.overall || '-' }), h('div', { class: 'dim', style: 'font-size:13px;margin-top:6px', text: isNum(g.gpa) ? `${g.gpa.toFixed(1)} of 4.0` : '' })),
       h('div', { class: 'grades' }, items.map(([k, x]) => h('div', { class: 'card grade-card' },
         h('div', { class: 'top' }, h('span', { class: 'label', text: x.label }), h('span', { class: 'letter s g-' + x.grade, text: x.grade })),
-        h('div', { style: 'font-size:14px;margin-top:6px', text: x.text }), h('div', { class: 'why', text: m.grade_rules[k] }))))));
+        h('div', { style: 'font-size:14px;margin-top:6px', text: x.text }), h('div', { class: 'why', text: m.grade_rules[k] })))));
     if (p.ready) {
       const voo = p.bench.VOO || {}, q = p.bench.QQQM || {}, m2b = p.bench.M2 || {};
       const over = (a) => (isNum(a) && isNum(m2b.annual) ? h('span', { class: tone(a - m2b.annual), text: spct(a - m2b.annual) }) : '-');
@@ -2604,7 +2603,7 @@
         ['Worst day', spct(p.stats.worst_day, 2), spct(voo.stats && voo.stats.worst_day, 2), spct(q.stats && q.stats.worst_day, 2)]];
       function fx(v) { return isNum(v) ? v.toFixed(2) : '-'; }
       const chart = h('div', { class: 'card' });
-      page.append(h('section', { class: 'block grid g2' },
+      out.vs = h('section', { class: 'block grid g2', id: 'vs' },
         card(`You vs VOO, QQQM and M2 since ${shortDate(p.start)}`, table([{ label: '', get: (r) => r[0] }, { label: 'You', r: true, get: (r) => r[1] }, { label: 'VOO', r: true, get: (r) => r[2] }, { label: 'QQQM', r: true, get: (r) => r[3] },
           ...(p.bench.M2 ? [{ label: 'M2', r: true, get: (r) => (r[4] == null ? '' : r[4]) }] : [])], rows),
           h('div', { style: 'margin-top:12px' },
@@ -2612,13 +2611,14 @@
             h('div', { class: 'kv' }, h('span', { text: 'Beta to VOO' }), h('span', { text: isNum(p.beta) ? p.beta.toFixed(2) : '-' })),
             h('div', { class: 'kv' }, h('span', { text: 'Correlation to VOO' }), h('span', { text: isNum(p.correlation) ? p.correlation.toFixed(2) : '-' })),
             h('div', { class: 'kv' }, h('span', { text: 'Alpha per year' }), h('span', { class: tone(p.alpha), text: spct(p.alpha) })),
-            h('div', { class: 'kv' }, h('span', { text: 'Largest drop' }), h('span', { text: p.stats.dd_peak ? `${shortDate(p.stats.dd_peak)} to ${shortDate(p.stats.dd_trough)}` : '-' })))),
-        chart));
-      perfChart(chart, m, 320);
+            h('div', { class: 'kv' }, h('span', { text: 'Largest drop' }), h('span', { text: p.stats.dd_peak ? `${shortDate(p.stats.dd_peak)} to ${shortDate(p.stats.dd_trough)}` : '-' })),
+            p.note ? h('p', { class: 'note', text: p.note }) : null)),
+        chart);
+      out.drawChart = () => perfChart(chart, m, 320);
     }
     if (d.ready) {
       const links = d.links || {};
-      page.append(h('section', { class: 'block grid g3 stack' },
+      out.holdings = h('section', { class: 'block grid g3 stack', id: 'holdmix' },
         card('Sectors (funds looked through)', hbars(d.sectors.slice(0, 14), pct, sectorColor)),
         card('Asset types', hbars(d.classes, pct, (x) => TYPE_COLORS[x.name] || 'var(--s-ref)'),
           h('div', { style: 'margin-top:14px' },
@@ -2632,8 +2632,9 @@
           h('div', { class: 'kv' }, h('span', { text: `Moves with ${k} (correlation 0.6+)` }), h('span', { text: pct(v.weight, 0) })),
           h('div', { class: 'dim', style: 'font-size:13px', text: v.symbols.slice(0, 10).map((x) => x.symbol).join(', ') || 'none' }))),
           h('h3', { text: 'Most alike pairs, last 6 months', style: 'margin-top:8px' }),
-          h('div', {}, (d.most_alike || []).map((x) => h('div', { class: 'kv' }, h('span', { class: 'mono', text: `${x.a} + ${x.b}` }), h('span', { text: x.corr.toFixed(2) })))))));
+          h('div', {}, (d.most_alike || []).map((x) => h('div', { class: 'kv' }, h('span', { class: 'mono', text: `${x.a} + ${x.b}` }), h('span', { text: x.corr.toFixed(2) }))))));
     }
+    return out;
   }
 
   async function doomSection(box) {
@@ -5626,18 +5627,19 @@
     return box;
   }
 
-  // ---- Basis NFA Advising (fin/advice.py): common-sense reads of your own numbers. Not financial advice. --------
+  // ---- Basis Advising (fin/advice.py, with the report card from analysisParts): common-sense reads of your own
+  // numbers. Not financial advice. The reads are opt in (Data and settings); the report card is always there.
   const TONE_TAG = { act: ['bad', 'Worth acting on'], watch: ['est', 'Watch'], good: ['good', 'Going well'], info: ['', 'Idea'] };
   function nfaCard(m) {
     const on = !!m.nfa_advising;
-    const sw = h('button', { type: 'button', class: 'acsw', role: 'switch', 'aria-checked': String(on), 'aria-label': 'Basis NFA Advising',
+    const sw = h('button', { type: 'button', class: 'acsw', role: 'switch', 'aria-checked': String(on), 'aria-label': 'Basis Advising reads',
       onclick: async (e) => {
         const b = e.currentTarget; b.disabled = true; b.setAttribute('aria-checked', String(!on)); b.lastChild.textContent = on ? 'Off' : 'On';
         try { await api('/api/nfa-advising', { json: { on: !on } }); ST.advice = null; await load(true); render(); }
         catch (er) { b.disabled = false; b.setAttribute('aria-checked', String(on)); b.lastChild.textContent = on ? 'On' : 'Off'; alert(er.message); }
       } }, h('i'), h('span', { text: on ? 'On' : 'Off' }));
-    return card('Basis NFA Advising',
-      h('div', { class: 'sellsw' }, h('p', { class: 'dim', text: 'NFA means not financial advice. Turn this on for a page of common-sense reads of your own accounts: how they did against the same money in the S&P 500, the Nasdaq-100 and M2, what stands out (leverage, one big bet, weak holdings, idle cash), and a place to try mixes like adding Bitcoin on your own history. Basis does the arithmetic; it doesn’t know your goals, taxes or life.' }), sw));
+    return card('Basis Advising reads',
+      h('div', { class: 'sellsw' }, h('p', { class: 'dim', text: 'Turn this on and Basis Advising adds common-sense reads of your own accounts to your report card: how they did against the same money in the S&P 500, the Nasdaq-100 and M2, what stands out (leverage, one big bet, weak holdings, idle cash), each account against the S&P 500, and a place to try mixes like adding Bitcoin on your own history. Not financial advice: Basis does the arithmetic, and doesn’t know your goals, taxes or life.' }), sw));
   }
   function adviceExplore(d, m) {
     const p = m.performance || {}, hs = m.history || {};
@@ -5713,17 +5715,25 @@
       legend, box, stats);
   }
   async function advicePage(page, m) {
-    const body = h('div', {}, h('div', { class: 'loading', text: 'Reading your accounts' }));
-    page.append(h('div', { class: 'head' }, h('div', {}, h('h1', {}, 'Basis NFA Advising', helpIcon('Basis NFA Advising')),
-      h('p', { class: 'sub', text: 'NFA: not financial advice. Common-sense reads of your own accounts against the same money in the S&P 500, the Nasdaq-100 and M2, and a place to try other mixes on your own history.' }))), body);
-    if (!m.nfa_advising) { fill(body, h('section', { class: 'block' }, nfaCard(m))); return; }
+    const on = !!m.nfa_advising, parts = analysisParts(m);
+    const slot = () => h('div', {});
+    const S = { read: slot(), same: slot(), takes: slot(), accts: slot(), mix: slot() };
+    const when = h('span', {});
+    page.append(h('div', { class: 'head' }, h('div', {}, h('h1', {}, 'Basis Advising', helpIcon('Basis Advising')),
+      h('p', { class: 'sub', text: 'How your accounts are doing against the same money in the S&P 500, the Nasdaq-100 and M2, what stands out, your report card, and a place to try other mixes on your own history.' }))),
+      S.read, parts.report ? h('section', { class: 'block' }, parts.report) : null, S.same, S.takes, parts.vs || null, S.accts, parts.holdings || null, S.mix,
+      h('div', { class: 'nfa' }, h('b', { text: 'Not financial advice.' }),
+        h('span', { text: ' Basis Advising is arithmetic on the accounts you linked, said plainly. It doesn’t know your goals, your taxes, your job, your debts or when you need the money, which is most of what a real adviser asks about. Past returns are not a forecast, grades are rules of thumb, and a take is a second look, not an instruction. Decisions, and their results, are yours.' }), when));
+    if (parts.drawChart) requestAnimationFrame(parts.drawChart);
+    if (!on) { fill(S.read, h('section', { class: 'block' }, nfaCard(m))); return; }
+    fill(S.read, h('div', { class: 'loading', text: 'Reading your accounts' }));
     const d = ST.advice || await api('/api/advice').catch((e) => ({ error: e.message }));
-    if (ST.page !== 'advice' || !body.isConnected) return;
-    if (d.error) { fill(body, h('div', { class: 'alert bad', text: d.error })); return; }
+    if (ST.page !== 'advice' || !S.read.isConnected) return;
+    if (d.error) { fill(S.read, h('div', { class: 'alert bad', text: d.error })); return; }
     ST.advice = d;
     setTimeout(() => { if (ST.advice === d) ST.advice = null; }, 5 * 60 * 1000);
     const fact = (f) => { const [label, v, kind] = f; return h('div', { class: 'kv' }, h('span', { text: label }),
-      h('span', { class: kind === 'smoney' ? tone(v) : '', text: kind === 'money' ? money(v, 0) : kind === 'smoney' ? smoney(v, 0) : kind === 'pct' ? pct(v, 0) : kind === 'count' ? String(v) : String(v) })); };
+      h('span', { class: kind === 'smoney' ? tone(v) : '', text: kind === 'money' ? money(v, 0) : kind === 'smoney' ? smoney(v, 0) : kind === 'pct' ? pct(v, 0) : String(v) })); };
     const takeCard = (x) => h('div', { class: 'card take ' + x.tone },
       h('div', { class: 'takeh' }, h('h3', { text: x.title }), h('span', { class: 'tag ' + TONE_TAG[x.tone][0], text: TONE_TAG[x.tone][1] })),
       h('p', { class: 'taket', text: x.text }),
@@ -5749,19 +5759,18 @@
       { label: 'You made', r: true, cls: (a) => tone(a.gain), get: (a) => smoney(a.gain, 0) },
       { label: 'Same money in VOO', r: true, get: (a) => smoney(a.voo_gain, 0) },
       { label: 'You against it', r: true, cls: (a) => tone(a.beat), get: (a) => smoney(a.beat, 0) }];
-    fill(body,
-      h('div', { class: 'card nfahero' }, h('div', {}, h('div', { class: 'label', text: 'The read' }), h('p', { class: 'nfaverdict', text: d.verdict })),
-        h('div', { class: 'nfacount' }, [['act', 'Worth acting on'], ['watch', 'Watch'], ['good', 'Going well']].map(([t, l]) => h('div', { class: t }, h('b', { text: String(n(t)) }), h('span', { text: l }))))),
-      d.scorecard.length ? h('section', { class: 'block' }, h('div', { class: 'card' }, h('div', { class: 'panel-head ahead' }, ht('Same money, somewhere else', 'Same money, somewhere else'), scoreChips), scoreBox)) : null,
-      h('section', { class: 'block takes' }, ...d.takes.map(takeCard)),
-      d.accounts.length ? h('section', { class: 'block' }, h('div', { class: 'card' }, ht('Each account against the S&P 500'),
-        h('div', { class: 'opt-table tlwide' }, table(acctCols, d.accounts, { sort: false })),
-        h('div', { class: 'tlrows' }, d.accounts.map((a) => h('div', { class: 'tlrow' }, h('div', { class: 'tltop' },
-          h('div', {}, h('div', { text: a.account }), fsub(`${a.full_year ? 'last 12 months' : 'since ' + shortDate(a.from)}, VOO ${spct(a.voo, 1)}${CENSOR ? '' : `, you made ${smoney(a.gain, 0)}`}`)),
-          h('div', { class: 'tlnum' }, h('b', { class: tone(a.ret), text: spct(a.ret, 1) }), h('span', { class: tone(a.beat), text: CENSOR ? '' : `${smoney(a.beat, 0)} vs VOO` })))))),
-        h('p', { class: 'note', text: 'Return is per dollar over time, so money moved in or out (between your own accounts too) never counts as a gain. The dollars follow when the money was there: a fall right after a big deposit costs more dollars than the percent suggests, so an account can be up in percent and down in dollars. Same money in VOO: the account’s value at the start and every deposit since, grown at VOO’s pace instead.' }))) : null,
-      h('section', { class: 'block' }, adviceExplore(d, m)),
-      h('p', { class: 'note', style: 'margin-top:14px', text: `Read ${new Date(d.at).toLocaleString()}. Not financial advice: Basis only knows the accounts you linked, not your goals, your taxes, your job or your timeline. Past returns are not a forecast.` }));
+    fill(S.read, h('section', { class: 'block' }, h('div', { class: 'card nfahero' }, h('div', {}, h('div', { class: 'label', text: 'The read' }), h('p', { class: 'nfaverdict', text: d.verdict })),
+      h('div', { class: 'nfacount' }, [['act', 'Worth acting on'], ['watch', 'Watch'], ['good', 'Going well']].map(([t, l]) => h('div', { class: t }, h('b', { text: String(n(t)) }), h('span', { text: l })))))));
+    if (d.scorecard.length) fill(S.same, h('section', { class: 'block' }, h('div', { class: 'card' }, h('div', { class: 'panel-head ahead' }, ht('Same money, somewhere else', 'Same money, somewhere else'), scoreChips), scoreBox)));
+    fill(S.takes, h('section', { class: 'block takes' }, ...d.takes.map(takeCard)));
+    if (d.accounts.length) fill(S.accts, h('section', { class: 'block' }, h('div', { class: 'card' }, ht('Each account against the S&P 500'),
+      h('div', { class: 'opt-table tlwide' }, table(acctCols, d.accounts, { sort: false })),
+      h('div', { class: 'tlrows' }, d.accounts.map((a) => h('div', { class: 'tlrow' }, h('div', { class: 'tltop' },
+        h('div', {}, h('div', { text: a.account }), fsub(`${a.full_year ? 'last 12 months' : 'since ' + shortDate(a.from)}, VOO ${spct(a.voo, 1)}${CENSOR ? '' : `, you made ${smoney(a.gain, 0)}`}`)),
+        h('div', { class: 'tlnum' }, h('b', { class: tone(a.ret), text: spct(a.ret, 1) }), h('span', { class: tone(a.beat), text: CENSOR ? '' : `${smoney(a.beat, 0)} vs VOO` })))))),
+      h('p', { class: 'note', text: 'Return is per dollar over time, so money moved in or out (between your own accounts too) never counts as a gain. The dollars follow when the money was there: a fall right after a big deposit costs more dollars than the percent suggests, so an account can be up in percent and down in dollars. Same money in VOO: the account’s value at the start and every deposit since, grown at VOO’s pace instead.' }))));
+    fill(S.mix, h('section', { class: 'block' }, adviceExplore(d, m)));
+    when.textContent = ` Read ${new Date(d.at).toLocaleString()}.`;
     if (location.hash === '#explore') requestAnimationFrame(() => { const el = $('#explore'); if (el) el.scrollIntoView({ block: 'start' }); });
   }
 
@@ -5777,7 +5786,7 @@
   }
   function openMore() {
     openSheet(h('h2', { text: 'More' }), h('div', { class: 'more-list' },
-      [...(ST.model && ST.model.trades_options ? [['/trade', 'Option trades']] : []), ['/analysis', 'Analysis'], ...(ST.model && ST.model.nfa_advising ? [['/advice', 'Basis NFA Advising']] : []), ['/market', 'Market'], ['/briefing', 'Briefing'], ['/risk', 'Margin'], ['/tax', 'Taxes'], ['/assets', 'Assets dashboard'], ['/doom', 'Doom dashboard'], ['/euphoria', 'Euphoria dashboard'], ['/stock', 'Stock analysis'], ['/crystal', 'Crystal Ball'], ['/week', 'Weekly review'], ['/activity', 'Activity'], ['/settings', 'Data and settings'], ['/customize', 'Customize']].map(([href, t]) => h('a', { href, text: t }))));
+      [...(ST.model && ST.model.trades_options ? [['/trade', 'Option trades']] : []), ['/advice', 'Basis Advising'], ['/market', 'Market'], ['/briefing', 'Briefing'], ['/risk', 'Margin'], ['/tax', 'Taxes'], ['/assets', 'Assets dashboard'], ['/doom', 'Doom dashboard'], ['/euphoria', 'Euphoria dashboard'], ['/stock', 'Stock analysis'], ['/crystal', 'Crystal Ball'], ['/week', 'Weekly review'], ['/activity', 'Activity'], ['/settings', 'Data and settings'], ['/customize', 'Customize']].map(([href, t]) => h('a', { href, text: t }))));
   }
   async function openSymbol(sym) {
     openSheet(h('div', { class: 'loading', text: 'Loading ' + sym }));

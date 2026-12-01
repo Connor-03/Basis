@@ -1285,3 +1285,6 @@ a.btn { text-decoration: none; }
   .nfahero { flex-direction: column; align-items: stretch; }
   .nfacount > div { flex: 1; min-width: 0; }
 }
+
+.nfa { margin-top: 24px; padding: 14px 16px; border: 1px solid var(--line-hi); border-radius: 12px; background: var(--card); font-size: 13px; line-height: 1.6; color: var(--dim); }
+.nfa b { color: var(--text); font-weight: 600; }

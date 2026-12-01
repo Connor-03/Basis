@@ -284,9 +284,9 @@ def trade_state(force=False):
     return out
 
 
-# ---- Basis NFA Advising (fin/advice.py) -----------------------------------------------------------------------------
+# ---- Basis Advising (fin/advice.py) ---------------------------------------------------------------------------------
 def advice_state(force=False):
-    """The NFA Advising page: the scorecard, each account against VOO, the takes and Bitcoin tried on your history.
+    """The Basis Advising reads: the scorecard, each account against VOO, the takes and Bitcoin tried on your history.
     Worked out again when the data or prices change, at most every 5 minutes."""
     m = model(stale_ok=True)
     if not m.get('nfa_advising'):
@@ -2195,7 +2195,7 @@ def post_action(p, b):
     if p == '/api/nfa-advising':
         on = bool(b.get('on'))
         db.set_setting('nfa_advising', on)
-        db.log('NFA Advising turned ' + ('on' if on else 'off'))
+        db.log('Basis Advising reads turned ' + ('on' if on else 'off'))
         STATE['advice'] = None
         bump()
         return {'on': on}

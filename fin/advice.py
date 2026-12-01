@@ -1,4 +1,4 @@
-"""Basis NFA Advising: common-sense reads of your own numbers. NFA: not financial advice. Nothing here knows your
+"""Basis Advising: common-sense reads of your own numbers. Not financial advice. Nothing here knows your
 goals, your taxes or your life; every take is arithmetic on what Basis already has, said plainly.
 
 The scorecard sets your results against the same money in VOO (the S&P 500), QQQM (the Nasdaq-100) and an M2 fund
@@ -158,19 +158,19 @@ def takes(m, ctx):
         if you['ret'] >= voo['ret']:
             add('market', 'good', 'Ahead of the S&P 500',
                 f"You made {you['ret'] * 100:+.1f}% {span}, against {voo['ret'] * 100:+.1f}% for VOO. Stock picking is paying for itself so far.",
-                [('Same money in VOO', voo['gain'], 'money'), ('You', you['gain'], 'money'), ('You made more by', voo['beat'], 'smoney')], {'href': '/analysis', 'text': 'Analysis'})
+                [('Same money in VOO', voo['gain'], 'money'), ('You', you['gain'], 'money'), ('You made more by', voo['beat'], 'smoney')], {'href': '#vs', 'text': 'You against VOO and QQQM'})
         else:
             add('market', 'act', 'Behind the S&P 500',
                 f"You made {you['ret'] * 100:+.1f}% {span}, against {voo['ret'] * 100:+.1f}% for VOO. Common sense: if picking keeps trailing the index, "
                 "the index is the easy way to stop trailing it, for new money at least.",
-                [('Same money in VOO', voo['gain'], 'money'), ('You', you['gain'], 'money'), ('VOO would have made more by', -voo['beat'], 'money')], {'href': '/analysis', 'text': 'Analysis'})
+                [('Same money in VOO', voo['gain'], 'money'), ('You', you['gain'], 'money'), ('VOO would have made more by', -voo['beat'], 'money')], {'href': '#vs', 'text': 'You against VOO and QQQM'})
     # ---- the risk taken for it ----
     if st.get('max_dd') is not None and vst.get('max_dd') is not None and st['max_dd'] < vst['max_dd'] * 1.5 and st['max_dd'] < -0.15:
         add('risk', 'watch', 'A much bumpier ride than the index',
             f"Your worst fall was {st['max_dd'] * 100:.0f}% ({_mon(st.get('dd_peak'))} to {_mon(st.get('dd_trough'))}), against {vst['max_dd'] * 100:.0f}% for VOO "
             f"over the same years. Return per unit of risk (Sharpe) is {st.get('sharpe', 0):.2f} for you and {vst.get('sharpe', 0):.2f} for VOO. "
             "A bigger fall needs a bigger gain to get back: down 50% takes +100%.",
-            [('Your worst fall', st['max_dd'], 'pct'), ('VOO worst fall', vst['max_dd'], 'pct')], {'href': '/analysis', 'text': 'Analysis'})
+            [('Your worst fall', st['max_dd'], 'pct'), ('VOO worst fall', vst['max_dd'], 'pct')], {'href': '#vs', 'text': 'Risk against VOO and QQQM'})
     # ---- the dollar ----
     m2 = m.get('m2') or {}
     if yr and yr.get('M2') and yr['you']['ret'] is not None and yr['M2']['ret'] is not None:
@@ -219,7 +219,7 @@ def takes(m, ctx):
     if div.get('top5') and div['top5'] >= 0.6:
         add('top5', 'watch', 'Five names carry the portfolio',
             f"Your 5 biggest holdings are {div['top5'] * 100:.0f}% of it, and it behaves like about {div.get('effective_n', 0):.0f} equal holdings, not {div.get('count', 0)}.",
-            [('Top 5', div['top5'], 'pct'), ('Holdings', div.get('count'), 'count')], {'href': '/analysis', 'text': 'Analysis'})
+            [('Top 5', div['top5'], 'pct'), ('Holdings', div.get('count'), 'count')], {'href': '#holdmix', 'text': 'Sectors and types'})
     sec = max(div.get('sectors') or [], key=lambda x: x['weight'], default=None)
     if sec and sec['weight'] >= 0.5:
         add('sector', 'watch', f"Mostly {sec['name']}",

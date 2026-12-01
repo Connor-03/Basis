@@ -608,7 +608,7 @@ def bands_math():
 
 
 def advice_math():
-    """NFA Advising, offline: the scorecard's dollars are the same money grown another way, each take has a tone and
+    """Basis Advising, offline: the scorecard's dollars are the same money grown another way, each take has a tone and
     numbers behind it, and a trailing, leveraged, concentrated portfolio is told so."""
     from fin import advice as ad
     dates = [f'2025-{mo:02d}-{d:02d}' for mo in range(1, 13) for d in (5, 15, 25)] + ['2026-01-05', '2026-01-15']
@@ -721,10 +721,10 @@ def main():
         ok(code == 200 and trp.get('on') and isinstance(trp.get('setups'), list) and trp.get('test') is not None,
            f"the Option trades page answers ({len(trp.get('setups') or [])} setups, {trp.get('covered')} holdings with bands)")
         call('/api/trades-options', {'on': False})
-        ok(call('/api/advice', timeout=60)[1].get('on') is False, 'NFA Advising starts off')
-        ok(call('/api/nfa-advising', {'on': True})[0] == 200, 'NFA Advising is switched on')
+        ok(call('/api/advice', timeout=60)[1].get('on') is False, 'Basis Advising reads start off')
+        ok(call('/api/nfa-advising', {'on': True})[0] == 200, 'Basis Advising reads are switched on')
         code, adv = call('/api/advice', timeout=180)
-        ok(code == 200 and adv.get('on') and isinstance(adv.get('takes'), list) and adv.get('verdict'), f"NFA Advising answers ({len(adv.get('takes') or [])} takes: {adv.get('verdict')})")
+        ok(code == 200 and adv.get('on') and isinstance(adv.get('takes'), list) and adv.get('verdict'), f"Basis Advising answers ({len(adv.get('takes') or [])} takes: {adv.get('verdict')})")
         call('/api/nfa-advising', {'on': False})
         code, pk = call('/api/week-peek', timeout=60)
         ok(code == 200 and 'show' in pk, 'the week just ended answers for Home')

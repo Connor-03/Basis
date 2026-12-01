@@ -73,12 +73,12 @@ folder yourself.
 - Weekly review: each week against the S&P 500, the Nasdaq-100 and M2, in percent and in dollars on your own money,
   what moved it, money in and out, the margin cushion, the week's top stories and what is coming, with a Monday alert
   and a card on Home once the week ends.
-- Basis NFA Advising (opt in; not financial advice): common-sense reads of your accounts against the same money in the
-  S&P 500, the Nasdaq-100 and M2, what stands out, and a place to try mixes like adding Bitcoin on your own history.
+- Basis Advising (not financial advice): your report card, Sharpe, drawdown and diversification against VOO, QQQM and
+  M2, and, opt in, common-sense reads of your accounts against the same money in the S&P 500, the Nasdaq-100 and M2,
+  what stands out, and a place to try mixes like adding Bitcoin on your own history.
 - Taxes: this year's federal and state tax on your investing, live from your brokers' activity (gains lot by lot,
   options, wash sales, dividends, the safe harbor), and every move that lowers it, priced at your rates: losses to
   take, gains to take at 0%, IRA and business retirement plans, and the deadline for each.
-- Analysis: Sharpe, drawdown, diversification, and letter grades.
 - Market: S&P 500 and Nasdaq-100 valuation, M2, the Doom score and its history.
 - The Doom dashboard with your war chest and liquidation line, the Euphoria dashboard, and the Assets dashboard.
 - Stock analysis: any stock, fund or coin from Yahoo, graded A to F against VOO, M2, its own past and every era of
