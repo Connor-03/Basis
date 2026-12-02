@@ -15,7 +15,6 @@ from .market import eastern_now
 BAND_DELTA = 0.40                                   # the closer strike offered when a stock is outside its bands
 LADDER_DAYS = 120                                   # rolls are priced up to four months past the call's expiry
 LADDER_MAX = 10                                     # at most this many expiries
-HARVEST = 0.80                                      # a roll window opens once this much of the time decay is in
 
 DEFAULT_RULES = {
     'target_low': 1.0, 'target_high': 1.5,          # % return on collateral per week
@@ -276,8 +275,12 @@ class Menu:
                 er_q = q.get('earningsTimestamp')
                 er_d = datetime.fromtimestamp(er_q, timezone.utc).date() if er_q else None
 
+                q0 = {'bid': (c0 or {}).get('bid'), 'ask': (c0 or {}).get('ask'), 'mid': mid0, 'openInterest': (c0 or {}).get('openInterest')}
+
                 def row(e2, c, prem, pk, delta, iv):
-                    net = prem - close
+                    # what to name for it, and so what it pays: a share, + credit, - debit (theta.roll_price)
+                    rp = theta.roll_price(q0, {**c, 'mid': theta.mid(c) or prem})
+                    net = rp['net'] if rp else prem - close
                     weeks = max((e2 - exp0).days, 1) / 7
                     extra = []
                     if er_d and today <= er_d <= e2:
@@ -287,7 +290,7 @@ class Menu:
                     return {'strike': c['strike'], 'expiry': e2.isoformat(), 'days': (e2 - today).days, 'added': (e2 - exp0).days,
                             'premium': prem, 'premium_kind': pk, 'delta': delta, 'distance': c['strike'] / s - 1,
                             'net': net * 100 * n, 'net_each': net, 'per_week': net / weeks, 'yield_wk': net / weeks / c['strike'],
-                            'contract': c.get('contractSymbol'), 'mid': theta.mid(c) or prem, 'extra': extra}
+                            'contract': c.get('contractSymbol'), 'mid': theta.mid(c) or prem, 'extra': extra, 'order': rp}
 
                 for e2 in [d for d in self._expiries(sym) if exp0 < d <= exp0 + timedelta(days=LADDER_DAYS)][:LADDER_MAX]:
                     try:
@@ -353,25 +356,39 @@ class Menu:
                 # when: the pick (or the next week at this strike when nothing is picked)
                 tgt = item.get('pick') or (dict(first['same'], expiry=first['expiry']) if first['same'] else None)
                 th = item.get('theta')
-                if tgt:
+                tier = ((tgt or {}).get('order') or {}).get('tier') or 'thin'
+                end = theta.deadline(exp0, now, tier)
+                if tgt and not end:
+                    item['notes'].append('Too late to roll it today: the market closes at 4:00 PM Eastern.')
+                elif tgt:
                     try:
                         tm = theta.timing({'strike': k0, 'expiry': oc['expiry'], 'mid': mid0}, {'strike': tgt['strike'], 'expiry': tgt['expiry'], 'mid': tgt['mid']},
                                           s, tgt['net_each'], now=now, r=r, exdiv=exd.isoformat() if exd and div else None, dividend=div or None,
-                                          origin=date.fromisoformat(th['clock_from']) if th else None)
+                                          origin=date.fromisoformat(th['clock_from']) if th else None, end=end)
                     except Exception as e:
                         tm = None
                         item['notes'].append(f'No timing ({str(e)[:60]}).')
                     if tm:
                         tm['target'] = {'strike': tgt['strike'], 'expiry': tgt['expiry']}
+                        tm['tier'], tm['order'] = tier, tgt.get('order')
+                        liq, pts = theta.LIQ[tier], tm['points']
+                        # the window: open once enough of the time decay is in (less the thinner the market), and never
+                        # later than leaves the market's hours to work the order before the end
+                        latest = max((i for i, p in enumerate(pts) if p['x'] <= pts[-1]['x'] - liq['hours'] / 6.5 + 1e-9), default=0)
                         if th and th.get('decayed') is not None:
                             whole = th['decayed'] + th['tv_now']
-                            for p in tm['points']:
+                            for p in pts:
                                 p['harvested'] = (whole - p['tv_old']) / whole if whole > 1e-9 else None
-                            # the roll window opens once most of the time value is in, without paying less than now
-                            tm['open'] = next((i for i, p in enumerate(tm['points'][:tm['rec'] + 1])
-                                               if (p['harvested'] or 0) >= HARVEST and p['credit'] >= tm['points'][0]['credit'] - 1e-9), tm['rec'])
+                            first = next((i for i, p in enumerate(pts) if (p['harvested'] or 0) >= liq['harvest']
+                                          and p['credit'] >= pts[0]['credit'] - 1e-9), len(pts) - 1)
                         else:
-                            tm['open'] = tm['rec']
+                            first = tm['rec']
+                        tm['open'] = min(first, latest, tm['rec'])
+                        # the price to name at the best time: the same distance from the middle as now
+                        if tm.get('order'):
+                            o = tm['order']
+                            tm['rec_limit'] = round(abs(o['net'] + pts[tm['rec']]['credit'] - pts[0]['credit']), 2)
+                            tm['rec_side'] = 'credit' if o['net'] + pts[tm['rec']]['credit'] - pts[0]['credit'] >= 0 else 'debit'
                         item['timing'] = tm
         return out
 

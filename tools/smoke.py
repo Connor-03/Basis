@@ -559,7 +559,7 @@ def buyback_math():
     ok(up and up['net'] >= 0 and up['strike'] > 50 and up['expiry'] > fri.isoformat(),
        f"a covered call in the money gets a roll up and out for a credit ({up and up['strike']} call {up and up['expiry']})")
     ok(rl[0]['verdict'] == 'next' and rl[0]['pick']['expiry'] == (fri + timedelta(days=7)).isoformat() and rl[0]['pick']['strike'] == 50
-       and len(rl[0]['ladder']) == 8 and rl[0].get('timing'),
+       and len(rl[0]['ladder']) == 8 and rl[0].get('timing') and rl[0]['pick']['order']['side'] == 'credit' and rl[0]['pick']['order']['limit'] > 0,
        f"next week at the same strike meets a 1% weekly target ({rl[0]['pick']['yield_wk'] * 100:.1f}%), with a time to roll")
     hi = menu.rolls(itm, {'ABC': {'regularMarketPrice': 53}}, {'target_low': 2.0})[0]
     ok(hi['verdict'] == 'thin' and hi['pick'], 'no roll meets a 2% weekly target: it says so and names the one that pays the most a week')
@@ -602,7 +602,7 @@ def theta_math():
     old = {'strike': 105.0, 'expiry': '2026-12-04', 'mid': theta.price(s, 105, 2, 0.6, 'C')}
     new = {'strike': 105.0, 'expiry': '2026-12-11', 'mid': theta.price(s, 105, 7, 0.6, 'C')}
     tm = theta.timing(old, new, s, new['mid'] - old['mid'] - 0.03, now=now)
-    ok(tm and tm['rec'] == len(tm['points']) - 1 and tm['points'][tm['rec']]['label'] == 'Friday by 3:30 PM ET' and tm['gain'] > 0.3,
+    ok(tm and tm['rec'] == len(tm['points']) - 1 and tm['points'][tm['rec']]['label'] == 'Friday 3:30 PM' and tm['gain'] > 0.3,
        f"near the strike the credit grows to Friday: +{tm and tm['gain']:.2f} a share by 3:30 PM")
     ok(abs(tm['points'][0]['credit'] - (new['mid'] - old['mid'] - 0.03)) < 1e-9 and tm.get('up5') is not None and tm.get('down5') is None,
        'it starts from what the roll pays now, and says a 5% drop leaves nothing to roll')
@@ -610,6 +610,17 @@ def theta_math():
     later = {'strike': 80.0, 'expiry': '2026-12-11', 'mid': theta.price(s, 80, 7, 0.6, 'C')}
     tm2 = theta.timing(deep, later, s, later['mid'] - 26.0, now=now)
     ok(tm2 and tm2['rec'] == 0, 'deep in the money with no time value left: roll now')
+    # the price to name, and the room a thin market gets
+    easy = theta.roll_price({'bid': 1.00, 'ask': 1.04, 'openInterest': 900}, {'bid': 1.50, 'ask': 1.54, 'openInterest': 400})
+    ok(easy['tier'] == 'liquid' and easy['side'] == 'credit' and easy['limit'] == 0.49 and abs(easy['last'] - 0.46) < 1e-9,
+       'an easy roll: Credit $0.49 (a fifth of the way from the $0.50 middle to the $0.46 natural price), walked no lower than $0.46')
+    thin = theta.roll_price({'bid': 0.80, 'ask': 1.10, 'openInterest': 8}, {'bid': 0.90, 'ask': 1.40, 'openInterest': 15})
+    ok(thin['tier'] == 'thin' and thin['side'] == 'credit' and thin['limit'] == 0.01 and thin['step'] == 0.05,
+       'a thin roll starts halfway from the $0.20 middle to the $0.20 debit natural: about even, so the smallest credit, in 5-cent steps')
+    ok(theta.deadline(datetime(2026, 12, 4).date(), now, 'thin') == datetime(2026, 12, 3, 15, 30)
+       and theta.deadline(datetime(2026, 12, 4).date(), now, 'fair') == datetime(2026, 12, 4, 14, 0)
+       and theta.deadline(datetime(2026, 12, 4).date(), datetime(2026, 12, 4, 13, 0), 'thin') == datetime(2026, 12, 4, 15, 30),
+       'a thin market ends the window the day before expiry, a fair one at 2 PM on the day, and on the day itself whatever is left')
 
 
 def tax_math():

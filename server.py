@@ -212,15 +212,17 @@ def roll_state(m):
 
 
 def roll_alert(r):
-    """The alert for a covered call whose roll window just opened."""
+    """The alert for a covered call whose roll window just opened: what to roll into and the price to name."""
     tm, tg, n = r['timing'], r['pick'], r['qty']
-    p0, best = tm['points'][0], tm['points'][tm['rec']]
-    body = (f"{(p0.get('harvested') or 0) * 100:.0f}% of its time decay is in. Rolling to the {int(tg['expiry'][5:7])}/{int(tg['expiry'][8:])} "
-            f"${tg['strike']:g} call now pays about ${p0['credit'] * 100 * n:,.0f}")
-    if tm['rec']:
-        body += f", or about ${best['credit'] * 100 * n:,.0f} {best['label'].replace('today, ', 'this ').replace('today near', 'near')} if the price holds."
-    else:
-        body += '.'
+    p0, best, end = tm['points'][0], tm['points'][tm['rec']], tm['points'][tm['end']]
+    o = tm.get('order') or {}
+    body = (f"{(p0.get('harvested') or 0) * 100:.0f}% of its time decay is in. Roll to the {int(tg['expiry'][5:7])}/{int(tg['expiry'][8:])} "
+            f"${tg['strike']:g} call")
+    if o:
+        body += f": choose {'Credit' if o['side'] == 'credit' else 'Debit'} and name ${o['limit']:.2f} a share"
+    body += f", by {end['label']} at the latest."
+    if tm['rec'] and tm.get('rec_limit') is not None:
+        body += f" Best {best['label']}: about ${tm['rec_limit']:.2f} if the price holds."
     return {'title': f"Time to roll {r['symbol']} {r['strike']:g} call", 'body': body, 'url': '/options', 'tag': 'roll'}
 
 

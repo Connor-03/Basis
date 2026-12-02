@@ -18,9 +18,12 @@ Rolling a covered call at the same strike pays the later call's time value less 
 both and cancels. This call's time value falls faster than the later one's as expiry nears, so the credit grows while
 you wait, until the two fall at the same pace. Basis projects both at today's share price and volatility through the
 days left and picks the first time the credit is within 2 cents a share (or a tenth of what waiting adds) of its top.
+How easily the two contracts trade sets the room around it (LIQ): a thin market opens the window sooner and ends it
+earlier, so there is time to work the order, and every roll comes with a price to name.
 """
 import calendar
 import functools
+import math
 import time
 from datetime import date, datetime, timedelta, timezone
 
@@ -31,8 +34,6 @@ from .options import bs
 OPEN, CLOSE = 9 * 60 + 30, 16 * 60          # the regular session, minutes after midnight Eastern
 YEAR = 252                                  # sessions in a year
 NEAR = 0.02                                 # a roll time this close to the best credit (dollars a share) is as good
-STEPS = [(10, 0, 'morning'), (12, 0, 'midday'), (14, 0, 'afternoon'), (15, 45, 'near the close')]
-LAST = (15, 30)                             # on expiry day, roll by 3:30 PM: quotes thin out in the last half hour
 BARS_TTL = 300
 
 
@@ -275,23 +276,85 @@ def grid(now, exp, minutes):
     return out
 
 
-def _label(t, now, exp):
+def _clock_text(t):
+    return f"{(t.hour + 11) % 12 + 1}:{t.minute:02d} {'AM' if t.hour < 12 else 'PM'}"
+
+
+def _label(t, now):
+    """A decision time as words: 'now', '2:00 PM today', 'Friday 2:00 PM' (with the date when it is a week or more off)."""
     if t == now:
         return 'now'
-    if t.date() == exp and (t.hour, t.minute) == LAST:
-        day = 'today' if t.date() == now.date() else t.strftime('%A')
-        return f'{day} by 3:30 PM ET'
-    part = next(p for h, m, p in STEPS if (h, m) == (t.hour, t.minute))
     if t.date() == now.date():
-        return f'today, {part}' if part != 'near the close' else 'today near the close'
-    return f"{t.strftime('%A')} {part}"
+        return f'{_clock_text(t)} today'
+    day = t.strftime('%A') if (t.date() - now.date()).days < 6 else f"{t.strftime('%a')} {t.month}/{t.day}"
+    return f'{day} {_clock_text(t)}'
 
 
-def timing(old, new, s, credit_now, now=None, r=0.04, exdiv=None, dividend=None, origin=None):
+# How much room a roll gets by how easily its two contracts trade: the roll window opens once this much of the time
+# decay is in, ends by the first of these times still ahead (days before expiry, Eastern time), and is at least this
+# many session hours long, so a thin market leaves time to work the order; the price to name starts this far from the
+# middle toward the natural price.
+LIQ = {
+    'liquid': {'harvest': 0.80, 'ends': [(0, 15, 30)], 'hours': 1.5, 'give': 0.20},
+    'fair': {'harvest': 0.70, 'ends': [(0, 14, 0), (0, 15, 30)], 'hours': 3.0, 'give': 0.35},
+    'thin': {'harvest': 0.55, 'ends': [(1, 15, 30), (0, 12, 0), (0, 15, 30)], 'hours': 6.5, 'give': 0.50},
+}
+
+
+def roll_price(old, new):
+    """What to name for a roll (buy old back and sell new in one order), a share, and how easily the two trade. old/new:
+    {bid, ask, mid (used when there is no two-sided quote), openInterest}. The price starts between the middle (both at
+    the middle of bid and ask) and the natural price (selling at the bid, buying at the ask), further toward natural the
+    thinner the market, and walks toward natural in steps until it fills. net: what it pays, + a credit, - a debit."""
+    def leg(q):
+        b, a = q.get('bid') or 0, q.get('ask') or 0
+        if b > 0 and a >= b:
+            return (a + b) / 2, b, a
+        return q.get('mid'), None, None
+    m0, b0, a0 = leg(old)
+    m1, b1, a1 = leg(new)
+    if m0 is None or m1 is None:
+        return None
+    quoted = b0 is not None and b1 is not None
+    oi = min(old.get('openInterest') or 0, new.get('openInterest') or 0)
+    mid = m1 - m0
+    if quoted:
+        spread, nat = (a0 - b0) + (a1 - b1), b1 - a0
+        tier = ('liquid' if spread <= max(0.10, 0.04 * m1) and oi >= 100 else
+                'thin' if spread > max(0.30, 0.12 * m1) or oi < 20 else 'fair')
+        px = mid - LIQ[tier]['give'] * (mid - nat)
+    else:                                               # market closed: no spreads to read, the open interest still says something
+        spread, nat, tier, px = None, None, 'fair' if oi >= 100 else 'thin', mid
+    step = 0.01 if not quoted or spread <= 0.10 else 0.02 if spread <= 0.30 else 0.05
+    px = round(px, 6)
+    if px > -0.005:                                     # about even: the smallest credit a broker takes
+        limit = max(math.floor(px * 100 + 1e-6) / 100, 0.01)
+        out = {'side': 'credit', 'limit': limit, 'net': limit, 'last': min(max(nat, 0.01), limit) if quoted else None}
+    else:
+        limit = math.ceil(-px * 100 - 1e-6) / 100
+        out = {'side': 'debit', 'limit': limit, 'net': -limit, 'last': max(-nat, limit) if quoted else None}
+    out.update(tier=tier, spread=spread, mid=mid, natural=nat, step=step, quoted=quoted, oi=oi)
+    return out
+
+
+def deadline(exp, now, tier):
+    """The last time to roll a call expiring on exp, for how easily it trades (None when every one has passed)."""
+    for back, hh, mm in LIQ[tier]['ends']:
+        d = exp
+        while back:
+            d -= timedelta(days=1)
+            back -= trading_day(d)
+        t = datetime(d.year, d.month, d.day, hh, mm)
+        if t > now:
+            return t
+    return None
+
+
+def timing(old, new, s, credit_now, now=None, r=0.04, exdiv=None, dividend=None, origin=None, end=None):
     """When rolling old (the call you sold) into new pays the most, at today's share price s. old/new: {strike, expiry, mid,
-    iv?}; credit_now: what the roll pays now at prices you can get (a share). Each decision time gets the projected credit:
-    the middle-price credit, less the same spread cost the roll pays now. origin: the day the chart's session clock
-    starts (track's clock_from)."""
+    iv?}; credit_now: what the roll pays now at the price to name (a share). Decision times run every half hour of the
+    sessions left, up to end (deadline()). Each gets the projected credit: the middle-price credit, less the same gap
+    to the middle the price has now. origin: the day the chart's session clock starts (track's clock_from)."""
     now = now or eastern_now().replace(tzinfo=None)
     e1, e2 = date.fromisoformat(old['expiry']), date.fromisoformat(new['expiry'])
     clock = Clock(min(origin or now.date(), now.date()), e2)
@@ -302,21 +365,14 @@ def timing(old, new, s, credit_now, now=None, r=0.04, exdiv=None, dividend=None,
     if not iv2:
         return None
     iv1 = iv1 or 0.0                                     # no time value left in this call to read one from: it stays at none
-    cost = credit_now - (new['mid'] - old['mid'])        # the spread, paid at any time (zero or less)
-    times = [now]
-    d = now.date()
-    while d <= e1:
-        if trading_day(d):
-            for h, m, _ in STEPS if d < e1 else [(10, 0, ''), (12, 0, ''), (14, 0, ''), (*LAST, '')]:
-                t = datetime(d.year, d.month, d.day, h, m)
-                if t > now:
-                    times.append(t)
-        d += timedelta(days=1)
+    cost = credit_now - (new['mid'] - old['mid'])        # the price named sits this far from the middle, at any time
+    end = end or datetime(e1.year, e1.month, e1.day, 15, 30)
     if exdiv and dividend:
         # a call whose time value is under the dividend is often exercised the day before it goes ex: roll before then
         x = date.fromisoformat(exdiv)
         if now.date() < x <= e1:
-            times = [t for t in times if t.date() < x or t == now]
+            end = min(end, datetime(x.year, x.month, x.day, 15, 30) - timedelta(days=1))
+    times = [now] + [t for t in grid(now, e1, 30) if (t.hour, t.minute) >= (10, 0) and (t.hour, t.minute) <= (15, 45) and t <= end]
 
     def at(t, px):
         c = clock.at(t)
@@ -325,7 +381,7 @@ def timing(old, new, s, credit_now, now=None, r=0.04, exdiv=None, dividend=None,
     def tv_old(t):
         return price(s, old['strike'], end1 - clock.at(t), iv1, 'C', r) - intrinsic(s, old['strike'], 'C')
 
-    pts = [{'at': unix(t), 'x': round(clock.at(t), 4), 'label': _label(t, now, e1), 'credit': at(t, s), 'tv_old': tv_old(t)} for t in times]
+    pts = [{'at': unix(t), 'x': round(clock.at(t), 4), 'label': _label(t, now), 'credit': at(t, s), 'tv_old': tv_old(t)} for t in times]
     pts[0]['credit'] = credit_now
     top = max(p['credit'] for p in pts)
     gain = top - credit_now
@@ -333,7 +389,7 @@ def timing(old, new, s, credit_now, now=None, r=0.04, exdiv=None, dividend=None,
     rec = pts[i]
     t_rec = times[i]
     out = {'points': pts, 'rec': i, 'best': max(range(len(pts)), key=lambda j: pts[j]['credit']), 'gain': rec['credit'] - credit_now,
-           'iv_old': iv1, 'iv_new': iv2}
+           'iv_old': iv1, 'iv_new': iv2, 'end': len(pts) - 1}
     if i:
         out['up5'], out['down5'] = at(t_rec, s * 1.05), (at(t_rec, s * 0.95) if s * 0.95 > old['strike'] else None)
     return out

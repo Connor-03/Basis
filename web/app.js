@@ -939,7 +939,9 @@
     'Covered calls in the money': [
       'A covered call that is in the money near expiry will likely be assigned: your broker sells the 100 shares at the strike. To keep them, roll the call: buy it back and sell a later call in the same order.',
       'Time decay in is how much of the call\u2019s time value has paid out since you sold it. A call is worth its in-the-money gap plus time value, and the time value falls to nothing by expiry. Basis follows the share price every 5 minutes from your sale and adds up what the passing time took off at each step, so a stock that ran up to the strike (which adds time value the sale never had) does not hide what has already paid out. Time only passes while the market is open.',
-      'When to roll: at the same strike, a roll pays the later call\u2019s time value minus this one\u2019s, since the in-the-money part is in both. This call\u2019s time value falls faster near expiry than the later one\u2019s, so the credit grows while you wait, until the two fall at the same pace. Basis projects both at today\u2019s price and volatility and names the time the credit tops out. The roll window opens once 80% of the time decay is in. Waiting is a bet the price holds: a further jump shrinks the credit, and a drop under the strike leaves nothing to roll (the call expires and you keep the shares). With a dividend going ex before expiry, the window ends the day before.',
+      'When to roll: at the same strike, a roll pays the later call\u2019s time value minus this one\u2019s, since the in-the-money part is in both. This call\u2019s time value falls faster near expiry than the later one\u2019s, so the credit grows while you wait, until the two fall at the same pace. Basis projects both at today\u2019s price and volatility and names the time the credit tops out. Waiting is a bet the price holds: a further jump shrinks the credit, and a drop under the strike leaves nothing to roll (the call expires and you keep the shares). With a dividend going ex before expiry, the window ends the day before.',
+      'How easily the two contracts trade sets the window. Trading easily (bid/ask spreads adding up to 10 cents a share or less, and 100 or more open): it opens at 80% of the time decay in and can run to 3:30 PM on expiry day, with at least an hour and a half. Fair: it opens at 70% and ends at 2:00 PM on expiry day, with at least three hours. Thin (spreads over 30 cents, or fewer than 20 open): it opens at 55% and ends at 3:30 PM the day before, with at least a full day, since the last day\u2019s quotes are the thinnest.',
+      'Your price is what to name in your broker\u2019s roll order (it asks whether the roll is a credit, paid to you, or a debit, paid by you, then for a price a share). It starts between the middle of the two contracts\u2019 bids and asks and the natural price (selling at the bid, buying at the ask): a fifth of the way to natural when they trade easily, about a third when fair, halfway when thin. If it doesn\u2019t fill, walk it toward natural a few cents at a time.',
       'Where to roll: every expiry up to four months out, at the same strike and at the highest strike any later call pays a credit for (up and out). A week is the credit as a share of the strike for each week added. The pick is the nearest expiry that meets the low end of your weekly target (Options rules); when none does, the one that pays the most a week, and when none pays at all, letting the shares go may be the better trade. Chance is the new call\u2019s delta, about the odds it ends in the money too.',
       'Over today\u2019s price (in the pop-up) moves the strike above the price, for a credit or the smallest debit. When time value left is close to zero, the call can be exercised early, most often the day before an ex-dividend date.'],
     'Taxes': [
@@ -2420,16 +2422,17 @@
     const marks = [];
     if (tm) {
       series.push({ name: `Roll credit, a share (to the ${mdOf(tm.target.expiry)} ${price(tm.target.strike, 2)} call)`, color: 'var(--s-credit)', values: along(roll), gaps: true });
-      tm.points.forEach((p, i) => marks.push({ i: near(p.x), v: p.credit, color: 'var(--s-credit)', r: i === tm.rec ? 5 : 3 }));
+      const best = tm.points[tm.rec];
+      marks.push({ i: near(best.x), v: best.credit, color: 'var(--s-credit)', r: 5 });
     }
     marks.push({ i: near(t.x_now), v: t.tv_now, color: 'var(--s-tv)', r: 4 });
-    const w = tm && tm.open === tm.rec ? 0.04 : 0;
+    const w = tm && tm.open === tm.end ? 0.04 : 0;
     const key = (sr) => { const i = h('i', { class: sr.dash ? 'dash tv' : '' }); if (!sr.dash) i.style.background = sr.color; return h('span', {}, i, sr.name); };
     const plot = h('div', { class: 'chart' });
     fill(el, h('div', { class: 'legend' }, ...series.map(key), tm ? h('span', {}, h('i', { class: 'box', style: 'background:var(--band-key)' }), 'Roll window') : null), plot);
     lineChart(plot, { dates: xs.map((x) => sessionAt(t.days, x)), titleFmt: (d) => d, x: xs, xdomain: [past.length ? Math.floor(past[0][0]) : Math.floor(xs[0] || 0), t.x_end],
       xticks: t.days.map(([c, iso]) => [c, `${dayName(iso)} ${mdOf(iso)}`]), series, marks, zero: true, height: height || 220,
-      vbands: tm ? [{ x0: tm.points[tm.open].x - w, x1: tm.points[tm.rec].x + w, fill: 'var(--band-fill)' }] : [],
+      vbands: tm ? [{ x0: tm.points[tm.open].x - w, x1: tm.points[tm.end].x + w, fill: 'var(--band-fill)' }] : [],
       fmt: (v) => price(v, 2), yfmt: (v) => price(v, 2), label: `Time value of the ${t.symbol} ${t.strike} ${t.right === 'C' ? 'call' : 'put'}` });
   }
 
@@ -2447,16 +2450,37 @@
     if (r.verdict === 'thin') return `No roll within four months pays your ${bar} a week. The most a week is the ${call(p)}: ${money(p.net, 0)} for ${weeksText(p.added)} (${pct(p.yield_wk, 1)} a week). Letting the shares go at ${k} may be the better trade.`;
     return `Every later ${k} call pays less than buying this one back costs, so rolling would cost money. Letting the shares go at ${k} keeps the ${money(r.sold_for, 0)} you were paid for the call.`;
   }
+  const LIQ_WORD = { liquid: 'fills easily', fair: 'fair market', thin: 'thin market' };
+  // how easily the roll trades, and so how much room its window leaves (theta.LIQ)
+  function rollLiq(o) {
+    if (!o) return '';
+    const sp = isNum(o.spread) ? `the two bid/ask spreads add up to ${price(o.spread, 2)} a share` : 'the market is closed, so there are no live spreads to read';
+    if (o.tier === 'liquid') return `These contracts trade easily (${sp}), so the window can run late.`;
+    if (o.tier === 'fair') return `Trading is fair (${sp}), so the window opens sooner and ends earlier, leaving time to work the order.`;
+    return `These contracts trade thinly (${sp}${o.oi < 20 ? `, only ${qty(o.oi)} open` : ''}), so the window opens early and ends early, leaving time to get filled.`;
+  }
+  // the price to name in the broker's roll order: Credit or Debit, where to start, and how far to walk it
+  function rollPrice(o, tm) {
+    if (!o) return '';
+    const cr = o.side === 'credit', side = cr ? 'Credit' : 'Debit';
+    const last = isNum(o.last) ? (cr ? Math.min(o.last, o.limit) : Math.max(o.last, o.limit)) : null;
+    let t = `Your price: choose ${side} and name ${price(o.limit, 2)} a share.`;
+    t += isNum(last) && Math.abs(last - o.limit) >= 0.005
+      ? ` If it hasn’t filled in 5 minutes, ${cr ? 'lower' : 'raise'} it ${price(o.step, 2)} at a time, ${cr ? 'no lower' : 'no higher'} than ${price(last, 2)} (selling at the bid and buying at the ask).`
+      : isNum(last) ? ' That is already the natural price (selling at the bid and buying at the ask), so it should fill.' : ' Quotes are closed now: check the bid and ask once the market opens.';
+    if (tm && tm.rec && isNum(tm.rec_limit)) t += ` By ${tm.points[tm.rec].label}, if the price holds, about ${tm.rec_side === 'credit' ? 'Credit' : 'Debit'} ${price(tm.rec_limit, 2)}.`;
+    return t;
+  }
   function rollWhen(r) {
     const tm = r.timing, n = r.qty;
     if (!tm) return null;
-    const pts = tm.points, best = pts[tm.rec], first = pts[0], op = pts[tm.open];
-    const cr = (p) => `${money(p.credit * 100 * n, 0)}`;
-    if (!tm.rec) return `Roll now: ${isNum(first.harvested) ? `${pct(first.harvested, 0)} of this call’s time decay is in, and ` : ''}from here the later call loses time value faster than this one, so waiting only shrinks the ${cr(first)} credit.`;
-    let s = tm.open === 0 ? `The roll window is open. It pays the most ${best.label}: about ${cr(best)}, against ${cr(first)} now`
-      : `Roll ${best.label}: at today’s price it pays about ${cr(best)} then, against ${cr(first)} now`;
-    s += isNum(best.harvested) ? `, with ${pct(best.harvested, 0)} of this call’s time decay in.` : '.';
-    if (tm.open > 0 && tm.open < tm.rec && isNum(op.harvested)) s += ` The window opens ${op.label} (${pct(op.harvested, 0)} in).`;
+    const pts = tm.points, best = pts[tm.rec], first = pts[0], op = pts[tm.open], end = pts[tm.end];
+    const cr = (p) => (p.credit >= 0 ? `${money(p.credit * 100 * n, 0)}` : `a ${money(-p.credit * 100 * n, 0)} debit`);
+    const liq = rollLiq(tm.order);
+    if (!tm.rec) return `Roll now${tm.end ? `, by ${end.label} at the latest` : ''}: ${isNum(first.harvested) ? `${pct(first.harvested, 0)} of this call’s time decay is in, and ` : ''}from here the later call loses time value faster than this one, so waiting only shrinks what it pays (${cr(first)} now). ${liq}`;
+    let s = tm.open === 0 ? `The roll window is open now, until ${end.label}. ` : `Roll window: ${op.label} to ${end.label}. `;
+    s += liq;
+    s += ` It pays the most ${best.label}: about ${cr(best)}, against ${cr(first)} now${isNum(best.harvested) ? `, with ${pct(best.harvested, 0)} of this call’s time decay in` : ''}.`;
     if (isNum(tm.up5)) s += ` Waiting bets the price holds: if ${r.symbol} is 5% higher by then, the roll pays about ${money(tm.up5 * 100 * n, 0)}${isNum(tm.down5) ? `; 5% lower, about ${money(tm.down5 * 100 * n, 0)}.` : '; 5% lower and the call ends out of the money, with nothing to roll.'}`;
     return s;
   }
@@ -2470,6 +2494,8 @@
         get: (L) => (L.same ? h('div', {}, h('div', { text: rollNet(L.same) }), fsub(`${price(Math.abs(L.same.net_each), 2)} a share`)) : '-') },
       { label: 'A week', r: true, cls: (L) => (L.same && L.same.yield_wk >= r.bar ? 'up' : ''), sort: (L) => (L.same ? L.same.yield_wk : null),
         get: (L) => (L.same ? pct(L.same.yield_wk, 1) : '-') },
+      { label: 'Your price', r: true, sort: (L) => (L.same && L.same.order ? L.same.net_each : null),
+        get: (L) => (L.same && L.same.order ? h('div', {}, h('div', { text: `${L.same.order.side === 'credit' ? 'Credit' : 'Debit'} ${price(L.same.order.limit, 2)}` }), fsub(LIQ_WORD[L.same.order.tier])) : '-') },
       { label: 'Highest strike for a credit', r: true, sort: (L) => (L.up ? L.up.strike : null),
         get: (L) => (L.up ? h('div', {}, h('div', { text: `${price(L.up.strike)} call` }), fsub(`${rollNet(L.up)}`)) : '-') },
       { label: 'Chance', r: true, m: true, get: (L) => (L.same && isNum(L.same.delta) ? pct(L.same.delta, 0) : '-') }], r.ladder, { sort: false }));
@@ -2480,7 +2506,9 @@
     const where = h('p', { class: 'rollp', text: rollWhere(r) });
     const up = (r.choices || []).find((c) => c.kind === 'up');
     kids.push(where);
-    if (up && r.verdict !== 'debit') kids.push(h('p', { class: 'dim rollp', text: `Or up and out: the ${mdOf(up.expiry)} ${price(up.strike)} call pays ${rollNet(up)} and raises the price the shares can go for by ${price(up.strike - r.strike, 2)} a share.` }));
+    if (up && r.verdict !== 'debit') kids.push(h('p', { class: 'dim rollp', text: `Or up and out: the ${mdOf(up.expiry)} ${price(up.strike)} call pays ${rollNet(up)}${up.order ? ` (Credit ${price(up.order.limit, 2)} a share)` : ''} and raises the price the shares can go for by ${price(up.strike - r.strike, 2)} a share.` }));
+    const order = (r.timing && r.timing.order) || (r.pick && r.pick.order);
+    if (order) kids.push(h('p', { class: 'rollp rollpx', text: rollPrice(order, r.timing) }));
     const when = rollWhen(r);
     if (when) kids.push(h('p', { class: 'rollp', text: when }));
     const th = r.theta;
@@ -2534,8 +2562,9 @@
           fill(el, top, h('p', { class: 'bbdone', text: 'Roll it: buy this call back and sell a later one in the same order.' }), rollsBox, h('div', { class: 'acts' }, toOptions()));
           const mn = await getMenu();
           const r = rollFor(mn, c);
-          const when = r && rollWhen(r);
-          fill(rollsBox, r && r.choices.length ? rollList(r) : null, when ? h('p', { class: 'rollp', text: when }) : null, ...((r && r.notes) || []).map((t) => h('p', { class: 'dim', text: t })),
+          const when = r && rollWhen(r), order = r && ((r.timing && r.timing.order) || (r.pick && r.pick.order));
+          fill(rollsBox, r && r.choices.length ? rollList(r) : null, order ? h('p', { class: 'rollp rollpx', text: rollPrice(order, r.timing) }) : null,
+            when ? h('p', { class: 'rollp', text: when }) : null, ...((r && r.notes) || []).map((t) => h('p', { class: 'dim', text: t })),
             r && isNum(r.close) ? h('p', { class: 'faint', style: 'font-size:12.5px', text: `Buying it back alone costs about ${money(r.close, 0)}.` }) : null,
             !r ? h('p', { class: 'dim', text: mn.error || 'No prices for it yet. The Options page has them once the chain loads.' }) : null);
         } catch (er) { ask.querySelectorAll('button').forEach((b) => { b.disabled = false; }); alert(er.message); }
@@ -2645,7 +2674,7 @@
       // the time the window opens, short ("Fri 2:00 PM") so it fits the cell on a phone
       const short = (p) => (th && th.days ? sessionAt(th.days, p.x).replace(/ \d+\/\d+,/, '') : p.label.charAt(0).toUpperCase() + p.label.slice(1));
       cell(whenCell, !tm ? '-' : !tm.rec ? 'Now' : tm.open === 0 ? 'Window open' : short(tm.points[tm.open]),
-        !tm ? '' : tm.rec ? `best ${tm.points[tm.rec].label}, about ${money(tm.points[tm.rec].credit * 100 * r.qty, 0)}` : `about ${money(tm.points[0].credit * 100 * r.qty, 0)} credit`);
+        !tm ? '' : `until ${short(tm.points[tm.end])}${tm.order ? `; ${tm.order.side === 'credit' ? 'Credit' : 'Debit'} ${price(tm.order.limit, 2)} now` : ''}`);
       if (th && isNum(th.harvested)) {
         const tick = tm && isNum(tm.points[tm.open].harvested) ? tm.points[tm.open].harvested : null;
         fill(meter, h('div', { class: 'dline' }, decayMeter(th.harvested, tick), h('span', { class: 'faint', text: decayText(th) + (isNum(tick) && tm.open ? `; the roll window opens at ${pct(tick, 0)}` : '') })));
