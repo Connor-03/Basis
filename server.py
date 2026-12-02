@@ -22,7 +22,7 @@ sys.path.insert(0, HERE)
 from fin import paths  # noqa: E402
 
 paths.ensure()
-from fin import advice, agent, analytics, bands, briefing, buyback, congress, crystal, dip, doom, estimate, euphoria, imports, intraday, m2, macro, market, moves, options, push, reconcile, region, sellfirst, snaptrade, stock, sync, tax, update, valuation, warchest, week, wheel  # noqa: E402
+from fin import advice, agent, analytics, bands, briefing, buyback, congress, crystal, dip, doom, estimate, euphoria, imports, intraday, m2, macro, market, moves, options, push, reconcile, region, sellfirst, snaptrade, stock, sync, tax, theta, update, valuation, warchest, week, wheel  # noqa: E402
 from fin.db import DB  # noqa: E402
 
 DESKTOP = paths.MODE == 'desktop'
@@ -50,7 +50,7 @@ db.x('CREATE TABLE IF NOT EXISTS live_points(ts REAL PRIMARY KEY, value REAL NOT
 if 'loan' not in {r['name'] for r in db.q('PRAGMA table_info(live_points)')}:
     db.x('ALTER TABLE live_points ADD COLUMN loan REAL')     # the margin loan at that moment, for the Assets chart
 ALERT_DEFAULTS = {'monday_menu': True, 'margin': True, 'margin_threshold': 2000, 'big_move_pct': 5.0, 'doom': True, 'called_away': True,
-                  'weekly': True, 'news': True, 'bands': True}
+                  'weekly': True, 'news': True, 'bands': True, 'roll': True}
 STATE = {'started': time.time(), 'data_v': 1, 'quote_v': 0, 'model': None, 'model_key': None, 'model_at': 0, 'menu': None, 'menu_at': 0,
          'sync': {}, 'errors': [], 'seen': time.time()}
 JOB = {'running': False, 'step': '', 'error': None, 'done': False, 'waiting': False, 'skip': False}       # the first sync after linking a brokerage
@@ -164,6 +164,64 @@ def buyback_state(m):
     return {'on': True, 'plans': buyback.plans(db, m, today, price_now), 'recent': buyback.recent(db, m, today, price_now),
             'pending': buyback.pending(db, m, today, price_now), 'record': buyback.record(db, m), 'itm': buyback.itm_calls(db, m, today, every=True),
             'ask_days': buyback.ASK_DAYS, 'list_days': buyback.LIST_DAYS, 'wash_days': buyback.WASH}
+
+
+def theta_state():
+    """Time decay on every contract sold and still open (fin/theta.py): how much of its time value has paid out, and its
+    time value from the sale to expiry for the chart. Worked out again every 3 minutes in the session."""
+    m = model(stale_ok=True)
+    keep = 180 if market.session_now() == 'regular' else 1800
+    hit = STATE.get('theta')
+    if hit and hit[1] is m and time.time() - hit[0] < keep:
+        return hit[2]
+    q = quotes_now()
+    r = ((q.get('^IRX') or {}).get('regularMarketPrice') or 4.0) / 100
+    if not hasattr(MENU, 'bars'):
+        MENU.bars = theta.Bars(sync.YH)
+    shorts = [(a, o) for a in m['accounts'] for o in a.get('options') or () if o['qty'] < 0 and o.get('status') == 'open']
+    prices = analytics.Prices(db, {o['underlying'] for _, o in shorts}) if shorts else None
+    rows = []
+    for a, o in shorts:
+        sym = o['underlying']
+        s = price_now(sym) or o.get('underlying_price')
+        mark = theta.mid(q.get(o.get('occ')) or {})
+        mark = mark if mark is not None else o.get('mark')
+        try:
+            first = min(lot['date'] for lot in theta.lots_of(o))
+            bars = MENU.bars.get(sym, theta.unix(datetime.fromisoformat(first + 'T09:00')))
+            t = theta.track(o, s, mark, bars, r=r, daily=lambda d, sym=sym: prices.px(sym, d))
+        except Exception as e:
+            log('theta:', sym, e)
+            t = None
+        if t:
+            rows.append({**t, 'account_id': a['id'], 'account': a['name']})
+    out = {'rows': rows, 'at': datetime.now().isoformat(timespec='seconds')}
+    STATE['theta'] = (time.time(), m, out)
+    return out
+
+
+def roll_state(m):
+    """Rolls for the covered calls in the money (fin/options.py Menu.rolls), for the roll-window alert: kept 5 minutes."""
+    hit = STATE.get('rolls')
+    if hit and time.time() - hit[0] < 300:
+        return hit[1]
+    rules = {**(db.setting('option_rules', {}) or {})}
+    out = MENU.rolls(m, quotes_now(), rules)
+    STATE['rolls'] = (time.time(), out)
+    return out
+
+
+def roll_alert(r):
+    """The alert for a covered call whose roll window just opened."""
+    tm, tg, n = r['timing'], r['pick'], r['qty']
+    p0, best = tm['points'][0], tm['points'][tm['rec']]
+    body = (f"{(p0.get('harvested') or 0) * 100:.0f}% of its time decay is in. Rolling to the {int(tg['expiry'][5:7])}/{int(tg['expiry'][8:])} "
+            f"${tg['strike']:g} call now pays about ${p0['credit'] * 100 * n:,.0f}")
+    if tm['rec']:
+        body += f", or about ${best['credit'] * 100 * n:,.0f} {best['label'].replace('today, ', 'this ').replace('today near', 'near')} if the price holds."
+    else:
+        body += '.'
+    return {'title': f"Time to roll {r['symbol']} {r['strike']:g} call", 'body': body, 'url': '/options', 'tag': 'roll'}
 
 
 def wheel_trades():
@@ -1026,6 +1084,20 @@ def alerts(m, session, et):
                 'title': f"{c['symbol']} {c['strike']:g} call is in the money",
                 'body': f"It expires {c['expiry'][5:].replace('-', '/')}. If {c['symbol']} closes over ${c['strike']:g}, your {n * 100} shares go. Want to keep them? Basis has rolls ready.",
                 'url': '/options', 'tag': 'itm'}, log=log)
+        # the roll window: a covered call in the money has most of its time value paid out, and rolling it now pays
+        # about what waiting would (fin/theta.py)
+        itm = [o for a in m['accounts'] for o in a.get('options') or () if o['qty'] < 0 and o['right'] == 'C' and o.get('status') == 'open'
+               and (o.get('underlying_price') or 0) > o['strike']]
+        if cfg.get('roll', True) and itm:
+            try:
+                keep = buyback.state(db)['keep']
+                for r in roll_state(m):
+                    tm, k = r.get('timing'), f"{r['account_id']}:{r['key']}"
+                    if not tm or tm.get('open') != 0 or not r.get('pick') or keep.get(k) == 'let':
+                        continue
+                    push.once(db, 'roll:' + k, roll_alert(r), log=log)
+            except Exception as e:
+                log('roll alerts:', e)
         for e in buyback.pending(db, m, today):
             n = int(round(e['contracts']))
             push.once(db, 'called:' + e['key'], {
@@ -1497,6 +1569,8 @@ class H(BaseHTTPRequestHandler):
                 return self._send(200, menu(force=qs.get('refresh') == '1'))
             if p == '/api/wheel':
                 return self._send(200, wheel_trades())
+            if p == '/api/theta':
+                return self._send(200, theta_state())
             if p == '/api/buyback':
                 return self._send(200, buyback_state(model(stale_ok=True)))
             if p == '/api/briefing':
@@ -2064,7 +2138,7 @@ def post_action(p, b):
         return {'sent': n}
     if p == '/api/alerts':
         cur = {**ALERT_DEFAULTS, **(db.setting('alerts', {}) or {})}
-        for k in ('monday_menu', 'margin', 'called_away', 'weekly', 'news', 'bands'):
+        for k in ('monday_menu', 'margin', 'called_away', 'weekly', 'news', 'bands', 'roll'):
             if k in b:
                 cur[k] = bool(b[k])
         for k in ('margin_threshold', 'big_move_pct'):

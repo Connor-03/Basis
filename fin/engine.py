@@ -116,6 +116,7 @@ class Replay:
                 return
             pos['qty'] += signed
             pos['cost'] += -amt
+            pos.setdefault('lots', []).append({'date': ev['date'], 'ts': ev.get('ts'), 'qty': n, 'amount': abs(amt)})   # for fin/theta.py
             return
         self._opt_close(opt['key'], n, amt, ev['date'], 'bought back' if ev['side'] == 'buy' else 'sold')
 
@@ -375,7 +376,7 @@ class Replay:
         return out
 
     def open_options(self):
-        return [{'key': k, **p['opt'], 'qty': p['qty'], 'cost': p['cost'], 'opened': p['opened']}
+        return [{'key': k, **p['opt'], 'qty': p['qty'], 'cost': p['cost'], 'opened': p['opened'], 'lots': p.get('lots') or []}
                 for k, p in self.opts.items()]
 
     def gap_list(self):

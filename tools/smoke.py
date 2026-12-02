@@ -558,7 +558,59 @@ def buyback_math():
     up = next((c for c in rl[0]['choices'] if c['kind'] == 'up'), None) if rl else None
     ok(up and up['net'] >= 0 and up['strike'] > 50 and up['expiry'] > fri.isoformat(),
        f"a covered call in the money gets a roll up and out for a credit ({up and up['strike']} call {up and up['expiry']})")
+    ok(rl[0]['verdict'] == 'next' and rl[0]['pick']['expiry'] == (fri + timedelta(days=7)).isoformat() and rl[0]['pick']['strike'] == 50
+       and len(rl[0]['ladder']) == 8 and rl[0].get('timing'),
+       f"next week at the same strike meets a 1% weekly target ({rl[0]['pick']['yield_wk'] * 100:.1f}%), with a time to roll")
+    hi = menu.rolls(itm, {'ABC': {'regularMarketPrice': 53}}, {'target_low': 2.0})[0]
+    ok(hi['verdict'] == 'thin' and hi['pick'], 'no roll meets a 2% weekly target: it says so and names the one that pays the most a week')
     shutil.rmtree(folder, ignore_errors=True)
+
+def theta_math():
+    """Time decay and roll timing, offline (fin/theta.py): the session clock skips nights and weekends; with the share
+    price flat, what has decayed is the time value sold less the time value left; a call near the strike pays the most to
+    roll at the end of its life, one deep in the money pays the most now; the roll ladder picks the nearest expiry that
+    meets the weekly target and says when none does."""
+    from datetime import datetime, timedelta
+    from fin import theta
+    c = theta.Clock(datetime(2026, 11, 30).date(), datetime(2026, 12, 11).date())
+    fri, mon = datetime(2026, 12, 4, 16, 0), datetime(2026, 12, 7, 9, 30)
+    ok(abs(c.at(mon) - c.at(fri)) < 1e-9 and abs(c.at(datetime(2026, 12, 7, 12, 45)) - c.at(mon) - 0.5) < 1e-9,
+       'the clock stands still from Friday close to Monday open, and half a session is half a day')
+    iv = theta.implied(theta.price(100, 105, 4, 0.6, 'C'), 100, 105, 4, 'C')
+    ok(iv and abs(iv - 0.6) < 1e-4, 'the volatility read back from a price is the one that made it')
+    # a 105 call sold Monday at the open with the price flat at 100 all week, looked at Wednesday at the close
+    sold = datetime(2026, 11, 30, 9, 30)
+    end = c.close(datetime(2026, 12, 4).date())
+    p0 = theta.price(100, 105, end - c.at(sold), 0.6, 'C')
+    now = datetime(2026, 12, 2, 16, 0)
+    mark = theta.price(100, 105, end - c.at(now), 0.6, 'C')
+    bars = []
+    t = sold
+    while t < now:
+        if t.weekday() < 5 and 570 <= t.hour * 60 + t.minute < 960:
+            bars.append((theta.unix(t), 100.0, 100.0))
+        t += timedelta(minutes=5)
+    o = {'key': 'X 2026-12-04 C 105', 'underlying': 'X', 'right': 'C', 'strike': 105.0, 'expiry': '2026-12-04', 'qty': -1.0,
+         'cost': -p0 * 100, 'lots': [{'date': '2026-11-30', 'ts': '2026-11-30T14:30:00Z', 'qty': 1.0, 'amount': p0 * 100}]}
+    tr = theta.track(o, 100.0, mark, bars, now=now)
+    want = (p0 - mark) / p0
+    ok(tr and abs(tr['decayed'] - (p0 - mark)) < 0.002 and abs(tr['harvested'] - want) < 0.005,
+       f"price flat: {tr and tr['harvested'] * 100:.0f}% of the time decay in, the time value sold less what is left ({want * 100:.0f}%)")
+    ok(tr['history'][0][1] == round(p0, 4) and abs(tr['ahead'][-1][1]) < 1e-9, 'the chart starts at the sale and reaches nothing by expiry')
+    # rolling a call just in the money two days out into next week: best at the end; deep in the money: now
+    s = 106.0
+    old = {'strike': 105.0, 'expiry': '2026-12-04', 'mid': theta.price(s, 105, 2, 0.6, 'C')}
+    new = {'strike': 105.0, 'expiry': '2026-12-11', 'mid': theta.price(s, 105, 7, 0.6, 'C')}
+    tm = theta.timing(old, new, s, new['mid'] - old['mid'] - 0.03, now=now)
+    ok(tm and tm['rec'] == len(tm['points']) - 1 and tm['points'][tm['rec']]['label'] == 'Friday by 3:30 PM ET' and tm['gain'] > 0.3,
+       f"near the strike the credit grows to Friday: +{tm and tm['gain']:.2f} a share by 3:30 PM")
+    ok(abs(tm['points'][0]['credit'] - (new['mid'] - old['mid'] - 0.03)) < 1e-9 and tm.get('up5') is not None and tm.get('down5') is None,
+       'it starts from what the roll pays now, and says a 5% drop leaves nothing to roll')
+    deep = {'strike': 80.0, 'expiry': '2026-12-04', 'mid': 26.0}
+    later = {'strike': 80.0, 'expiry': '2026-12-11', 'mid': theta.price(s, 80, 7, 0.6, 'C')}
+    tm2 = theta.timing(deep, later, s, later['mid'] - 26.0, now=now)
+    ok(tm2 and tm2['rec'] == 0, 'deep in the money with no time value left: roll now')
+
 
 def tax_math():
     """The tax center, offline: a made-up year with every kind of item, checked against the return worked by hand."""
@@ -833,6 +885,7 @@ def main():
     fx_region_math()
     desk_notes_math()
     buyback_math()
+    theta_math()
     tax_math()
     briefing_math()
     sellfirst_math()

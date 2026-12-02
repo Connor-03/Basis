@@ -30,8 +30,9 @@ data in the background.
 | `fin/market.py`, `fin/sync.py` | Yahoo Finance and Nasdaq: quotes, daily history, splits, dividends, profiles, option chains |
 | `fin/intraday.py` | Live, 1D and 1W chart series |
 | `fin/estimate.py` | Overnight estimates: each holding's model against index futures, Bitcoin and Ether, and its estimated price while stock prices are paused |
-| `fin/options.py` | The weekly options menu |
+| `fin/options.py` | The weekly options menu, and rolls for covered calls in the money (the ladder of later expiries and the pick) |
 | `fin/buyback.py` | Covered calls: in-the-money calls near expiry (keep or let go), call-aways and the once-only question, each stock's buy-back plan, wash sale windows, the record |
+| `fin/theta.py` | Time decay on options sold: the session clock, how much of each contract's time value has paid out (from 5-minute share prices since the sale), and when rolling a covered call in the money pays the most |
 | `fin/briefing.py` | Briefing: news from free feeds for the market and each holding, stories matched to holdings, pictures and opening lines from the article pages (kept on disk and served by Basis), significance, clustering and the ranking by significance and holding size |
 | `fin/tax.py` | Taxes: the year's gains, options, wash sales, dividends and interest from the accounts, the federal and state return (self-employment, QBI, IRA, investment interest, credits), the safe harbor, and the plan: every move that lowers the bill, priced by working the return again |
 | `fin/advice.py` | Basis Advising reads (not financial advice; the page also holds the Analysis report card): the scorecard (the same money in VOO, QQQM and an M2 fund over 12 months, 3 years and all history), each account against VOO, Bitcoin mixes on your own history, and the takes, each with a tone and the numbers behind it |

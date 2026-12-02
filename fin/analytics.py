@@ -1650,7 +1650,7 @@ def _options_summary(accounts, today):
             outcomes[how]['n'] += r['qty'] or 0
     short = [r for r in rows if r.get('short')]
     long_ = [r for r in rows if not r.get('short')]
-    open_ = [o for a in accounts for o in a['options']]
+    open_ = [{**o, 'account_id': a['id']} for a in accounts for o in a['options']]
     return {'realized': sum(r['pnl'] for r in rows), 'count': len(rows), 'win_rate': wins / len(rows) if rows else None,
             'short_pnl': sum(r['pnl'] for r in short), 'long_pnl': sum(r['pnl'] for r in long_),
             'short_count': len(short), 'long_count': len(long_),

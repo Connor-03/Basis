@@ -11,6 +11,27 @@
 //          (the browser can show notifications)
 // small: one-line changes listed at the bottom, no buttons.
 export const NOTES = {
+  '1.0.8': {
+    from: '1.0.7',
+    groups: [
+      {
+        title: 'Covered calls',
+        items: [
+          { title: 'Time decay tracker', href: '/options', label: 'Check out your open contracts', need: 'sells_options',
+            text: 'Under every option you sold, how much of its time value has paid out so far, worked out from the share price every 5 minutes since your sale. Click it for its time value from the sale to expiry.' },
+          { title: 'When to roll', href: '/options', label: 'Check out the Options page', need: 'sells_options',
+            text: 'A covered call in the money shows when rolling it pays the most: once most of its time value has paid out, while the later call still has all of its own. Basis draws both and shades the roll window.' },
+          { title: 'Where to roll', href: '/options', label: 'Check out the Options page', need: 'sells_options',
+            text: 'Every expiry up to four months out, with what each roll pays a week. Basis picks the nearest that meets your weekly target, and goes further out when next week doesn’t.' },
+          { title: 'Roll alerts', card: 'Notifications', label: 'Choose your alerts', need: 'sells_options',
+            text: 'An alert when a covered call in the money reaches its roll window, with what the roll pays then.' },
+        ],
+      },
+    ],
+    small: [
+      'The Margin page no longer shows a stray “null”, and says your loan comes from your broker.',
+    ],
+  },
   '1.0.7': {
     from: '1.0.6',
     groups: [

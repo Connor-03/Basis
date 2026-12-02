@@ -13,6 +13,10 @@ from . import bands as bandlib
 from .market import eastern_now
 
 BAND_DELTA = 0.40                                   # the closer strike offered when a stock is outside its bands
+LADDER_DAYS = 120                                   # rolls are priced up to four months past the call's expiry
+LADDER_MAX = 10                                     # at most this many expiries
+HARVEST = 0.80                                      # a roll window opens once this much of the time decay is in
+
 DEFAULT_RULES = {
     'target_low': 1.0, 'target_high': 1.5,          # % return on collateral per week
     'watch': [],                                    # tickers you do not hold but want on the menu (Settings)
@@ -202,6 +206,174 @@ class Menu:
                 'cost': prem * 100, 'stop': stop.isoformat(), 'target': target,
                 'at_target': at(target, today + timedelta(days=7)) * 100, 'at_stop': at(s, stop) * 100,
                 'spread': (ask - bid) / ((ask + bid) / 2) if bid and ask else None}
+
+    def rolls(self, model, quotes, rules=None, now=None):
+        """Covered calls in the money, each with what rolling it pays and when. Rolling buys the call back and sells a
+        later one in the same order. The ladder prices every expiry up to four months past this one: the same strike
+        (it keeps the shares for the most premium), the highest strike any later call pays a credit for (up and out),
+        and the first strike over today's price. The pick is the nearest expiry whose same-strike credit pays at
+        least the low end of the weekly target (as a share of the strike, for each week added); when none does, the
+        one that pays the most a week. fin/theta.py tracks how much of this call's time value has paid out and works
+        out when the pick pays the most."""
+        from . import theta
+        rules = {**DEFAULT_RULES, **(rules or {})}
+        bar = rules['target_low'] / 100
+        now = now or eastern_now().replace(tzinfo=None)
+        today = now.date()
+        r = ((quotes.get('^IRX') or {}).get('regularMarketPrice') or 4.0) / 100
+        positions = {p['symbol']: p for p in model['positions']}
+        if not hasattr(self, 'bars'):
+            self.bars = theta.Bars(self.y)
+        out = []
+        for a in model['accounts']:
+            for oc in a.get('options') or ():
+                if not (oc['qty'] < 0 and oc['right'] == 'C' and oc.get('status') == 'open'):
+                    continue
+                sym = oc['underlying']
+                q = quotes.get(sym) or {}
+                s = q.get('regularMarketPrice') or oc.get('underlying_price')
+                exp0 = date.fromisoformat(oc['expiry'])
+                days = (exp0 - today).days
+                if not s or s <= oc['strike'] or not 0 <= days <= 45:
+                    continue
+                n = int(round(-oc['qty']))
+                k0 = oc['strike']
+                basis = (positions.get(sym) or {}).get('avg_cost')
+                item = {'key': oc['key'], 'symbol': sym, 'account': a['name'], 'account_id': a['id'], 'strike': k0,
+                        'expiry': oc['expiry'], 'qty': n, 'days': days, 'price': s, 'itm': s - k0, 'bar': bar,
+                        'sold_for': -(oc['cost'] or 0), 'choices': [], 'notes': [], 'close': None, 'ladder': []}
+                out.append(item)
+                try:
+                    cur = self._chain(sym, exp0)
+                except Exception as e:
+                    item['notes'].append(f'Chain unavailable ({str(e)[:40]}).')
+                    continue
+                c0 = next((c for c in (cur or {}).get('calls') or () if abs(c['strike'] - k0) < 1e-6), None)
+                t0 = max(days, 0.5) / 365.0
+                mid0 = theta.mid(c0) if c0 else None
+                if c0:
+                    close, ck = _price_of(c0, s, 'C', t0, r, buy=True)[:2]
+                    if ck == 'quote' and c0.get('ask'):
+                        item['close_ask'] = c0['ask'] * 100 * n
+                elif oc.get('mark'):
+                    close, ck = oc['mark'], 'last'
+                else:
+                    close, ck = bs(s, k0, t0, 0.5, r, 'C')[0], 'estimate'
+                if not close:
+                    item['notes'].append('No price to buy it back with yet.')
+                    continue
+                mid0 = mid0 or close
+                item['close'], item['close_kind'] = close * 100 * n, ck
+                item['time_value'] = max(close - (s - k0), 0.0) * 100 * n
+                try:
+                    first = min(lot['date'] for lot in theta.lots_of(oc))
+                    bars = self.bars.get(sym, theta.unix(datetime.fromisoformat(first + 'T09:00')))
+                    item['theta'] = theta.track(oc, s, mid0, bars, now=now, r=r)
+                except Exception as e:
+                    item['theta'] = None
+                    item['notes'].append(f'Time decay not tracked ({str(e)[:60]}).')
+
+                er_q = q.get('earningsTimestamp')
+                er_d = datetime.fromtimestamp(er_q, timezone.utc).date() if er_q else None
+
+                def row(e2, c, prem, pk, delta, iv):
+                    net = prem - close
+                    weeks = max((e2 - exp0).days, 1) / 7
+                    extra = []
+                    if er_d and today <= er_d <= e2:
+                        extra.append(f"earnings {er_d.month}/{er_d.day} before it expires")
+                    if basis and c['strike'] < basis:
+                        extra.append(f"still under your ${basis:,.2f} cost")
+                    return {'strike': c['strike'], 'expiry': e2.isoformat(), 'days': (e2 - today).days, 'added': (e2 - exp0).days,
+                            'premium': prem, 'premium_kind': pk, 'delta': delta, 'distance': c['strike'] / s - 1,
+                            'net': net * 100 * n, 'net_each': net, 'per_week': net / weeks, 'yield_wk': net / weeks / c['strike'],
+                            'contract': c.get('contractSymbol'), 'mid': theta.mid(c) or prem, 'extra': extra}
+
+                for e2 in [d for d in self._expiries(sym) if exp0 < d <= exp0 + timedelta(days=LADDER_DAYS)][:LADDER_MAX]:
+                    try:
+                        ch2 = self._chain(sym, e2)
+                    except Exception:
+                        continue
+                    ty = max((e2 - today).days, 1) / 365.0
+                    cands = []
+                    for c in (ch2 or {}).get('calls') or ():
+                        if c['strike'] < k0 - 1e-6:
+                            continue
+                        prem, pk, delta, iv = _price_of(c, s, 'C', ty, r)[:4]
+                        if prem and prem >= 0.02:
+                            cands.append(row(e2, c, prem, pk, delta, iv))
+                    if not cands:
+                        continue
+                    same = next((x for x in cands if abs(x['strike'] - k0) < 1e-6), None)
+                    up = max((x for x in cands if x['strike'] > k0 + 1e-6 and x['net'] >= 0), key=lambda x: x['strike'], default=None)
+                    over = [x for x in cands if x['strike'] > s]
+                    over = max((x for x in over if x['strike'] == min(y['strike'] for y in over)), key=lambda x: x['net']) if over else None
+                    item['ladder'].append({'expiry': e2.isoformat(), 'days': (e2 - today).days, 'added': (e2 - exp0).days,
+                                           'weeks': (e2 - exp0).days / 7, 'same': same, 'up': up, 'over': over,
+                                           'earnings': bool(er_d and today <= er_d <= e2)})
+                lad = item['ladder']
+                if not lad:
+                    item['notes'].append('No later expiries with prices to roll into.')
+                    continue
+                good = [x for x in lad if x['same'] and x['same']['yield_wk'] >= bar]
+                paid = [x for x in lad if x['same'] and x['same']['net'] > 0]
+                if good:
+                    pk = good[0]
+                    item['verdict'] = 'next' if pk is lad[0] else 'later'
+                elif paid:
+                    pk = max(paid, key=lambda x: x['same']['yield_wk'])
+                    item['verdict'] = 'thin'
+                else:
+                    pk, item['verdict'] = None, 'debit'
+                first = lad[0]
+                item['next'] = {'expiry': first['expiry'], **(first['same'] or {})} if first['same'] else None
+                up_at = next((x for x in lad if x['up'] and (not pk or x['expiry'] <= pk['expiry'])), None) or next((x for x in lad if x['up']), None)
+                over_at = pk or first
+
+                def choice(kind, x, why, pick=False):
+                    item['choices'].append({**{k: v for k, v in x.items() if k not in ('mid', 'extra')}, 'kind': kind, 'pick': pick,
+                                            'reason': '; '.join([why] + x['extra'])})
+                if pk:
+                    x = pk['same']
+                    item['pick'] = {**{k: v for k, v in x.items() if k not in ('extra',)}, 'weeks': pk['weeks']}
+                    choice('same', x, f"same strike, {x['added']} more days, {x['yield_wk'] * 100:.1f}% of the strike a week", True)
+                if up_at:
+                    x = up_at['up']
+                    choice('up', x, f"up {_px(x['strike'] - k0, 2)} and out {x['added']} days for a credit")
+                if over_at['over'] and (not up_at or up_at['up']['strike'] < over_at['over']['strike']):
+                    x = over_at['over']
+                    choice('over', x, f"over today’s price, {'for a credit' if x['net'] >= 0 else 'for the smallest debit'}")
+                if not paid:
+                    item['notes'].append('No roll pays a credit: buying the call back costs more than any later one pays.')
+                exd = q.get('exDividendDate')
+                exd = datetime.fromtimestamp(exd, timezone.utc).date() if exd else None
+                div = (q.get('dividendRate') or q.get('trailingAnnualDividendRate') or 0) / 4
+                if exd and today <= exd <= exp0 and item['time_value'] < 0.05 * 100 * n * s:
+                    item['notes'].append(f"ex-dividend {exd.month}/{exd.day}: a call this far in the money is often exercised the day before")
+                # when: the pick (or the next week at this strike when nothing is picked)
+                tgt = item.get('pick') or (dict(first['same'], expiry=first['expiry']) if first['same'] else None)
+                th = item.get('theta')
+                if tgt:
+                    try:
+                        tm = theta.timing({'strike': k0, 'expiry': oc['expiry'], 'mid': mid0}, {'strike': tgt['strike'], 'expiry': tgt['expiry'], 'mid': tgt['mid']},
+                                          s, tgt['net_each'], now=now, r=r, exdiv=exd.isoformat() if exd and div else None, dividend=div or None,
+                                          origin=date.fromisoformat(th['clock_from']) if th else None)
+                    except Exception as e:
+                        tm = None
+                        item['notes'].append(f'No timing ({str(e)[:60]}).')
+                    if tm:
+                        tm['target'] = {'strike': tgt['strike'], 'expiry': tgt['expiry']}
+                        if th and th.get('decayed') is not None:
+                            whole = th['decayed'] + th['tv_now']
+                            for p in tm['points']:
+                                p['harvested'] = (whole - p['tv_old']) / whole if whole > 1e-9 else None
+                            # the roll window opens once most of the time value is in, without paying less than now
+                            tm['open'] = next((i for i, p in enumerate(tm['points'][:tm['rec'] + 1])
+                                               if (p['harvested'] or 0) >= HARVEST and p['credit'] >= tm['points'][0]['credit'] - 1e-9), tm['rec'])
+                        else:
+                            tm['open'] = tm['rec']
+                        item['timing'] = tm
+        return out
 
     def build(self, model, quotes, prices, rules=None, buyback=None, bands=None, band_test=None):
         rules = {**DEFAULT_RULES, **(rules or {})}
@@ -604,97 +776,7 @@ class Menu:
                 out['note'] = (f"Not enough room to secure a put: one contract needs ${out['short']:,.0f} and the most any account "
                                f"has free is ${best:,.0f} (cash, or a margin buffer over your alert line).")
 
-        # ---- covered calls in the money: rolls, for keeping the shares -------------------------------------------
-        # Buy the call back and sell a later one in the same trade. Up and out for a credit moves the strike as high as
-        # the new premium pays for; same strike buys time for a credit; out of the money moves the strike over today's
-        # price, for a credit or the smallest debit.
-        rolls = []
-        for a in model['accounts']:
-            for oc in a.get('options') or ():
-                if not (oc['qty'] < 0 and oc['right'] == 'C' and oc.get('status') == 'open'):
-                    continue
-                sym = oc['underlying']
-                s = (quotes.get(sym) or {}).get('regularMarketPrice') or oc.get('underlying_price')
-                exp0 = date.fromisoformat(oc['expiry'])
-                days = (exp0 - today).days
-                if not s or s <= oc['strike'] or not 0 <= days <= 45:
-                    continue
-                n = int(round(-oc['qty']))
-                basis = (positions.get(sym) or {}).get('avg_cost')
-                item = {'key': oc['key'], 'symbol': sym, 'account': a['name'], 'account_id': a['id'], 'strike': oc['strike'],
-                        'expiry': oc['expiry'], 'qty': n, 'days': days, 'price': s, 'itm': s - oc['strike'],
-                        'sold_for': -(oc['cost'] or 0), 'choices': [], 'notes': [], 'close': None}
-                rolls.append(item)
-                try:
-                    cur = self._chain(sym, exp0)
-                except Exception as e:
-                    item['notes'].append(f'Chain unavailable ({str(e)[:40]}).')
-                    continue
-                c0 = next((c for c in (cur or {}).get('calls') or () if abs(c['strike'] - oc['strike']) < 1e-6), None)
-                t0 = max(days, 0.5) / 365.0
-                if c0:
-                    close, ck = price_of(c0, s, 'C', t0, buy=True)[:2]
-                    if ck == 'quote' and c0.get('ask'):
-                        item['close_ask'] = c0['ask'] * 100 * n
-                elif oc.get('mark'):
-                    close, ck = oc['mark'], 'last'
-                else:
-                    close, ck = bs(s, oc['strike'], t0, 0.5, r, 'C')[0], 'estimate'
-                if not close:
-                    item['notes'].append('No price to buy it back with yet.')
-                    continue
-                item['close'], item['close_kind'] = close * 100 * n, ck
-                item['time_value'] = max(close - (s - oc['strike']), 0.0) * 100 * n
-                exps = [d for d in self._expiries(sym) if exp0 < d <= exp0 + timedelta(days=42)][:3]
-                cands = []
-                for e2 in exps:
-                    try:
-                        ch2 = self._chain(sym, e2)
-                    except Exception:
-                        continue
-                    ty = max((e2 - today).days, 1) / 365.0
-                    for c in (ch2 or {}).get('calls') or ():
-                        if c['strike'] < oc['strike'] - 1e-6:
-                            continue
-                        prem, pk, delta, iv = price_of(c, s, 'C', ty)[:4]
-                        if prem and prem >= 0.02:
-                            cands.append((e2, c, prem, pk, delta, prem - close))
-                if not cands:
-                    item['notes'].append('No later expiries with prices to roll into within six weeks.')
-                    continue
-                er_q = (quotes.get(sym) or {}).get('earningsTimestamp')
-                er_d = datetime.fromtimestamp(er_q, timezone.utc).date() if er_q else None
-
-                def choice(kind, x, why):
-                    e2, c, prem, pk, delta, net = x
-                    extra = []
-                    if er_d and today <= er_d <= e2:
-                        extra.append(f"earnings {er_d.month}/{er_d.day} before it expires")
-                    if basis and c['strike'] < basis:
-                        extra.append(f"still under your ${basis:,.2f} cost")
-                    item['choices'].append({'kind': kind, 'strike': c['strike'], 'expiry': e2.isoformat(), 'days': (e2 - today).days,
-                                            'added': (e2 - exp0).days, 'premium': prem, 'premium_kind': pk, 'delta': delta,
-                                            'distance': c['strike'] / s - 1, 'net': net * 100 * n, 'net_each': net,
-                                            'contract': c.get('contractSymbol'), 'reason': '; '.join([why] + extra)})
-                credit = [x for x in cands if x[5] >= 0]
-                up = max(credit, key=lambda x: (x[1]['strike'], -x[0].toordinal()), default=None)
-                if up:
-                    choice('up', up, f"up {_px(up[1]['strike'] - oc['strike'], 2)} and out {(up[0] - exp0).days} days for a credit")
-                same = min((x for x in credit if abs(x[1]['strike'] - oc['strike']) < 1e-6), key=lambda x: x[0], default=None)
-                if same and (not up or same[0] != up[0] or same[1]['strike'] != up[1]['strike']):
-                    choice('same', same, f"same strike, {(same[0] - exp0).days} more days, for a credit")
-                over = [x for x in cands if x[1]['strike'] > s]
-                if over:
-                    k = min(x[1]['strike'] for x in over)
-                    o2 = max((x for x in over if x[1]['strike'] == k), key=lambda x: x[5])
-                    if not up or up[1]['strike'] < k:
-                        choice('over', o2, f"over today’s price, {'for a credit' if o2[5] >= 0 else 'for the smallest debit'}")
-                if not credit:
-                    item['notes'].append('No roll pays a credit: buying the call back costs more than any later one pays.')
-                exd = (quotes.get(sym) or {}).get('exDividendDate')
-                exd = datetime.fromtimestamp(exd, timezone.utc).date() if exd else None
-                if exd and today <= exd <= exp0 and item['time_value'] < 0.05 * 100 * n * s:
-                    item['notes'].append(f"ex-dividend {exd.month}/{exd.day}: a call this far in the money is often exercised the day before")
+        rolls = self.rolls(model, quotes, rules)
 
         # margin cushion and what a 10% move in the biggest holding does to it
         cushion = None

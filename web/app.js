@@ -917,7 +917,8 @@
     'Selling options': [
       'On, the Options page adds a weekly menu of covered calls and cash-secured puts built from your rules, and wheel trades. The Monday menu alert starts, and the premium you collect is projected at the last 12 months\u2019 pace on the Income page. Off, all of that goes away. Contracts you already closed stay in the record either way.',
       'It starts off. Switching it never changes your data.'],
-    'Open contracts': ['Each contract you hold now: when it expires, what you were paid to sell it (or paid to buy it), and its profit or loss if you closed it at today\u2019s quotes. The percent is how far the strike sits from the share price.'],
+    'Open contracts': ['Each contract you hold now: when it expires, what you were paid to sell it (or paid to buy it), and its profit or loss if you closed it at today\u2019s quotes. The percent is how far the strike sits from the share price.',
+      'Under each contract you sold, the bar is how much of its time decay has paid out (Covered calls in the money explains how it is worked out). Click it for the contract\u2019s time value from your sale to expiry: what it did so far, and the rest of the way if the share price holds.'],
     'Skip this week': ['Stocks the menu left out this week and why: earnings before Friday, shares already covered, a sharp drop in the last 5 days, no support level under the price, a falling knife, or a rule you set.'],
     'Wheel trades': [
       'A broker books an assigned put\u2019s premium as profit and shows the shares on their own, so a put that hands you shares worth less than the strike still looks like a win. A wheel trade counts it all as one. It starts when a put is assigned (or when you buy a block of exactly 100 shares, or 200 and so on, and sell calls on it within a week) and ends when those shares are sold or called away.',
@@ -937,8 +938,10 @@
       'Not tax advice: check with your tax software or an accountant.'],
     'Covered calls in the money': [
       'A covered call that is in the money near expiry will likely be assigned: your broker sells the 100 shares at the strike. To keep them, roll the call: buy it back and sell a later call in the same order.',
-      'Up and out moves the strike as high as the new premium pays for, for a credit. Same strike buys more time for a credit. Over today\u2019s price moves the strike above the price, for a credit or the smallest debit. Net is what the roll pays (credit) or costs (debit) in all; Chance is the new call\u2019s delta, about the odds it ends in the money too.',
-      'Time value left is what the call is worth over its in-the-money gap. When it is close to zero, the call can be exercised early, most often the day before an ex-dividend date.'],
+      'Time decay in is how much of the call\u2019s time value has paid out since you sold it. A call is worth its in-the-money gap plus time value, and the time value falls to nothing by expiry. Basis follows the share price every 5 minutes from your sale and adds up what the passing time took off at each step, so a stock that ran up to the strike (which adds time value the sale never had) does not hide what has already paid out. Time only passes while the market is open.',
+      'When to roll: at the same strike, a roll pays the later call\u2019s time value minus this one\u2019s, since the in-the-money part is in both. This call\u2019s time value falls faster near expiry than the later one\u2019s, so the credit grows while you wait, until the two fall at the same pace. Basis projects both at today\u2019s price and volatility and names the time the credit tops out. The roll window opens once 80% of the time decay is in. Waiting is a bet the price holds: a further jump shrinks the credit, and a drop under the strike leaves nothing to roll (the call expires and you keep the shares). With a dividend going ex before expiry, the window ends the day before.',
+      'Where to roll: every expiry up to four months out, at the same strike and at the highest strike any later call pays a credit for (up and out). A week is the credit as a share of the strike for each week added. The pick is the nearest expiry that meets the low end of your weekly target (Options rules); when none does, the one that pays the most a week, and when none pays at all, letting the shares go may be the better trade. Chance is the new call\u2019s delta, about the odds it ends in the money too.',
+      'Over today\u2019s price (in the pop-up) moves the strike above the price, for a credit or the smallest debit. When time value left is close to zero, the call can be exercised early, most often the day before an ex-dividend date.'],
     'Taxes': [
       'This year\u2019s tax on your investing, worked out from what your brokers report and updated as they do. It counts taxable accounts only: an IRA, Roth or HSA is left out. Sales use each lot\u2019s cost first in, first out, short-term when held a year or less. Options: a sold contract that expired or was bought back is a short-term gain or loss; premium on an assigned one is already in the shares\u2019 cost or sale. Index options (SPX, XSP, NDX, XND, RUT, VIX) are 60% long-term, 40% short-term. Coins are outside the wash sale rule.',
       'The return adds your wages, business profit and other income from the settings, with self-employment tax (half of it deducted) and the 20% business income deduction (QBI). It takes the standard deduction or your itemized total (margin interest counts there, as investment interest), and from 2026 up to $\u20601,000 of cash given to charity without itemizing ($\u20602,000 joint). It limits a net capital loss to $\u20603,000 a year ($\u20601,500 filing separately) and carries the rest, taxes long-term gains and qualified dividends at 0%, 15% or 20% on top of your ordinary income, adds the 3.8% Net Investment Income Tax over $\u2060200,000 ($\u2060250,000 joint), and takes off the foreign tax credit and the Saver\u2019s Credit. Your investing adds is the bill minus the bill on everything else alone.',
@@ -2149,11 +2152,34 @@
   const fsub = (t) => h('div', { class: 'faint', style: 'font-size:12px', text: t });
   function openList(rows) {
     if (!rows.length) return h('p', { class: 'dim', style: 'margin:0;font-size:13.5px', text: 'Nothing open right now.' });
-    return h('div', { class: 'rows olist' }, rows.map((o) => h('div', { class: 'row' },
-      h('div', { class: 'l' }, h('div', { class: 'sym', text: `${o.underlying} ${o.strike} ${o.right === 'C' ? 'call' : 'put'}` }),
-        fsub(`${shortDate(o.expiry)}, ${o.qty < 0 ? 'sold' : 'bought'} ${qty(Math.abs(o.qty))} for ${money(Math.abs(o.cost), 0)}`)),
-      h('div', { class: 'r' }, h('div', { class: o.quoted ? tone(o.pnl) : 'faint', text: o.quoted ? smoney(o.pnl, 0) : 'no quote' }),
-        fsub(o.underlying_price ? `strike ${spct(o.strike / o.underlying_price - 1, 1)} from price` : '')))));
+    const decays = [];
+    const list = h('div', { class: 'rows olist' }, rows.map((o) => {
+      const row = h('div', { class: 'row' },
+        h('div', { class: 'l' }, h('div', { class: 'sym', text: `${o.underlying} ${o.strike} ${o.right === 'C' ? 'call' : 'put'}` }),
+          fsub(`${shortDate(o.expiry)}, ${o.qty < 0 ? 'sold' : 'bought'} ${qty(Math.abs(o.qty))} for ${money(Math.abs(o.cost), 0)}`)),
+        h('div', { class: 'r' }, h('div', { class: o.quoted ? tone(o.pnl) : 'faint', text: o.quoted ? smoney(o.pnl, 0) : 'no quote' }),
+          fsub(o.underlying_price ? `strike ${spct(o.strike / o.underlying_price - 1, 1)} from price` : '')));
+      if (o.qty >= 0) return row;
+      const bar = h('div', { class: 'tdecay' }), chart = h('div', { class: 'tchart' });
+      chart.hidden = true;
+      decays.push({ o, bar, chart });
+      return h('div', { class: 'orow' }, row, bar, chart);
+    }));
+    if (decays.length) getTheta().then((d) => {
+      for (const { o, bar, chart } of decays) {
+        const t = (d.rows || []).find((x) => x.key === o.key && x.account_id === o.account_id);
+        if (!t) continue;
+        const btn = h('button', { type: 'button', class: 'tbtn', 'aria-expanded': 'false', title: 'Show its time value from the sale to expiry' },
+          decayMeter(t.harvested), h('span', { text: decayText(t) }));
+        btn.addEventListener('click', () => {
+          chart.hidden = !chart.hidden;
+          btn.setAttribute('aria-expanded', String(!chart.hidden));
+          if (!chart.hidden && !chart.firstChild) thetaChart(chart, t, null, 180);
+        });
+        fill(bar, btn);
+      }
+    });
+    return list;
   }
 
   function options(page, m) {
@@ -2345,9 +2371,131 @@
       { label: 'Why', cls: () => 'why', sort: false, get: (c) => c.reason }], r.choices));
   }
   const rollList = (r) => h('div', { class: 'rows bbrolls' }, r.choices.map((c) => h('div', { class: 'row' },
-    h('div', { class: 'l' }, h('div', { class: 'sym', text: `${price(c.strike)} call ${shortDate(c.expiry)}` }), fsub(`${ROLL_KIND[c.kind]}, ${c.added} more days${isNum(c.delta) ? `, ${pct(c.delta, 0)} chance` : ''}`)),
+    h('div', { class: 'l' }, h('div', {}, h('span', { class: 'sym', text: `${price(c.strike)} call ${shortDate(c.expiry)}` }), c.pick ? h('span', { class: 'tag good', text: 'Pick' }) : null),
+      fsub(`${ROLL_KIND[c.kind]}, ${c.added} more days${isNum(c.delta) ? `, ${pct(c.delta, 0)} chance` : ''}`)),
     h('div', { class: 'r' }, h('div', { class: tone(c.net), text: rollNet(c) })))));
   const rollFor = (mn, c) => ((mn && mn.rolls) || []).find((r) => r.key === c.contract && r.account_id === c.account_id);
+
+  // ---- time decay on the contracts you sold (fin/theta.py) ----------------------------------------------------------
+  // How much of each one's time value has paid out, and for a covered call in the money, where and when to roll it.
+  // The charts run on the session clock: one step per trading session, so nights and weekends take no room.
+  const WKD = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+  const dayName = (iso) => WKD[new Date(iso + 'T12:00:00Z').getUTCDay()];
+  const mdOf = (iso) => `${+iso.slice(5, 7)}/${+iso.slice(8, 10)}`;
+  function getTheta() {
+    if (ST.theta && Date.now() - ST.thetaAt < 120000) return Promise.resolve(ST.theta);
+    if (!ST.thetaP) ST.thetaP = api('/api/theta').catch((e) => ({ error: e.message, rows: [] })).then((d) => { ST.theta = d; ST.thetaAt = Date.now(); ST.thetaP = null; return d; });
+    return ST.thetaP;
+  }
+  // a moment on the session clock, as "Thu 12/3, 2:15 PM"
+  function sessionAt(days, x) {
+    let k = 0;
+    days.forEach((d, i) => { if (d[0] <= x + 1e-6) k = i; });
+    const [c, iso] = days[k] || [0, ''];
+    const m = Math.round(570 + Math.min(Math.max(x - c, 0), 1) * 390), hh = Math.floor(m / 60);
+    return `${dayName(iso)} ${mdOf(iso)}, ${((hh + 11) % 12) + 1}:${String(m % 60).padStart(2, '0')} ${hh < 12 ? 'AM' : 'PM'}`;
+  }
+  // a slim bar: the share of the time decay paid out, with a tick where a roll window opens
+  const decayMeter = (f, tick) => h('div', { class: 'tmeter', 'aria-hidden': 'true' },
+    h('i', { style: `width:${(Math.max(0, Math.min(1, f || 0)) * 100).toFixed(1)}%` }),
+    isNum(tick) ? h('b', { style: `left:${(Math.max(0, Math.min(1, tick)) * 100).toFixed(1)}%` }) : null);
+  const decayText = (t) => (isNum(t.harvested) ? `${pct(t.harvested, 0)} of its time decay in, ${price(t.tv_now, 2)} a share still to come`
+    : `${price(t.tv_now, 2)} a share of time value left`);
+
+  // time value left in a contract from its sale to expiry (ahead: at today's price), and with a roll plan, the credit
+  // rolling pays at each time you could do it, with the roll window shaded
+  function thetaChart(el, t, tm, height) {
+    const past = t.history || [], ahead = t.ahead || [], roll = tm ? tm.points.map((p) => [p.x, p.credit]) : [];
+    const xs = [...new Set([...past, ...ahead, ...roll].map((p) => p[0]))].sort((a, b) => a - b);
+    const along = (pts) => xs.map((x) => {                // straight between a line's own points, nothing outside them
+      if (!pts.length || x < pts[0][0] - 1e-6 || x > pts[pts.length - 1][0] + 1e-6) return null;
+      let lo = 0, hi = pts.length - 1;
+      while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (pts[mid][0] <= x) lo = mid; else hi = mid; }
+      const [x0, v0] = pts[lo], [x1, v1] = pts[hi];
+      return x1 - x0 < 1e-9 ? (Math.abs(x - x1) < 1e-9 ? v1 : v0) : v0 + ((v1 - v0) * (x - x0)) / (x1 - x0);
+    });
+    const near = (x) => xs.reduce((b, v, i) => (Math.abs(v - x) < Math.abs(xs[b] - x) ? i : b), 0);
+    const series = [{ name: 'Time value left, a share', color: 'var(--s-tv)', values: along(past), gaps: true },
+      { name: 'Ahead, if the price holds', color: 'var(--s-tv)', dash: true, values: along(ahead), gaps: true }];
+    const marks = [];
+    if (tm) {
+      series.push({ name: `Roll credit, a share (to the ${mdOf(tm.target.expiry)} ${price(tm.target.strike, 2)} call)`, color: 'var(--s-credit)', values: along(roll), gaps: true });
+      tm.points.forEach((p, i) => marks.push({ i: near(p.x), v: p.credit, color: 'var(--s-credit)', r: i === tm.rec ? 5 : 3 }));
+    }
+    marks.push({ i: near(t.x_now), v: t.tv_now, color: 'var(--s-tv)', r: 4 });
+    const w = tm && tm.open === tm.rec ? 0.04 : 0;
+    const key = (sr) => { const i = h('i', { class: sr.dash ? 'dash tv' : '' }); if (!sr.dash) i.style.background = sr.color; return h('span', {}, i, sr.name); };
+    const plot = h('div', { class: 'chart' });
+    fill(el, h('div', { class: 'legend' }, ...series.map(key), tm ? h('span', {}, h('i', { class: 'box', style: 'background:var(--band-key)' }), 'Roll window') : null), plot);
+    lineChart(plot, { dates: xs.map((x) => sessionAt(t.days, x)), titleFmt: (d) => d, x: xs, xdomain: [past.length ? Math.floor(past[0][0]) : Math.floor(xs[0] || 0), t.x_end],
+      xticks: t.days.map(([c, iso]) => [c, `${dayName(iso)} ${mdOf(iso)}`]), series, marks, zero: true, height: height || 220,
+      vbands: tm ? [{ x0: tm.points[tm.open].x - w, x1: tm.points[tm.rec].x + w, fill: 'var(--band-fill)' }] : [],
+      fmt: (v) => price(v, 2), yfmt: (v) => price(v, 2), label: `Time value of the ${t.symbol} ${t.strike} ${t.right === 'C' ? 'call' : 'put'}` });
+  }
+
+  // where and when to roll one covered call in the money (Menu.rolls in fin/options.py)
+  const weeksText = (days) => (days % 7 ? `${days} more days` : days === 7 ? 'one more week' : `${days / 7} more weeks`);
+  function rollWhere(r) {
+    const k = price(r.strike), bar = pct(r.bar, 1), p = r.pick, nx = r.next;
+    const call = (x) => `${mdOf(x.expiry)} ${price(x.strike)} call`;
+    if (r.verdict === 'next') return `Next week works: the ${call(p)} pays ${money(p.net, 0)} more than buying this one back costs (${price(p.net_each, 2)} a share), ${pct(p.yield_wk, 1)} of the strike for ${weeksText(p.added)}. Your target is ${bar} a week.`;
+    if (r.verdict === 'later') {
+      const first = !nx ? `Next week has no ${k} call to roll into.` : nx.net < 0 ? `Next week’s ${k} call pays ${money(-nx.net, 0)} less than buying this one back costs.`
+        : `Next week pays only ${money(nx.net, 0)} (${pct(nx.yield_wk, 1)} of the strike), under your ${bar} a week.`;
+      return `${first} The ${call(p)} pays ${money(p.net, 0)} for ${weeksText(p.added)}, ${pct(p.yield_wk, 1)} a week: the nearest that meets your target.`;
+    }
+    if (r.verdict === 'thin') return `No roll within four months pays your ${bar} a week. The most a week is the ${call(p)}: ${money(p.net, 0)} for ${weeksText(p.added)} (${pct(p.yield_wk, 1)} a week). Letting the shares go at ${k} may be the better trade.`;
+    return `Every later ${k} call pays less than buying this one back costs, so rolling would cost money. Letting the shares go at ${k} keeps the ${money(r.sold_for, 0)} you were paid for the call.`;
+  }
+  function rollWhen(r) {
+    const tm = r.timing, n = r.qty;
+    if (!tm) return null;
+    const pts = tm.points, best = pts[tm.rec], first = pts[0], op = pts[tm.open];
+    const cr = (p) => `${money(p.credit * 100 * n, 0)}`;
+    if (!tm.rec) return `Roll now: ${isNum(first.harvested) ? `${pct(first.harvested, 0)} of this call’s time decay is in, and ` : ''}from here the later call loses time value faster than this one, so waiting only shrinks the ${cr(first)} credit.`;
+    let s = tm.open === 0 ? `The roll window is open. It pays the most ${best.label}: about ${cr(best)}, against ${cr(first)} now`
+      : `Roll ${best.label}: at today’s price it pays about ${cr(best)} then, against ${cr(first)} now`;
+    s += isNum(best.harvested) ? `, with ${pct(best.harvested, 0)} of this call’s time decay in.` : '.';
+    if (tm.open > 0 && tm.open < tm.rec && isNum(op.harvested)) s += ` The window opens ${op.label} (${pct(op.harvested, 0)} in).`;
+    if (isNum(tm.up5)) s += ` Waiting bets the price holds: if ${r.symbol} is 5% higher by then, the roll pays about ${money(tm.up5 * 100 * n, 0)}${isNum(tm.down5) ? `; 5% lower, about ${money(tm.down5 * 100 * n, 0)}.` : '; 5% lower and the call ends out of the money, with nothing to roll.'}`;
+    return s;
+  }
+  function rollLadder(r) {
+    if (!r.ladder || !r.ladder.length) return null;
+    const pick = r.pick && r.pick.expiry;
+    return h('div', { class: 'opt-table' }, table([
+      { label: 'Roll to', get: (L) => h('div', {}, h('span', { class: 'sym', text: shortDate(L.expiry) }), L.expiry === pick ? h('span', { class: 'tag good', text: 'Pick' }) : null,
+        fsub(`${L.added} more days${L.earnings ? ', earnings before it' : ''}`)) },
+      { label: `Same strike, ${price(r.strike)}`, r: true, cls: (L) => (L.same ? tone(L.same.net) : ''), sort: (L) => (L.same ? L.same.net : null),
+        get: (L) => (L.same ? h('div', {}, h('div', { text: rollNet(L.same) }), fsub(`${price(Math.abs(L.same.net_each), 2)} a share`)) : '-') },
+      { label: 'A week', r: true, cls: (L) => (L.same && L.same.yield_wk >= r.bar ? 'up' : ''), sort: (L) => (L.same ? L.same.yield_wk : null),
+        get: (L) => (L.same ? pct(L.same.yield_wk, 1) : '-') },
+      { label: 'Highest strike for a credit', r: true, sort: (L) => (L.up ? L.up.strike : null),
+        get: (L) => (L.up ? h('div', {}, h('div', { text: `${price(L.up.strike)} call` }), fsub(`${rollNet(L.up)}`)) : '-') },
+      { label: 'Chance', r: true, m: true, get: (L) => (L.same && isNum(L.same.delta) ? pct(L.same.delta, 0) : '-') }], r.ladder, { sort: false }));
+  }
+  // the whole plan under a call: where, when (with the chart), and the ladder
+  function rollPlan(r, el) {
+    const kids = [];
+    const where = h('p', { class: 'rollp', text: rollWhere(r) });
+    const up = (r.choices || []).find((c) => c.kind === 'up');
+    kids.push(where);
+    if (up && r.verdict !== 'debit') kids.push(h('p', { class: 'dim rollp', text: `Or up and out: the ${mdOf(up.expiry)} ${price(up.strike)} call pays ${rollNet(up)} and raises the price the shares can go for by ${price(up.strike - r.strike, 2)} a share.` }));
+    const when = rollWhen(r);
+    if (when) kids.push(h('p', { class: 'rollp', text: when }));
+    const th = r.theta;
+    if (th && th.sold_at) {
+      const [d, tm] = th.sold_at.split('T'), [hh, mm] = tm.split(':').map(Number);
+      const at = th.approx ? `${dayName(d)} ${mdOf(d)}` : `${dayName(d)} ${mdOf(d)} at ${((hh + 11) % 12) + 1}:${String(mm).padStart(2, '0')} ${hh < 12 ? 'AM' : 'PM'}`;
+      const allTv = th.premium - th.tv_sold < 0.005;
+      kids.push(h('p', { class: 'dim rollp', text: `You sold it ${at} for ${price(th.premium, 2)} a share${th.sales > 1 ? ' (on average, over ' + th.sales + ' sales)' : ''}, with ${th.symbol} at ${price(th.price_at_sale, 2)}${th.approx ? ' that day' : ''}: `
+        + `${allTv ? 'all of it time value' : `${price(th.tv_sold, 2)} of it time value`}.` + (isNum(th.decayed) ? ` Since then ${price(th.decayed, 2)} a share has decayed${th.tv_now > th.tv_sold + 0.005 ? `, and the move toward the strike added time value, so ${price(th.tv_now, 2)} is still to come` : ''}.` : '') }));
+    }
+    if (r.theta) { const ch = h('div', { class: 'tchart' }); kids.push(ch); requestAnimationFrame(() => thetaChart(ch, r.theta, r.timing)); }
+    kids.push(rollLadder(r));
+    (r.notes || []).forEach((t) => kids.push(h('p', { class: 'dim', style: 'margin:8px 0 0;font-size:13.5px', text: t })));
+    fill(el, ...kids);
+  }
 
   function askCalled() {
     const m = ST.model;
@@ -2386,7 +2534,8 @@
           fill(el, top, h('p', { class: 'bbdone', text: 'Roll it: buy this call back and sell a later one in the same order.' }), rollsBox, h('div', { class: 'acts' }, toOptions()));
           const mn = await getMenu();
           const r = rollFor(mn, c);
-          fill(rollsBox, r && r.choices.length ? rollList(r) : null, ...((r && r.notes) || []).map((t) => h('p', { class: 'dim', text: t })),
+          const when = r && rollWhen(r);
+          fill(rollsBox, r && r.choices.length ? rollList(r) : null, when ? h('p', { class: 'rollp', text: when }) : null, ...((r && r.notes) || []).map((t) => h('p', { class: 'dim', text: t })),
             r && isNum(r.close) ? h('p', { class: 'faint', style: 'font-size:12.5px', text: `Buying it back alone costs about ${money(r.close, 0)}.` }) : null,
             !r ? h('p', { class: 'dim', text: mn.error || 'No prices for it yet. The Options page has them once the chain loads.' }) : null);
         } catch (er) { ask.querySelectorAll('button').forEach((b) => { b.disabled = false; }); alert(er.message); }
@@ -2477,24 +2626,34 @@
     const chips = h('div', { class: 'chips bbmode' },
       h('button', { type: 'button', class: 'chip' + (c.answer === 'keep' ? ' on' : ''), 'aria-pressed': String(c.answer === 'keep'), text: 'Keep the shares', onclick: () => set(c.answer === 'keep' ? null : true) }),
       h('button', { type: 'button', class: 'chip' + (c.answer === 'let' ? ' on' : ''), 'aria-pressed': String(c.answer === 'let'), text: 'Let them go', onclick: () => set(c.answer === 'let' ? null : false) }));
-    const closeCell = mcell('Buy it back now', '...', '', 'at the bid/ask middle');
-    const tvCell = mcell('Time value left', '...', '', 'what a buyer pays over the gap');
-    const rolls = h('div', { class: 'bbputs' }, c.answer === 'let' ? null : h('div', { class: 'loading', text: 'Pricing the rolls' }));
-    fill(box, h('div', { class: 'bbhead' }, h('div', { class: 'bbname' }, h('b', { class: 'sym', text: c.symbol }), h('span', { class: 'faint', text: `${price(c.strike)} call ${shortDate(c.expiry)}${c.qty > 1 ? ` x${qty(c.qty)}` : ''}` }), tag)),
-      h('div', { class: 'mstrip' },
-        mcell('Price now', price(c.price), '', bbVsText(bbVs(c.price, c.strike), c.strike)),
-        mcell('Shares on it', qty(c.shares), '', c.account),
-        closeCell, tvCell),
+    const closeCell = mcell('Buy it back now', '...', '', 'at prices you can get');
+    const decayCell = mcell('Time decay in', '...', '', 'since you sold it');
+    const whenCell = mcell('When to roll', '...', '', '');
+    const meter = h('div', {});
+    const plan = h('div', { class: 'bbputs' }, c.answer === 'let' ? null : h('div', { class: 'loading', text: 'Pricing the rolls' }));
+    fill(box, h('div', { class: 'bbhead' }, h('div', { class: 'bbname' }, h('b', { class: 'sym', text: c.symbol }),
+      h('span', { class: 'faint', text: `${price(c.strike)} call ${shortDate(c.expiry)}${c.qty > 1 ? ` x${qty(c.qty)}` : ''}, ${qty(c.shares)} shares in ${c.account}` }), tag)),
+      h('div', { class: 'mstrip' }, mcell('Price now', price(c.price), '', bbVsText(bbVs(c.price, c.strike), c.strike)), closeCell, decayCell, whenCell),
+      meter,
       h('div', { class: 'bbset' }, h('span', { class: 'faint', text: 'Your call' }), chips),
-      c.answer === 'let' ? h('p', { class: 'dim bbopen', text: `They go at ${price(c.strike)} if it closes over the strike. Basis won’t ask about getting them back.` }) : null, rolls);
+      c.answer === 'let' ? h('p', { class: 'dim bbopen', text: `They go at ${price(c.strike)} if it closes over the strike. Basis won’t ask about getting them back.` }) : null, plan);
+    const cell = (el, v, note) => { el.querySelector('b').textContent = v; const em = el.querySelector('em') || el.appendChild(h('em')); em.textContent = note || ''; };
     box.fillMenu = (mn) => {
-      const r = rollFor(mn, c);
-      if (r && isNum(r.close)) { closeCell.querySelector('b').textContent = money(r.close, 0); tvCell.querySelector('b').textContent = money(r.time_value, 0); }
-      else { closeCell.querySelector('b').textContent = '-'; tvCell.querySelector('b').textContent = '-'; }
+      const r = rollFor(mn, c), th = r && r.theta, tm = r && r.timing;
+      cell(closeCell, r && isNum(r.close) ? money(r.close, 0) : '-', r && isNum(r.time_value) ? `${money(r.time_value, 0)} of it is time value` : 'at prices you can get');
+      cell(decayCell, th && isNum(th.harvested) ? pct(th.harvested, 0) : '-', th ? `${price(th.tv_now, 2)} a share still to come` : 'since you sold it');
+      // the time the window opens, short ("Fri 2:00 PM") so it fits the cell on a phone
+      const short = (p) => (th && th.days ? sessionAt(th.days, p.x).replace(/ \d+\/\d+,/, '') : p.label.charAt(0).toUpperCase() + p.label.slice(1));
+      cell(whenCell, !tm ? '-' : !tm.rec ? 'Now' : tm.open === 0 ? 'Window open' : short(tm.points[tm.open]),
+        !tm ? '' : tm.rec ? `best ${tm.points[tm.rec].label}, about ${money(tm.points[tm.rec].credit * 100 * r.qty, 0)}` : `about ${money(tm.points[0].credit * 100 * r.qty, 0)} credit`);
+      if (th && isNum(th.harvested)) {
+        const tick = tm && isNum(tm.points[tm.open].harvested) ? tm.points[tm.open].harvested : null;
+        fill(meter, h('div', { class: 'dline' }, decayMeter(th.harvested, tick), h('span', { class: 'faint', text: decayText(th) + (isNum(tick) && tm.open ? `; the roll window opens at ${pct(tick, 0)}` : '') })));
+      }
       if (c.answer === 'let') return;
-      if (mn.error) { fill(rolls, h('div', { class: 'alert bad', text: mn.error })); return; }
-      fill(rolls, r ? rollTable(r) : null, ...((r && r.notes) || []).map((t) => h('p', { class: 'dim', style: 'margin:8px 0 0;font-size:13.5px', text: t })),
-        !r ? h('p', { class: 'dim', style: 'margin:8px 0 0;font-size:13.5px', text: 'Not in this menu yet. Refresh chains to build it again.' }) : null);
+      if (mn.error) { fill(plan, h('div', { class: 'alert bad', text: mn.error })); return; }
+      if (!r) { fill(plan, h('p', { class: 'dim', style: 'margin:8px 0 0;font-size:13.5px', text: 'Not in this menu yet. Refresh chains to build it again.' })); return; }
+      rollPlan(r, plan);
     };
     return box;
   }
@@ -4722,6 +4881,7 @@
       chk('monday_menu', ST.model && ST.model.sells_options ? 'The options menu, Monday at 9:45 (Eastern), on its own when the weekly review is off' : 'The options menu, Monday at 9:45 (Eastern)'),
       chk('news', 'Big news on your 10 largest holdings (earnings, guidance, deals, lawsuits, rating changes, big moves)'),
       ST.model && ST.model.sells_options ? chk('called_away', 'Shares called away (asks if you want them back)') : null,
+      ST.model && ST.model.sells_options ? chk('roll', 'A covered call in the money reaches its roll window') : null,
       ST.model && ST.model.trades_options ? chk('bands', 'Bollinger band setups that tested well, from 3:30 (Eastern)') : null,
       ST.model && !ST.model.margin_on ? null : h('div', { class: 'line' }, chk('margin', 'Margin cushion under'), thr),
       h('div', { class: 'line' }, h('span', { style: 'font-size:14px', text: 'A day up or down more than' }), mv, h('span', { style: 'font-size:14px', text: '%' })));
