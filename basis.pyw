@@ -1,6 +1,7 @@
 """Basis for the desktop: starts the program, opens its window, and closes it all when the window closes.
 
     pythonw -B -X utf8 basis.pyw            the installed shortcut runs this
+    pythonw -B -X utf8 basis.pyw --background                 Server Mode, at sign-in: the program without a window
     python  -B -X utf8 basis.pyw --no-window --port 8455      for tests: no window, runs until stopped
 
 What it does:
@@ -11,7 +12,9 @@ What it does:
 - restarts the server when it asks for one (after an update or a change made in the Customize chat), and puts the
   files back as they were if it does not come back;
 - stops the server when the window is closed (the page says goodbye as it closes; if it could not, a few quiet
-  minutes do it).
+  minutes do it), unless Server Mode is on (fin/servermode.py): then Basis keeps running for the phone until Quit Basis;
+- on Windows, tells the server when the computer shuts down, signs out, goes to sleep or comes off its charger, so
+  the phone can hear about it (server.py computer_event).
 """
 import json
 import os
@@ -129,6 +132,73 @@ def open_window(port):
     return None
 
 
+def watch_windows(port):
+    """A hidden window, so Windows tells this program when the session ends, the computer sleeps or the power source
+    changes (only top-level windows hear those). Each is passed to the server."""
+    import ctypes
+    import threading
+    from ctypes import wintypes
+
+    def run():
+        try:
+            user32, kernel32 = ctypes.WinDLL('user32'), ctypes.WinDLL('kernel32')
+            LRESULT = ctypes.c_ssize_t
+            WNDPROC = ctypes.WINFUNCTYPE(LRESULT, wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
+
+            class WNDCLASSW(ctypes.Structure):
+                _fields_ = [('style', wintypes.UINT), ('lpfnWndProc', WNDPROC), ('cbClsExtra', ctypes.c_int), ('cbWndExtra', ctypes.c_int),
+                            ('hInstance', wintypes.HINSTANCE), ('hIcon', wintypes.HICON), ('hCursor', wintypes.HANDLE),
+                            ('hbrBackground', wintypes.HBRUSH), ('lpszMenuName', wintypes.LPCWSTR), ('lpszClassName', wintypes.LPCWSTR)]
+
+            class SPS(ctypes.Structure):
+                _fields_ = [('ACLineStatus', ctypes.c_ubyte), ('BatteryFlag', ctypes.c_ubyte), ('BatteryLifePercent', ctypes.c_ubyte),
+                            ('SystemStatusFlag', ctypes.c_ubyte), ('BatteryLifeTime', wintypes.DWORD), ('BatteryFullLifeTime', wintypes.DWORD)]
+            user32.DefWindowProcW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+            user32.DefWindowProcW.restype = LRESULT
+            user32.CreateWindowExW.argtypes = [wintypes.DWORD, wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD, ctypes.c_int, ctypes.c_int,
+                                               ctypes.c_int, ctypes.c_int, wintypes.HWND, wintypes.HMENU, wintypes.HINSTANCE, wintypes.LPVOID]
+            user32.CreateWindowExW.restype = wintypes.HWND
+            kernel32.GetModuleHandleW.restype = wintypes.HMODULE
+
+            def ac():
+                st = SPS()
+                return st.ACLineStatus if kernel32.GetSystemPowerStatus(ctypes.byref(st)) else 255
+            power = [ac()]
+
+            def proc(hwnd, msg, wp, lp):
+                try:
+                    if msg == 0x0011:                                        # WM_QUERYENDSESSION
+                        post(port, '/api/computer', {'event': 'signout' if lp & 0x80000000 else 'shutdown'})
+                        return 1
+                    if msg == 0x0218:                                        # WM_POWERBROADCAST
+                        if wp == 0x0004:                                     # PBT_APMSUSPEND
+                            post(port, '/api/computer', {'event': 'sleep'})
+                        elif wp == 0x000A:                                   # PBT_APMPOWERSTATUSCHANGE
+                            now = ac()
+                            if now != power[0] and now in (0, 1):
+                                post(port, '/api/computer', {'event': 'battery' if now == 0 else 'power'})
+                            power[0] = now
+                        return 1
+                except Exception as e:
+                    log('watch:', e)
+                return user32.DefWindowProcW(hwnd, msg, wp, lp)
+            cb = WNDPROC(proc)
+            wc = WNDCLASSW(lpfnWndProc=cb, hInstance=kernel32.GetModuleHandleW(None), lpszClassName='BasisWatch')
+            user32.RegisterClassW(ctypes.byref(wc))
+            hwnd = user32.CreateWindowExW(0, 'BasisWatch', paths.NAME, 0, 0, 0, 0, 0, None, None, wc.hInstance, None)
+            if not hwnd:
+                log('watch: no window', ctypes.get_last_error())
+                return
+            log('watching for shutdown, sleep and power')
+            msg = wintypes.MSG()
+            while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+                user32.TranslateMessage(ctypes.byref(msg))
+                user32.DispatchMessageW(ctypes.byref(msg))
+        except Exception as e:
+            log('watch failed:', e)
+    threading.Thread(target=run, daemon=True).start()
+
+
 def undo(snap):
     """Put the program's files back as they were before change `snap` (fin/agent.py keeps the copies)."""
     try:
@@ -142,6 +212,7 @@ def undo(snap):
 def main():
     args = sys.argv[1:]
     headless = '--no-window' in args
+    background = '--background' in args                  # Server Mode starting at sign-in: no window until asked
     want = int(args[args.index('--port') + 1]) if '--port' in args else PORT
     paths.ensure()
     # one copy at a time: if it is already running, show its window and leave
@@ -149,7 +220,7 @@ def main():
         with open(RUN, encoding='utf-8') as f:
             old = json.load(f)
         if status(old.get('port')):
-            if not headless:
+            if not headless and not background:
                 open_window(old['port'])
             return 0
     except (OSError, ValueError):
@@ -163,7 +234,9 @@ def main():
         tell(f'{paths.NAME} could not start. The details are in:\n{os.path.join(paths.LOGS, "server.log")}')
         proc.kill_tree(server)
         return 1
-    window = None if headless else open_window(port)
+    if WIN:
+        watch_windows(port)
+    window = None if headless or background else open_window(port)
     followed = window is not None
     crashes, gone_at = 0, None
     try:
@@ -206,6 +279,9 @@ def main():
             # own process is gone and it has been quiet; or, for a plain browser tab, it has been quiet for a long time
             st = status(port)
             if not st:
+                continue
+            if st.get('keep_on'):                            # Server Mode: closing the window leaves Basis running
+                gone_at = None
                 continue
             idle = st.get('idle', 0)
             if followed and window.poll() is not None:

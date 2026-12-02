@@ -1,8 +1,9 @@
 """Where things live, and which of the two ways the program is running.
 
-- desktop: the installed program on someone's own computer, started by basis.pyw. It listens on this computer only and
-  keeps its data in the user's own data folder, never inside the program folder, so an update or the Customize chat
-  cannot reach it.
+- desktop: the installed program on someone's own computer, started by basis.pyw (or, on a home server, by the service
+  packaging/linux/install.sh sets up). It listens on this computer only, a phone reaching it through Tailscale's https
+  address (fin/phone.py), and keeps its data in the user's own data folder, never inside the program folder, so an
+  update or the Customize chat cannot reach it.
 - server: a copy kept running on a home server (cron starts server.py), with a config.json beside server.py that says
   which addresses to listen on. Data, backups and logs sit in the program folder.
 """

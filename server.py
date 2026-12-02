@@ -22,10 +22,11 @@ sys.path.insert(0, HERE)
 from fin import paths  # noqa: E402
 
 paths.ensure()
-from fin import advice, agent, analytics, bands, briefing, buyback, congress, crystal, dip, doom, estimate, euphoria, imports, intraday, m2, macro, market, moves, options, push, reconcile, region, sellfirst, snaptrade, stock, sync, tax, theta, update, valuation, warchest, week, wheel  # noqa: E402
+from fin import advice, agent, analytics, bands, briefing, buyback, congress, crystal, dip, doom, estimate, euphoria, imports, intraday, m2, macro, market, moves, options, phone, push, qr, reconcile, region, sellfirst, servermode, snaptrade, stock, sync, tax, theta, update, valuation, warchest, week, wheel  # noqa: E402
 from fin.db import DB  # noqa: E402
 
 DESKTOP = paths.MODE == 'desktop'
+SERVICE = bool(os.environ.get('FIN_SERVICE'))             # a home server's service (packaging/linux/install.sh): always on
 
 
 def _config():
@@ -50,7 +51,7 @@ db.x('CREATE TABLE IF NOT EXISTS live_points(ts REAL PRIMARY KEY, value REAL NOT
 if 'loan' not in {r['name'] for r in db.q('PRAGMA table_info(live_points)')}:
     db.x('ALTER TABLE live_points ADD COLUMN loan REAL')     # the margin loan at that moment, for the Assets chart
 ALERT_DEFAULTS = {'monday_menu': True, 'margin': True, 'margin_threshold': 2000, 'big_move_pct': 5.0, 'doom': True, 'called_away': True,
-                  'weekly': True, 'news': True, 'bands': True, 'roll': True}
+                  'weekly': True, 'news': True, 'bands': True, 'roll': True, 'computer': True}
 STATE = {'started': time.time(), 'data_v': 1, 'quote_v': 0, 'model': None, 'model_key': None, 'model_at': 0, 'menu': None, 'menu_at': 0,
          'sync': {}, 'errors': [], 'seen': time.time()}
 JOB = {'running': False, 'step': '', 'error': None, 'done': False, 'waiting': False, 'skip': False}       # the first sync after linking a brokerage
@@ -209,6 +210,142 @@ def roll_state(m):
     out = MENU.rolls(m, quotes_now(), rules)
     STATE['rolls'] = (time.time(), out)
     return out
+
+
+# ---- Basis on a phone (fin/phone.py) and keeping it on (fin/servermode.py) ------------------------------------------
+PHONE_HOSTS = set()                                       # the Tailscale address the phone uses, answered like our own
+
+
+def phone_hosts():
+    PHONE_HOSTS.clear()
+    PHONE_HOSTS.update(phone.hosts(db))
+
+
+def phone_start():
+    """At start: pick up (or point again) the Tailscale address, so a phone can open this copy."""
+    try:
+        phone.refresh(db, CONFIG['port'])
+    except Exception as e:
+        log('phone:', e)
+    phone_hosts()
+
+
+def keep_on():
+    """Basis stays running after its window closes: Server Mode on, or a home server's service."""
+    return SERVICE or servermode.on(db)
+
+
+def phone_state(local):
+    """The phone setup's view: Tailscale here and the phones on the account, the address, what the phone has done."""
+    s = phone.saved(db)
+    st = phone.status() if local or SERVICE else {}
+    subs = [{'id': r['id'], 'label': r['label'], 'ok': bool(r['last_ok']) or not r['last_error']} for r in db.q('SELECT id, label, last_ok, last_error FROM push_subs')]
+    served = [{'host': h, 'port': p} for h, p, lp in phone.served() if lp == CONFIG['port']] if (local or SERVICE) and st.get('installed') else []
+    return {'platform': phone.platform(), 'local': local, 'service': SERVICE, 'tailscale': st, 'links': phone.LINKS,
+            'address': s.get('url'), 'host': s.get('host'), 'served': served, 'seen': s.get('seen') or {},
+            'alerts': [x for x in subs if x['label'] in ('iPhone', 'iPad', 'Android')],
+            'servermode': servermode.status(db) if local and servermode.supported() else {'supported': False}}
+
+
+def phone_action(b, ua, local):
+    act = b.get('action')
+    if act == 'seen':                                     # the page, opened on the phone at its address
+        phone.seen(db, ua, bool(b.get('home_screen')))
+        return {'ok': True}
+    if not local:
+        raise ValueError('That only works on the computer Basis runs on.')
+    if act == 'serve':
+        r = phone.serve(CONFIG['port'])
+        if r.get('host'):
+            phone.remember(db, r)
+            phone_hosts()
+            db.log(f"Phone address set: {r['url']}")
+        return r
+    if act == 'forget':
+        phone.forget(db)
+        phone_hosts()
+        db.log('Phone address removed')
+        return {'ok': True}
+    if act == 'open':                                      # a Tailscale page in the computer's own browser
+        return open_link(b.get('url'))
+    raise ValueError('unknown action')
+
+
+def _when(t):
+    d = datetime.fromtimestamp(t)
+    return f"{d.strftime('%a')} {(d.hour + 11) % 12 + 1}:{d.minute:02d} {'AM' if d.hour < 12 else 'PM'}"
+
+
+def _span(sec):
+    h = sec / 3600
+    return f'{sec / 60:.0f} minutes' if h < 1 else f'{h:.1f} hours' if h < 24 else f'{h / 24:.1f} days'
+
+
+def computer_alert(title, body):
+    """To the phone only: the computer is going (or was) away, so the desktop window can't show it."""
+    if not {**ALERT_DEFAULTS, **(db.setting('alerts', {}) or {})}.get('computer', True):
+        return 0
+    try:
+        return push.deliver(db, {'title': title, 'body': body, 'url': '/', 'tag': 'computer'}, log=log)
+    except Exception as e:
+        log('computer alert:', e)
+        return 0
+
+
+COMPUTER = {
+    'shutdown': ('This computer is shutting down', 'Basis on your phone can’t load until the computer is back on and someone signs in. Basis tells you when it’s back.'),
+    'signout': ('You signed out of Windows', 'Basis stopped with it. Sign back in to start it again.'),
+    'sleep': ('This computer is going to sleep', 'Basis on your phone can’t load until it wakes up.'),
+    'battery': ('This computer is unplugged', 'It’s running on battery, and Server Mode only keeps it awake while plugged in.'),
+}
+
+
+def computer_event(kind):
+    """Windows told basis.pyw it is shutting down, signing out, going to sleep or running on battery."""
+    if kind not in COMPUTER and kind not in ('power', 'wake'):
+        raise ValueError('unknown event')
+    if kind in ('shutdown', 'signout', 'sleep'):
+        db.set_setting('stopped', {'why': kind, 'at': time.time()})
+    if kind in COMPUTER and keep_on() and (kind != 'battery' or servermode.on(db)):
+        title, body = COMPUTER[kind]
+        return {'sent': computer_alert(title, body)}
+    return {'sent': 0}
+
+
+def service_stop():
+    """A home server's service was told to stop (by systemd: the server shutting down, or someone stopping it)."""
+    import subprocess as sp
+    try:
+        going = sp.run(['systemctl', 'is-system-running'], capture_output=True, text=True, timeout=3).stdout.strip() == 'stopping'
+    except Exception:
+        going = False
+    db.set_setting('stopped', {'why': 'shutdown' if going else 'stop', 'at': time.time()})
+    computer_alert('This server is shutting down' if going else 'Basis stopped',
+                   'Basis on your phone can’t load until it’s back. Basis tells you when it is.' if going
+                   else 'Its service was stopped on the server. Start it again with: systemctl --user start basis')
+    sys.exit(0)
+
+
+def clock_watch():
+    """Every 30 seconds: note that Basis is up (the setting 'alive'), and notice a jump in the clock (the computer
+    slept). When Basis starts after a long gap that nobody chose (Quit Basis), or wakes, the phone hears it's back."""
+    prev = db.setting('alive')
+    stop = db.setting('stopped') or {}
+    last = time.time()
+    time.sleep(20)                                        # the network first
+    if prev and keep_on() and time.time() - prev > 600 and not (stop.get('why') == 'quit' and stop.get('at', 0) >= prev - 120):
+        why = {'shutdown': ' (the computer shut down)', 'sleep': ' (the computer slept)', 'signout': ' (you signed out)',
+               'stop': ' (the service was stopped)'}.get(stop.get('why')) if stop.get('at', 0) >= prev - 120 else ''
+        computer_alert('Basis is back on', f"It was off from {_when(prev)} to {_when(time.time())}, about {_span(time.time() - prev)}{why or ''}.")
+    while True:
+        now = time.time()
+        if now - last > 180 and keep_on():
+            computer_alert('Basis is back on', f"This computer was asleep from {_when(last)} to {_when(now)}, about {_span(now - last)}.")
+        if now - (STATE.get('alive_at') or 0) >= 60:
+            db.set_setting('alive', now)
+            STATE['alive_at'] = now
+        last = now
+        time.sleep(30)
 
 
 def roll_alert(r):
@@ -1442,7 +1579,7 @@ def first_run_state():
             'folder': paths.APP, 'data_folder': os.path.dirname(paths.DATA) if DESKTOP else ''}
 
 
-OPEN_HOSTS = ('snaptrade.com', 'github.com', 'claude.ai', 'claude.com', 'anthropic.com', 'connoraherne.com')
+OPEN_HOSTS = ('snaptrade.com', 'github.com', 'claude.ai', 'claude.com', 'anthropic.com', 'connoraherne.com', 'tailscale.com')
 
 
 def open_link(url):
@@ -1488,6 +1625,11 @@ class H(BaseHTTPRequestHandler):
         pass
 
     def _host_ok(self):
+        host = (self.headers.get('Host') or '').lower()
+        return host in CONFIG['hosts'] or host in PHONE_HOSTS
+
+    def _local(self):
+        """Asked on the computer Basis runs on, not from a phone through Tailscale (which also arrives from 127.0.0.1)."""
         return (self.headers.get('Host') or '').lower() in CONFIG['hosts']
 
     def _send(self, code, body, ctype='application/json', extra=None):
@@ -1573,6 +1715,15 @@ class H(BaseHTTPRequestHandler):
                 return self._send(200, wheel_trades())
             if p == '/api/theta':
                 return self._send(200, theta_state())
+            if p == '/api/phone':
+                return self._send(200, phone_state(self._local()))
+            if p == '/api/servermode':
+                return self._send(200, servermode.status(db))
+            if p == '/api/qr':
+                text = (qs.get('d') or '')[:400]
+                if not text:
+                    return self._err(400, 'nothing to draw')
+                return self._send(200, qr.svg(text), 'image/svg+xml', {'Cache-Control': 'private, max-age=3600'})
             if p == '/api/buyback':
                 return self._send(200, buyback_state(model(stale_ok=True)))
             if p == '/api/briefing':
@@ -1696,7 +1847,7 @@ class H(BaseHTTPRequestHandler):
             if p == '/api/status':
                 return self._send(200, {'app': 'basis', 'version': paths.version(), 'started': STATE['started'],
                                         'restarting': bool(STATE.get('restarting')), 'idle': round(time.time() - STATE['seen'], 1),
-                                        'closed': STATE.get('bye', 0) >= STATE['seen'],
+                                        'closed': STATE.get('bye', 0) >= STATE['seen'], 'keep_on': keep_on(),
                                         'sync': STATE['sync'], 'errors': STATE['errors'], 'session': market.session_now()})
             return self._err(404, 'not found')
         except ValueError as e:
@@ -1725,6 +1876,10 @@ class H(BaseHTTPRequestHandler):
                 bump()
                 return self._send(200, res)
             body = self._json(48_000_000 if p == '/api/agent' else 1_000_000)      # a chat message can carry images
+            if p in ('/api/servermode', '/api/computer', '/api/quit') and not self._local():
+                return self._err(403, 'That only works on the computer Basis runs on.')
+            if p == '/api/phone':
+                return self._send(200, phone_action(body, self.headers.get('User-Agent') or '', self._local()))
             res = post_action(p, body)
             if p != '/api/agent':
                 bump()
@@ -1752,8 +1907,11 @@ def slim(m):
     out['history'] = {**m['history'], 'accounts': [{k: v for k, v in a.items() if k != 'flow'} for a in m['history'].get('accounts') or ()]}
     today = date.today().isoformat()
     out['macro'] = [x for x in (db.setting('macro_auto', []) or []) if x['d'] >= today and x['label'] == 'FOMC decision'][:3]
-    out['app'] = {'mode': paths.MODE, 'version': paths.version(), 'ready': setup_done(), 'alerts': push.AVAILABLE,
-                  'phone_url': CONFIG.get('phone_url'), 'estimates': estimate.enabled(db)}
+    ph = phone.saved(db)
+    out['app'] = {'mode': paths.MODE, 'version': paths.version(), 'ready': setup_done(),
+                  'alerts': push.AVAILABLE and (not DESKTOP or bool(ph.get('host'))), 'phone_url': CONFIG.get('phone_url'),
+                  'estimates': estimate.enabled(db), 'platform': phone.platform(), 'service': SERVICE,
+                  'servermode': servermode.supported(), 'phone': ph.get('url')}
     # accounts SnapTrade is still gathering history for: their holdings show from today until it is done
     out['snap_loading'] = [r['name'] for r in db.q('SELECT name, id FROM accounts WHERE NOT hidden AND id IN (SELECT account_id FROM snap_accounts)')
                            if snaptrade.still_loading(db, r['id'])]
@@ -2140,7 +2298,7 @@ def post_action(p, b):
         return {'sent': n}
     if p == '/api/alerts':
         cur = {**ALERT_DEFAULTS, **(db.setting('alerts', {}) or {})}
-        for k in ('monday_menu', 'margin', 'called_away', 'weekly', 'news', 'bands', 'roll'):
+        for k in ('monday_menu', 'margin', 'called_away', 'weekly', 'news', 'bands', 'roll', 'computer'):
             if k in b:
                 cur[k] = bool(b[k])
         for k in ('margin_threshold', 'big_move_pct'):
@@ -2165,8 +2323,15 @@ def post_action(p, b):
     if p == '/api/quit':
         if not DESKTOP:
             raise ValueError('Only the desktop program quits this way.')
+        db.set_setting('stopped', {'why': 'quit', 'at': time.time()})
         threading.Timer(0.3, lambda: os._exit(0)).start()
         return {'ok': True}
+    if p == '/api/servermode':
+        r = servermode.turn_on(db) if b.get('on') else servermode.turn_off(db)
+        db.log('Server Mode ' + ('declined at the Windows prompt' if r.get('declined') else 'turned ' + ('on' if b.get('on') else 'off')))
+        return r
+    if p == '/api/computer':
+        return computer_event(str(b.get('event') or ''))
     if p == '/api/update':
         cfg = db.setting('update', {}) or {}
         if 'check' in b:
@@ -2374,6 +2539,12 @@ def main():
     if not DESKTOP:
         reconcile_new()                                   # only marks what an older copy already had as done
     threading.Thread(target=worker, daemon=True).start()
+    if DESKTOP:
+        threading.Thread(target=phone_start, daemon=True).start()
+    threading.Thread(target=clock_watch, daemon=True).start()
+    if SERVICE:
+        import signal
+        signal.signal(signal.SIGTERM, lambda *a: service_stop())
     servers = []
     for host in CONFIG['binds']:
         srv = ThreadingHTTPServer((host, CONFIG['port']), H)

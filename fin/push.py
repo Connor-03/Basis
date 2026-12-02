@@ -1,10 +1,12 @@
 """Web push for the Home Screen app: alerts for the Monday options menu, a thin margin cushion and big daily moves.
 
-The desktop program has no push service: with desktop notifications on (Data and settings, or the bell at the top),
-each alert also goes into desk_notes, and the open Basis window shows it as a system notification (desk_since).
+On the desktop, with notifications on (Data and settings, or the bell at the top), each alert also goes into
+desk_notes, and the open Basis window shows it as a system notification (desk_since). A phone gets them by push once
+Basis on your phone is set up (fin/phone.py).
 
-The VAPID signing and aes128gcm encryption are the same code as ~/calendar/push.py (RFC 8292 / RFC 8291 on the
-cryptography package), with this app's own key in data/vapid.json (600) and subscriptions in the push_subs table.
+The VAPID signing and aes128gcm encryption follow RFC 8292 / RFC 8291, on the cryptography package when it is installed
+and on fin/p256.py otherwise, with this app's own key in data/vapid.json (600) and subscriptions in the push_subs table.
+Phones reach a desktop copy over Tailscale's https address (fin/phone.py).
 """
 import base64
 import json
@@ -19,15 +21,18 @@ from datetime import datetime
 
 from . import paths
 
-try:                                              # phone alerts are for a copy served over https from a home server;
-    from cryptography.hazmat.primitives import hashes, serialization           # the desktop program ships without
-    from cryptography.hazmat.primitives.asymmetric import ec                    # this package and simply has none
+try:                                              # the cryptography package when it is there, else the plain
+    from cryptography.hazmat.primitives import hashes, serialization           # Python in fin/p256.py (the desktop
+    from cryptography.hazmat.primitives.asymmetric import ec                    # program and most home servers)
     from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
     from cryptography.hazmat.primitives.ciphers.aead import AESGCM
     from cryptography.hazmat.primitives.kdf.hkdf import HKDF
-    AVAILABLE = paths.MODE == 'server'
+    LIB = True
 except ImportError:
-    AVAILABLE = False
+    LIB = False
+from . import p256
+
+AVAILABLE = True
 
 DATA = paths.DATA
 KEY_PATH = os.path.join(DATA, 'vapid.json')
@@ -49,7 +54,13 @@ def unb64u(s):
 
 
 def _point(pub):
+    if not LIB:
+        return p256.encode(pub)
     return pub.public_bytes(serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint)
+
+
+def _pub(key):
+    return p256.mul(key) if not LIB else key.public_key()
 
 
 # ----------------------------------------------------------------------------- keys and signing
@@ -60,20 +71,25 @@ def vapid_key():
         if _key is None:
             if os.path.exists(KEY_PATH):
                 with open(KEY_PATH) as f:
-                    _key = serialization.load_pem_private_key(json.load(f)["private_pem"].encode(), None)
+                    pem = json.load(f)["private_pem"]
+                _key = serialization.load_pem_private_key(pem.encode(), None) if LIB else p256.from_pem(pem)
             else:
-                key = ec.generate_private_key(ec.SECP256R1())
-                pem = key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
-                                        serialization.NoEncryption()).decode()
+                if LIB:
+                    key = ec.generate_private_key(ec.SECP256R1())
+                    pem = key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                            serialization.NoEncryption()).decode()
+                else:
+                    key = p256.new_key()[0]
+                    pem = p256.to_pem(key)
                 fd = os.open(KEY_PATH, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
                 with os.fdopen(fd, "w") as f:
-                    json.dump({"private_pem": pem, "public": b64u(_point(key.public_key()))}, f)
+                    json.dump({"private_pem": pem, "public": b64u(_point(_pub(key)))}, f)
                 _key = key
         return _key
 
 
 def public_key():
-    return b64u(_point(vapid_key().public_key()))
+    return b64u(_point(_pub(vapid_key())))
 
 
 def vapid_header(endpoint):
@@ -85,7 +101,10 @@ def vapid_header(endpoint):
         enc = lambda d: b64u(json.dumps(d, separators=(",", ":")).encode())
         signing = enc({"typ": "JWT", "alg": "ES256"}) + "." + enc(
             {"aud": aud, "exp": exp, "sub": SUBJECT})
-        r, s = decode_dss_signature(vapid_key().sign(signing.encode(), ec.ECDSA(hashes.SHA256())))
+        if LIB:
+            r, s = decode_dss_signature(vapid_key().sign(signing.encode(), ec.ECDSA(hashes.SHA256())))
+        else:
+            r, s = p256.sign(vapid_key(), signing.encode())
         token = signing + "." + b64u(r.to_bytes(32, "big") + s.to_bytes(32, "big"))
         _jwts[aud] = (token, exp)
     return f"vapid t={token}, k={public_key()}"
@@ -94,15 +113,23 @@ def vapid_header(endpoint):
 def encrypt(plaintext, p256dh, auth):
     """RFC 8291 aes128gcm body for one browser subscription (a single record)."""
     ua_pub = unb64u(p256dh)
-    ua_key = ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), ua_pub)
-    eph = ec.generate_private_key(ec.SECP256R1())
-    as_pub = _point(eph.public_key())
-    ikm = HKDF(hashes.SHA256(), 32, unb64u(auth), b"WebPush: info\x00" + ua_pub + as_pub).derive(
-        eph.exchange(ec.ECDH(), ua_key))
     salt = os.urandom(16)
-    cek = HKDF(hashes.SHA256(), 16, salt, b"Content-Encoding: aes128gcm\x00").derive(ikm)
-    nonce = HKDF(hashes.SHA256(), 12, salt, b"Content-Encoding: nonce\x00").derive(ikm)
-    ct = AESGCM(cek).encrypt(nonce, plaintext + b"\x02", None)
+    if LIB:
+        ua_key = ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), ua_pub)
+        eph = ec.generate_private_key(ec.SECP256R1())
+        as_pub = _point(eph.public_key())
+        ikm = HKDF(hashes.SHA256(), 32, unb64u(auth), b"WebPush: info\x00" + ua_pub + as_pub).derive(
+            eph.exchange(ec.ECDH(), ua_key))
+        cek = HKDF(hashes.SHA256(), 16, salt, b"Content-Encoding: aes128gcm\x00").derive(ikm)
+        nonce = HKDF(hashes.SHA256(), 12, salt, b"Content-Encoding: nonce\x00").derive(ikm)
+        ct = AESGCM(cek).encrypt(nonce, plaintext + b"\x02", None)
+    else:
+        d, eph_pub = p256.new_key()
+        as_pub = p256.encode(eph_pub)
+        ikm = p256.hkdf(unb64u(auth), p256.ecdh(d, p256.decode(ua_pub)), b"WebPush: info\x00" + ua_pub + as_pub, 32)
+        cek = p256.hkdf(salt, ikm, b"Content-Encoding: aes128gcm\x00", 16)
+        nonce = p256.hkdf(salt, ikm, b"Content-Encoding: nonce\x00", 12)
+        ct = p256.aes_gcm(cek, nonce, plaintext + b"\x02")
     return salt + struct.pack("!IB", 4096, len(as_pub)) + as_pub + ct
 
 

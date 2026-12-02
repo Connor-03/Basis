@@ -8,12 +8,24 @@
 //   act    'notify' turns on desktop notifications from the window itself
 //   site   an outside page, shown as a second, quieter link
 //   need   only for some: 'sells_options', 'margin' (a margin account), 'us' (country United States), 'notify'
-//          (the browser can show notifications)
+//          (the browser can show notifications), 'desktop' (the program, not a server copy), 'servermode' (Windows)
 // small: one-line changes listed at the bottom, no buttons.
 export const NOTES = {
   '1.0.8': {
     from: '1.0.7',
     groups: [
+      {
+        title: 'On your phone',
+        items: [
+          { title: 'Basis on your phone', card: 'Basis on your phone', label: 'Set it up', need: 'desktop',
+            text: 'Put Basis on your phone’s Home Screen like an app, with alerts. Basis walks you through it one step at a time, with codes to scan, using Tailscale, a free app that links your own devices privately.' },
+          { title: 'Basis Server Mode', card: 'Basis Server Mode', label: 'Check out Server Mode', need: 'servermode',
+            text: 'Keeps this computer awake and Basis running for your phone, and tells your phone when the computer shuts down, sleeps or gets unplugged, and when Basis is back.' },
+          { title: 'Basis for home servers', card: 'Basis on your phone', label: 'Check it out', need: 'desktop',
+            site: ['github.com/Connor-03/Basis', 'https://github.com/Connor-03/Basis#basis-for-home-servers'],
+            text: 'A download for a Linux computer that’s always on, like a home server or a Raspberry Pi: one command installs it, runs it day and night and gives your phone its address.' },
+        ],
+      },
       {
         title: 'Covered calls',
         items: [

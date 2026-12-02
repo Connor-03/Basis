@@ -39,6 +39,40 @@ Nothing else to install: Python is bundled, and the program uses only its standa
 To remove it, uninstall Basis from Windows Settings. Your data stays in `%LOCALAPPDATA%\Basis` until you delete that
 folder yourself.
 
+## Basis on your phone
+
+Basis can go on your phone's Home Screen like an app, with alerts. Your phone doesn't run Basis: it opens the copy on
+your computer through [Tailscale](https://tailscale.com), a free app that links your own devices to each other
+privately. Only devices signed in to your Tailscale can open it, and nothing passes through anyone else. In Basis, go
+to Data and settings, Basis on your phone, and click Set it up: it walks you through each step, with codes to scan with
+your phone's camera, and checks off each one as you finish it.
+
+The computer has to stay on. On Windows, **Basis Server Mode** (in the same place) keeps it awake while it's plugged
+in, stops Windows Update from restarting it on its own while you're signed in (Windows Pro; Windows Home may still
+restart for an update), starts Basis when you sign in, and keeps Basis running after you close its window. Your phone
+gets an alert when the computer shuts down, goes to sleep or gets unplugged, and again when Basis is back. Turning it
+on asks Windows for permission once; turning it off puts every setting back the way it was.
+
+## Basis for home servers
+
+The best way to use Basis on your phone is to run it on a computer that's always on: a home server, a Raspberry Pi or
+an old laptop running Linux. Basis then runs day and night, starts when the computer does, and your phone can always
+open it.
+
+```
+curl -LO https://github.com/Connor-03/Basis/releases/latest/download/Basis-Linux.tar.gz
+tar xzf Basis-Linux.tar.gz
+cd basis && ./install.sh
+```
+
+Run it as your normal user (it asks for sudo when Tailscale needs it). It needs Python 3.11 or newer. It puts the
+program in `~/.local/share/basis/app` and your data beside it, runs Basis as a systemd user service that starts at
+boot (or from cron where there is no systemd), installs Tailscale with Tailscale's own installer if you say yes, gives
+Basis a private https address, and prints it with a QR code. Open the address on any device signed in to your
+Tailscale: the first time, Basis walks you through your SnapTrade key and brokerage. Updates come through the Update
+button as on Windows, or run a newer `install.sh`. `./install.sh --uninstall` removes the program (your data stays
+unless you add `--purge`). Your phone hears when the server shuts down and when Basis is back.
+
 ## What you need
 
 - **A SnapTrade Personal key** (free, up to 20 brokerage connections). In the

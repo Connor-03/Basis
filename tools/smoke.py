@@ -17,6 +17,7 @@ import tempfile
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -40,7 +41,7 @@ def call(path, body=None, host=None, plain=False, timeout=30):
     """(status, json) from the program. plain=True leaves out the header every write needs."""
     headers = {'Host': host or f'127.0.0.1:{APP}'}
     if not plain:
-        headers.update({'X-Requested-With': 'finance', 'Origin': f'http://127.0.0.1:{APP}'})
+        headers.update({'X-Requested-With': 'finance', 'Origin': f"http://{host or f'127.0.0.1:{APP}'}"})
     data = None
     if body is not None:
         data = json.dumps(body).encode()
@@ -623,6 +624,82 @@ def theta_math():
        'a thin market ends the window the day before expiry, a fair one at 2 PM on the day, and on the day itself whatever is left')
 
 
+def phone_math():
+    """Basis on a phone, offline: the plain-Python push crypto against the published test vectors and a push a phone
+    can open; QR codes; the phone setup against the stand-in Tailscale (tools/mock_tailscale.py); Server Mode's
+    administrator script."""
+    import tempfile
+    from fin import db as fdb, p256, phone, push, qr, servermode
+    d = 0xC9AFA9D845BA75166B5C215767B1D6934E50C3DB36E89B127B8A622B120F6721
+    r, s = p256.sign(d, b'sample')
+    ok((r, s) == (0xEFD48B2AACB6A8FD1140DD9CD45E81D69D2C877B56AAF991C34D0EA84EAF3716, 0xF7CB1C942D657C41D436C7A1B6E29F65F3E900DBB9AFF4064DC4AB2F843ACDA8)
+       and p256.verify(p256.mul(d), b'sample', r, s) and not p256.verify(p256.mul(d), b'samples', r, s),
+       'ECDSA P-256 signs the RFC 6979 test message exactly, and checks it')
+    k, iv = bytes.fromhex('feffe9928665731c6d6a8f9467308308'), bytes.fromhex('cafebabefacedbaddecaf888')
+    pt = bytes.fromhex('d9313225f88406e5a55909c5aff5269a86a7a9531534f7da2e4c303d8a318a721c3c0c95956809532fcf0e2449a6b525b16aedf5aa0de657ba637b39')
+    out = p256.aes_gcm(k, iv, pt, bytes.fromhex('feedfacedeadbeeffeedfacedeadbeefabaddad2'))
+    ok(out[-16:].hex() == '5bc94fbc3221a5db94fae95ae7121a47' and out[:4].hex() == '42831ec2', 'AES-128-GCM matches the published test case')
+    dd = p256.new_key()[0]
+    ok(p256.from_pem(p256.to_pem(dd)) == dd, 'a key survives its PEM file')
+    # a push sealed without the cryptography package, opened the way a phone does
+    folder = tempfile.mkdtemp(prefix='basis-phone-')
+    was = (push.LIB, push.KEY_PATH, push._key)
+    push.LIB, push.KEY_PATH, push._key = False, os.path.join(folder, 'vapid.json'), None
+    try:
+        ua_d, ua_pub = p256.new_key()
+        auth = os.urandom(16)
+        body = push.encrypt(b'{"title":"Hi"}', push.b64u(p256.encode(ua_pub)), push.b64u(auth))
+        salt, n = body[:16], body[20]
+        as_pub, ct = body[21:21 + n], body[21 + n:]
+        ikm = p256.hkdf(auth, p256.ecdh(ua_d, p256.decode(as_pub)), b'WebPush: info\x00' + p256.encode(ua_pub) + as_pub, 32)
+        cek, nonce = p256.hkdf(salt, ikm, b'Content-Encoding: aes128gcm\x00', 16), p256.hkdf(salt, ikm, b'Content-Encoding: nonce\x00', 12)
+        ok(p256.aes_gcm(cek, nonce, b'{"title":"Hi"}\x02') == ct, 'a push sealed in plain Python opens on the phone side')
+        tok = push.vapid_header('https://web.push.apple.com/x').split('t=')[1].split(',')[0]
+        sig = push.unb64u(tok.rsplit('.', 1)[1])
+        ok(p256.verify(p256.decode(push.unb64u(push.public_key())), tok.rsplit('.', 1)[0].encode(), int.from_bytes(sig[:32], 'big'), int.from_bytes(sig[32:], 'big')),
+           "its VAPID token is signed with the program's own key")
+    finally:
+        push.LIB, push.KEY_PATH, push._key = was
+    m = qr.matrix('https://test-pc.tail1234.ts.net/')
+    ok(len(m) == 29 and all(len(row) == 29 for row in m) and qr.svg('x').startswith('<svg'), 'a QR code for the address (version 3, 29 squares a side)')
+    # the phone setup against the stand-in Tailscale
+    state = os.path.join(folder, 'ts.json')
+    os.environ.update(BASIS_TAILSCALE=os.path.join(ROOT, 'tools', 'mock_tailscale.py'), BASIS_TAILSCALE_STATE=state)
+    try:
+        with open(state, 'w') as f:
+            json.dump({}, f)
+        st = phone.status()
+        ok(st['installed'] and not st['running'] and st['login'], 'Tailscale found, not signed in, with its sign-in link')
+        ok('error' in phone.serve(8440), 'no address before signing in')
+        with open(state, 'w') as f:
+            json.dump({'running': True, 'phones': [['iphone', 'iOS', True], ['old-pixel', 'android', False]]}, f)
+        st = phone.status()
+        ok(st['running'] and [p['os'] for p in st['phones']] == ['iPhone', 'Android'] and st['phones'][0]['online'], 'signed in; the iPhone is online, the Android not')
+        ok(phone.serve(8440).get('enable', '').startswith('https://login.tailscale.com/'), "serving not switched on yet: Tailscale's link to switch it on")
+        with open(state, 'w') as f:
+            json.dump({'running': True, 'serve_enabled': True, 'served': {'443': 9999}}, f)
+        r = phone.serve(8440)
+        ok(r.get('url') == 'https://test-pc.tail1234.ts.net:8443/' and ('test-pc.tail1234.ts.net', 8443, 8440) in phone.served(),
+           'another site already has 443, so Basis gets 8443')
+        dbx = fdb.DB(os.path.join(folder, 'p.db'))
+        phone.remember(dbx, r)
+        ok(phone.hosts(dbx) == {'test-pc.tail1234.ts.net', 'test-pc.tail1234.ts.net:8443'}, 'its host names are answered')
+        ok(phone.refresh(dbx, 8441)['port'] == 8443 and ('test-pc.tail1234.ts.net', 8443, 8441) in phone.served(),
+           'Basis came up on another port: the address is pointed at it again')
+        phone.seen(dbx, 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)', True)
+        sn = phone.saved(dbx)['seen']
+        ok(sn['device'] == 'iPhone' and sn['home'] and sn['browser'], 'the phone opening it from its Home Screen is noted')
+    finally:
+        os.environ.pop('BASIS_TAILSCALE', None)
+        os.environ.pop('BASIS_TAILSCALE_STATE', None)
+    sc = servermode.script({'sleep': 0, 'hibernate': 0, 'lid': 0}, 1)
+    ok('STANDBYIDLE 0' in sc and 'LIDACTION 0' in sc and 'NoAutoRebootWithLoggedOnUsers /t REG_DWORD /d 1' in sc and '/setactive SCHEME_CURRENT' in sc,
+       "Server Mode's administrator script: never sleep or hibernate, lid does nothing, no update restarts")
+    back = servermode.script({'sleep': 1800, 'hibernate': None, 'lid': 1}, None)
+    ok('STANDBYIDLE 1800' in back and 'HIBERNATEIDLE' not in back and 'reg delete' in back, 'turning it off puts back only what it read before')
+    shutil.rmtree(folder, ignore_errors=True)
+
+
 def tax_math():
     """The tax center, offline: a made-up year with every kind of item, checked against the return worked by hand."""
     import tempfile
@@ -897,6 +974,7 @@ def main():
     desk_notes_math()
     buyback_math()
     theta_math()
+    phone_math()
     tax_math()
     briefing_math()
     sellfirst_math()
@@ -911,7 +989,9 @@ def main():
     tmp = tempfile.mkdtemp(prefix='basis-smoke-')
     app = os.path.join(tmp, 'app')
     shutil.copytree(stage, app)
+    ts_state = os.path.join(tmp, 'tailscale.json')
     env = dict(os.environ, FIN_MODE='desktop', FIN_DATA=os.path.join(tmp, 'data'), FIN_BACKUPS=os.path.join(tmp, 'backups'),
+               BASIS_TAILSCALE=os.path.join(ROOT, 'tools', 'mock_tailscale.py'), BASIS_TAILSCALE_STATE=ts_state,
                FIN_LOGS=os.path.join(tmp, 'logs'), SNAPTRADE_BASE=f'http://127.0.0.1:{MOCK}', BASIS_TEST='1',
                BASIS_UPDATE_API=f'http://127.0.0.1:{GH}/latest')
     env.pop('FIN_CONFIG', None)
@@ -925,6 +1005,10 @@ def main():
         ok(bool(st), f"started, version {st and st.get('version')}")
         if not st:
             return
+        ok(st.get('keep_on') is False, 'without Server Mode, closing the window would stop Basis')
+        if WIN:                                          # the hidden window that hears shutdown, sleep and power changes
+            seen = wait(lambda: 'watching for shutdown' in open(os.path.join(tmp, 'logs', 'basis.log'), encoding='utf-8', errors='replace').read(), 20, 'the shutdown watcher')
+            ok(bool(seen), 'the launcher listens for Windows shutting down, sleeping and changing power')
         # what any page on the internet could try
         ok(call('/api/model', host='evil.example')[0] == 421, 'a request under another host name is refused')
         ok(call('/api/snaptrade/keys', {'client_id': 'x', 'consumer_key': 'y'}, plain=True)[0] == 403, 'a write without the app header is refused')
@@ -995,6 +1079,23 @@ def main():
             call('/api/week-seen', {'week': pk['week']})
             ok(call('/api/week-peek', timeout=60)[1].get('show') is False, 'and is gone once seen')
         ok(call('/api/congress', timeout=60)[0] == 200, '/api/congress answers')
+        # Basis on a phone, through the stand-in Tailscale: the address, Basis answering at it, what only this computer may do
+        code, ph = call('/api/phone', timeout=60)
+        ok(code == 200 and ph['local'] and ph['tailscale'].get('installed') and not ph['tailscale'].get('running'), 'the phone setup finds Tailscale, not signed in yet')
+        with open(ts_state, 'w') as f:
+            json.dump({'running': True, 'serve_enabled': True, 'phones': [['iphone', 'iOS', True]]}, f)
+        r = call('/api/phone', {'action': 'serve'}, timeout=60)[1]
+        ok(r.get('url') == 'https://test-pc.tail1234.ts.net/', f"Basis gets its private address ({r.get('url') or r.get('error')})")
+        ph_host = 'test-pc.tail1234.ts.net'
+        ok(call('/api/status', host=ph_host)[0] == 200 and call('/api/model', host=ph_host, timeout=90)[0] == 200, 'Basis answers at its Tailscale address')
+        ok(call('/api/quit', {}, host=ph_host)[0] == 403 and call('/api/servermode', {'on': True}, host=ph_host)[0] == 403,
+           'a phone cannot quit Basis or change Server Mode')
+        ok(call('/api/computer', {'event': 'shutdown'})[1] == {'sent': 0}, 'a shutdown is noted (no phone to tell here)')
+        code, svg = call('/api/qr?d=' + urllib.parse.quote('https://test-pc.tail1234.ts.net/'))
+        ok(code == 200 and isinstance(svg, bytes) and svg.startswith(b'<svg'), 'the QR code for the address is drawn')
+        code, smd = call('/api/servermode', timeout=60)
+        ok(code == 200 and smd.get('supported') is WIN and (not WIN or isinstance(smd.get('sleep'), int)),
+           f"Server Mode reads this computer's power settings ({smd.get('sleep')} seconds to sleep)" if WIN else 'Server Mode is for Windows only')
         code, st = call('/api/stock?s=VOO', timeout=120)
         ok(code == 200 and st.get('symbol') == 'VOO' and st.get('performance'), 'a stock analysis is pulled from Yahoo')
         wr = wait(lambda: call('/api/model', timeout=90)[1].get('wealth_rank'), 60, 'the wealth rank')
@@ -1018,7 +1119,11 @@ def main():
         code, w = call('/api/wheel', timeout=90)
         ok(code == 200 and isinstance(w.get('trades'), list) and 'closed' in w, f"wheel trades are worked out ({len(w.get('trades') or [])})")
         ok(call('/api/sells-options', {'on': True})[0] == 200 and call('/api/model', timeout=90)[1]['sells_options'], 'selling options switches on')
-        ok(call('/api/sells-options', {'on': False})[0] == 200 and not call('/api/model', timeout=90)[1]['sells_options'], 'and back off')
+        t0 = time.time()
+        off = call('/api/sells-options', {'on': False}, timeout=90)
+        mo = call('/api/model', timeout=90)
+        ok(off[0] == 200 and mo[0] == 200 and not mo[1].get('sells_options'),
+           f"and back off ({off[0]}, model {mo[0]} says {mo[1].get('sells_options') if isinstance(mo[1], dict) else '?'}, {time.time() - t0:.1f}s)")
         # an update, with a file the user changed
         with open(os.path.join(app, 'README.md'), 'a', encoding='utf-8') as f:
             f.write('\nmy own note\n')

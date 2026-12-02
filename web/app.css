@@ -1371,3 +1371,50 @@ a.btn { text-decoration: none; }
 .mstep b { font-size: 14px; color: var(--text); }
 .mstep p { margin: 3px 0 8px; color: var(--body); font-size: 13px; line-height: 1.5; }
 .macct { display: flex; flex-wrap: wrap; gap: 6px 16px; font-size: 13.5px; }
+
+/* Basis on your phone: the walk-through (app.js phoneSetup), its settings card and Server Mode's */
+.ps-modal { width: min(640px, calc(100vw - 32px)); padding: 20px 24px 18px; }
+.ps-modal h2 { margin: 6px 0 10px; font-size: 21px; }
+.psprog { display: flex; align-items: center; gap: 12px; font-size: 12px; color: var(--dim); }
+.psbar { flex: 1; height: 4px; border-radius: 2px; background: var(--line); overflow: hidden; }
+.psbar i { display: block; height: 100%; background: var(--accent); border-radius: 2px; }
+.pslead { margin: 0 0 12px; font-size: 15px; line-height: 1.55; color: var(--text); }
+.psbox { border: 1px solid var(--line); background: var(--card); border-radius: 12px; padding: 12px 16px; margin: 12px 0 0; }
+.psbox h3 { margin: 0 0 6px; font-size: 14px; }
+.psbox p, .psbox li { font-size: 13.5px; line-height: 1.55; color: var(--body); }
+.psbox p { margin: 0 0 8px; }
+.psbox ul { margin: 0; padding-left: 18px; }
+.psnote { font-size: 13px; line-height: 1.5; margin: 12px 0 0; }
+.pssteps { margin: 12px 0 0; padding: 0; list-style: none; counter-reset: ps; display: grid; gap: 10px; }
+.pssteps li { counter-increment: ps; position: relative; padding-left: 36px; font-size: 14px; line-height: 1.55; color: var(--body); min-height: 26px; }
+.pssteps li::before { content: counter(ps); position: absolute; left: 0; top: 0; width: 26px; height: 26px; border-radius: 50%; background: var(--accent-soft); color: var(--accent-hi); font: 600 13px/26px var(--mono); text-align: center; }
+.pssteps li .btn { margin-left: 4px; vertical-align: middle; }
+.psqrs { display: flex; gap: 20px; justify-content: center; flex-wrap: wrap; margin: 4px 0 6px; }
+.psqrs figure { margin: 0; text-align: center; }
+.psqrs figcaption { margin-top: 6px; font-size: 13px; font-weight: 600; color: var(--text); }
+.psqrs.one figcaption { font: 500 12.5px var(--mono); color: var(--dim); word-break: break-all; max-width: 320px; }
+img.qr { display: block; border-radius: 8px; background: #fff; image-rendering: pixelated; }
+.pslive { margin-top: 14px; }
+.pslive:empty, .pslive2:empty { display: none; }
+.pslive2 { margin-top: 12px; }
+.psok, .pswait, .psbad { display: flex; align-items: flex-start; gap: 10px; font-size: 14px; line-height: 1.45; padding: 8px 0; }
+.psok { color: var(--up); }
+.psok .ci { flex: none; width: 18px; height: 18px; stroke: currentColor; fill: none; stroke-width: 2.4; margin-top: 1px; }
+.pswait { color: var(--dim); }
+.psbad { color: var(--warn); }
+.psdot { flex: none; width: 8px; height: 8px; margin: 6px 5px 0; border-radius: 50%; background: var(--faint); }
+.pslive .pswait .psdot { background: var(--accent-hi); animation: pspulse 1.4s ease-in-out infinite; }
+@keyframes pspulse { 50% { opacity: .3; } }
+@media (prefers-reduced-motion: reduce) { .pslive .pswait .psdot { animation: none; } }
+.psfoot { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--line-soft); }
+.psright { display: flex; align-items: center; gap: 14px; }
+.psright .linkish { font-size: 12.5px; color: var(--dim); }
+.pssw { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-top: 10px; }
+.psaddr { display: flex; gap: 16px; align-items: center; margin: 4px 0 6px; }
+.psaddr b { font-size: 14px; word-break: break-all; }
+.pslist { margin-top: 8px; border-top: 1px solid var(--line-soft); }
+.pslist > div { border-bottom: 1px solid var(--line-soft); font-size: 13.5px; padding: 7px 0; }
+.pslist .psok { color: var(--body); }
+.pslist .psok .ci { color: var(--up); }
+@media (max-width: 600px) { .psaddr { flex-direction: column; align-items: flex-start; } .ps-modal { padding: 16px 16px 14px; } }
+

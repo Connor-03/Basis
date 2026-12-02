@@ -1,6 +1,7 @@
 """Builds what a release ships, into dist/:
 
     basis-<version>-app.zip    the program's files with MANIFEST.json (what the in-app updater downloads)
+    Basis-Linux.tar.gz         Basis for home servers: basis/install.sh (packaging/linux) and the same files in basis/app
     SHA256SUMS.txt             checksums of everything in dist/
     stage/app/                 the same files laid out for the installer (packaging/windows/basis.iss)
     stage/python/              with --python: the Windows embeddable Python the installer bundles
@@ -15,6 +16,7 @@ import json
 import os
 import shutil
 import sys
+import tarfile
 import urllib.request
 import zipfile
 
@@ -67,6 +69,7 @@ def main():
             os.makedirs(os.path.dirname(dst), exist_ok=True)
             with open(dst, 'wb') as f:
                 f.write(data)
+    linux(blobs)
     if '--python' in sys.argv:
         pv = sys.argv[sys.argv.index('--python') + 1]
         url = f'https://www.python.org/ftp/python/{pv}/python-{pv}-embed-amd64.zip'
@@ -77,6 +80,20 @@ def main():
         print('python', pv, len(os.listdir(pdir)), 'files, sha256', sha(raw))
     print(name, len(manifest['files']), 'files')
     return version
+
+
+def linux(blobs):
+    """The home server download: install.sh beside the program in app/, owned by nobody in particular."""
+    def add(tar, name, data, mode):
+        info = tarfile.TarInfo('basis/' + name)
+        info.size, info.mode, info.mtime, info.uname, info.gname = len(data), mode, 1767225600, '', ''
+        tar.addfile(info, io.BytesIO(data))
+    with open(os.path.join(ROOT, 'packaging', 'linux', 'install.sh'), 'rb') as f:
+        script = f.read().replace(b'\r\n', b'\n')
+    with tarfile.open(os.path.join(DIST, 'Basis-Linux.tar.gz'), 'w:gz', format=tarfile.PAX_FORMAT) as tar:
+        add(tar, 'install.sh', script, 0o755)
+        for rel, data in sorted(blobs.items()):
+            add(tar, 'app/' + rel, data, 0o644)
 
 
 def sums():

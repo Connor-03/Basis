@@ -1,7 +1,8 @@
 name: build
 
-# Every push: test on Linux and Windows, build the Windows installer, install it on a real Windows desktop and check it.
-# A tag like v1.2.3 also publishes a release with the installer, the update package and their checksums.
+# Every push: test on Linux and Windows, install the home server download on Linux, build the Windows installer, install
+# it on a real Windows desktop and check it. A tag like v1.2.3 also publishes a release with the installer, the home
+# server download, the update package and their checksums.
 on:
   push:
     branches: [main]
@@ -21,6 +22,17 @@ jobs:
           python-version: '3.12'
       - name: End-to-end test
         run: python -B -X utf8 tools/smoke.py
+      - name: Install and remove the home server download
+        env:
+          BASIS_NO_TAILSCALE: '1'
+          BASIS_NO_SERVICE: '1'
+          BASIS_PORT: '8470'
+        run: |
+          python -B tools/build_release.py
+          mkdir -p "$RUNNER_TEMP/dl" && tar xzf dist/Basis-Linux.tar.gz -C "$RUNNER_TEMP/dl"
+          HOME="$RUNNER_TEMP/home" "$RUNNER_TEMP/dl/basis/install.sh" </dev/null
+          curl -fsS -H 'Host: 127.0.0.1:8470' http://127.0.0.1:8470/api/status
+          HOME="$RUNNER_TEMP/home" "$RUNNER_TEMP/dl/basis/install.sh" --uninstall --purge </dev/null
 
   windows:
     runs-on: windows-latest
@@ -54,6 +66,7 @@ jobs:
           path: |
             dist/Basis-Setup.exe
             dist/basis-*-app.zip
+            dist/Basis-Linux.tar.gz
             dist/SHA256SUMS.txt
             dist/shots/
       - name: Publish the release
@@ -65,4 +78,4 @@ jobs:
           $v = (Get-Content VERSION).Trim()
           if ("v$v" -ne $env:GITHUB_REF_NAME) { throw "the tag $env:GITHUB_REF_NAME does not match VERSION $v" }
           python -B -X utf8 tools/release_notes.py $v > notes.md
-          gh release create $env:GITHUB_REF_NAME dist/Basis-Setup.exe "dist/basis-$v-app.zip" dist/SHA256SUMS.txt --title "Basis $v" --notes-file notes.md
+          gh release create $env:GITHUB_REF_NAME dist/Basis-Setup.exe "dist/basis-$v-app.zip" dist/Basis-Linux.tar.gz dist/SHA256SUMS.txt --title "Basis $v" --notes-file notes.md

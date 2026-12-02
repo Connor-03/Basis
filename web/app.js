@@ -113,6 +113,12 @@
     try {
       ST.model = await api('/api/model' + (force ? '?force=1' : ''));
       ST.error = null;
+      // opened on a phone at the Tailscale address: the phone setup ticks this off (fin/phone.py seen)
+      if (!ST.seenSent && !/^(127\.0\.0\.1|localhost)$/.test(location.hostname) && (ST.model.app || {}).mode === 'desktop') {
+        ST.seenSent = true;
+        const home = window.matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+        api('/api/phone', { json: { action: 'seen', home_screen: home } }).catch(() => null);
+      }
     } catch (e) { ST.error = e.message; }
     syncInfo();
   }
@@ -3763,7 +3769,8 @@
     if (!n) return false;
     const m = ST.model || {};
     const fits = (it) => !it.need || (it.need === 'sells_options' ? m.sells_options : it.need === 'margin' ? (m.margin || []).length
-      : it.need === 'us' ? (m.country || 'US') === 'US' : it.need === 'notify' ? canNotify() : true);
+      : it.need === 'us' ? (m.country || 'US') === 'US' : it.need === 'notify' ? canNotify()
+        : it.need === 'desktop' ? (m.app || {}).mode === 'desktop' : it.need === 'servermode' ? !!(m.app || {}).servermode : true);
     const groups = n.groups.map((g) => ({ ...g, items: g.items.filter(fits) })).filter((g) => g.items.length);
     const count = groups.reduce((s, g) => s + g.items.length, 0);
     const prev = document.activeElement;
@@ -4818,6 +4825,8 @@
       h('li', { text: 'Android: in Chrome, open the menu, then Add to Home screen.' }),
       h('li', { text: 'It opens full screen, like an app.' }))) : null;
     const notif = card('Phone alerts', h('div', { class: 'loading', text: 'Loading' }));
+    const onPhone = m.app && m.app.mode === 'desktop' ? h('div', { class: 'card' }, h('div', { class: 'loading', text: 'Loading' })) : null;
+    const smBox = m.app && m.app.servermode ? h('div', { class: 'card' }, h('div', { class: 'loading', text: 'Loading' })) : null;
     const desk = canNotify() ? card('Notifications', h('div', { class: 'loading', text: 'Loading' })) : null;
     const about = h('div', { class: 'card about' }, h('div', { class: 'loading', text: 'Loading' }));
 
@@ -4828,12 +4837,14 @@
     const jumps = h('nav', { class: 'chips setjump', 'aria-label': 'Sections' }, [['settings', 'Settings'], ['accounts', 'Accounts'], ['data', 'Your data'], ['about', 'About']].map(([k, l]) =>
       h('button', { type: 'button', class: 'chip', text: l, onclick: () => { const el = document.getElementById('set-' + k); if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' }); } })));
     fill(holder, jumps,
-      sect('settings', 'Settings', h('div', { class: 'grid g2' }, col(...optCards), col(desk, phone ? notif : null, m.margin_on ? maint : null, types, install))),
+      sect('settings', 'Settings', h('div', { class: 'grid g2' }, col(...optCards), col(onPhone, smBox, desk, phone ? notif : null, m.margin_on ? maint : null, types, install))),
       sect('accounts', 'Accounts', h('div', { class: 'grid g2' }, accts, col(connect, man))),
       sect('data', 'Your data', h('div', { class: 'grid g2' }, up, checks)),
       sect('about', '', h('div', { class: 'block' }, about)));
     if (phone) notifCard(notif);
     if (desk) deskCard(desk);
+    if (onPhone) phoneCard(onPhone);
+    if (smBox) serverModeCard(smBox);
     snapCard(connect, sd);
     aboutCard(about);
   }
@@ -4912,6 +4923,7 @@
       ST.model && ST.model.sells_options ? chk('called_away', 'Shares called away (asks if you want them back)') : null,
       ST.model && ST.model.sells_options ? chk('roll', 'A covered call in the money reaches its roll window') : null,
       ST.model && ST.model.trades_options ? chk('bands', 'Bollinger band setups that tested well, from 3:30 (Eastern)') : null,
+      APP().servermode || APP().service ? chk('computer', APP().service ? 'This server shuts down or Basis stops, and when it’s back' : 'This computer shuts down, sleeps or gets unplugged, and when Basis is back (Server Mode)') : null,
       ST.model && !ST.model.margin_on ? null : h('div', { class: 'line' }, chk('margin', 'Margin cushion under'), thr),
       h('div', { class: 'line' }, h('span', { style: 'font-size:14px', text: 'A day up or down more than' }), mv, h('span', { style: 'font-size:14px', text: '%' })));
   }
@@ -4949,7 +4961,8 @@
       } catch (e) { msg.textContent = e.message; }
     };
     fill(box, h('h2', { text: 'Phone alerts' }),
-      can ? h('button', { class: 'btn primary', text: 'Turn on for this device', onclick: turnOn })
+      isLocalPage() && APP().mode === 'desktop' ? h('p', { class: 'dim', style: 'font-size:13.5px;margin-top:0', text: 'Turn them on from your phone: open Basis from its Home Screen icon, go to Data and settings, and tap Turn on for this device here.' })
+      : can ? h('button', { class: 'btn primary', text: 'Turn on for this device', onclick: turnOn })
         : h('p', { class: 'dim', style: 'font-size:13.5px;margin-top:0', text: 'Alerts need the https address. On the iPhone, open the app from the Home Screen icon, then turn them on here.' }),
       msg,
       d.devices.length ? h('div', { class: 'rows', style: 'margin:10px 0' }, d.devices.map((v) => h('div', { class: 'row' },
@@ -4958,6 +4971,248 @@
           h('button', { class: 'btn small danger', text: 'Remove', onclick: async () => { await api('/api/push/remove', { json: { id: v.id } }); notifCard(box); } }))))) : null,
       alertKinds(a),
       d.macro.length ? h('p', { class: 'note', text: 'Coming Fed meetings (the menu warns that week): ' + d.macro.filter((x) => x.label === 'FOMC decision').map((x) => shortDate(x.d)).join(', ') + '. CPI and jobs days go in the rules box.' }) : null);
+  }
+
+  // ---- Basis on a phone (fin/phone.py) and keeping this computer on for it (fin/servermode.py) ------------------------
+  const HOME_SERVER = 'https://github.com/Connor-03/Basis#basis-for-home-servers';
+  const qrImg = (text, size, label) => h('img', { class: 'qr', src: '/api/qr?d=' + encodeURIComponent(text), width: size, height: size, alt: `QR code: ${label}` });
+  const okLine = (text) => h('div', { class: 'psok' }, ci(CI.check), h('span', { text }));
+  const waitLine = (text) => h('div', { class: 'pswait' }, h('i', { class: 'psdot' }), h('span', { text }));
+  const badLine = (text) => h('div', { class: 'psbad' }, h('span', { text }));
+  const steps = (...items) => h('ol', { class: 'pssteps' }, items.filter(Boolean).map((t) => h('li', {}, ...(Array.isArray(t) ? t : [t]))));
+  const isLocalPage = () => /^(127\.0\.0\.1|localhost)$/.test(location.hostname);
+  const phoneOnline = (d) => ((d.tailscale && d.tailscale.phones) || []).find((p) => p.online);
+  const phoneKind = (d) => ((phoneOnline(d) || (d.tailscale && d.tailscale.phones || [])[0] || {}).os) || (d.seen && d.seen.device) || 'iPhone';
+  const signedIn = (d) => !!(d.tailscale && d.tailscale.running);
+  const addressReady = (d) => !!d.address && (d.served || []).some((x) => x.host === d.host);
+
+  // The walk-through, one thing at a time. Each step checks for itself (every 3 seconds) and Next lights up when it's done.
+  async function phoneSetup(start) {
+    let d = await api('/api/phone').catch((e) => ({ error: e.message }));
+    if (d.error) { alert(d.error); return; }
+    const win = d.platform === 'windows', sm = d.servermode && d.servermode.supported;
+    const tsName = { windows: 'Windows', mac: 'Mac', linux: 'Linux' }[d.platform] || 'this computer';
+    let served = null;                                     // the answer to "Make the address"
+    const S = [
+      { title: 'Basis on your phone', next: 'Start', make: () => [
+        h('p', { class: 'pslead', text: 'Put Basis on your phone’s Home Screen, like an app. It shows everything Basis shows here, and it can send you alerts.' }),
+        h('div', { class: 'psbox' }, h('h3', { text: 'How it works' }),
+          h('p', { text: 'Your phone doesn’t run Basis. It opens the Basis on this computer, through Tailscale: a free app that connects your own phone and computer to each other privately. Nobody else can open it, and nothing goes through us.' })),
+        h('div', { class: 'psbox' }, h('h3', { text: 'What you need' }),
+          h('ul', {}, h('li', { text: 'This computer, left on and plugged in. If it’s off or asleep, Basis on your phone can’t open.' }),
+            h('li', { text: 'Your phone (an iPhone or an Android phone).' }), h('li', { text: 'About 10 minutes.' }))),
+        h('p', { class: 'dim psnote' }, 'Have a computer that’s always on, like a home server or a Raspberry Pi? ',
+          h('a', { href: HOME_SERVER, onclick: (e) => { e.preventDefault(); openLink(HOME_SERVER); }, text: 'Basis for home servers' }),
+          ' runs there all day and night. It’s the best way to use Basis on your phone.')] },
+      { title: 'Keep this computer on', make: () => [
+        h('p', { class: 'pslead', text: 'Basis on your phone opens Basis on this computer. So this computer has to stay on, plugged in and awake, with Basis running.' }),
+        sm ? h('div', { class: 'psbox' }, h('h3', { text: 'Basis Server Mode does that for you' }),
+          h('ul', {}, h('li', { text: 'This computer never sleeps while it’s plugged in, even with the lid closed.' }),
+            h('li', { text: 'Windows Update won’t restart it on its own while you’re signed in.' }),
+            h('li', { text: 'Basis starts when you sign in to Windows, and keeps running after you close its window.' }),
+            h('li', { text: 'Your phone gets an alert if this computer shuts down, goes to sleep or gets unplugged, and another when Basis is back.' })),
+          h('p', { class: 'dim', text: 'When you click the button, Windows asks for permission. Click Yes.' }), smSwitch(d))
+          : h('div', { class: 'psbox' }, steps('Open your computer’s power settings.', 'Set it to never sleep while it’s plugged in.', 'Leave Basis open.')),
+        h('p', { class: 'dim psnote', text: 'You can skip this. Basis on your phone then only opens while this computer is awake and Basis is running.' })],
+        live: (d) => (sm ? (d.servermode.on ? okLine('Server Mode is on.') : waitLine('Server Mode is off.')) : null), skip: (d) => !(sm && d.servermode.on) },
+      { title: `Get Tailscale on this computer`, make: () => [
+        h('p', { class: 'pslead', text: 'Tailscale is the free app that lets your phone reach this computer privately.' }),
+        steps([`Click this button to download Tailscale for ${tsName}: `, h('button', { class: 'btn primary small', text: 'Download Tailscale', onclick: () => openLink(d.links[d.platform]) })],
+          win ? 'Open the file you downloaded (it’s in your Downloads folder) and install it. Click Yes if Windows asks.' : 'Install it the way the download page says.',
+          'Tailscale opens a sign-in page. Sign in with Google, Microsoft, Apple or GitHub, whichever you like.',
+          'Remember which account you used. Your phone has to sign in with the same one.')],
+        live: (d) => { const t = d.tailscale || {};
+          if (!t.installed) return waitLine('Waiting for Tailscale on this computer. This updates by itself.');
+          if (!t.running) return h('div', {}, waitLine('Tailscale is installed. Now sign in.'),
+            t.login ? h('button', { class: 'btn small', text: 'Open the sign-in page', onclick: () => openLink(t.login) })
+              : h('p', { class: 'dim', text: win ? 'Click the Tailscale icon by the clock (bottom right; it may be under the ^ arrow) and click Log in.' : 'Open Tailscale and click Log in.' }));
+          return okLine(`Tailscale is on. This computer is “${t.computer}”${t.account ? `, signed in as ${t.account}` : ''}.`); },
+        ok: signedIn },
+      { title: 'Get Tailscale on your phone', make: (d) => [
+        h('div', { class: 'psqrs' },
+          h('figure', {}, qrImg(d.links.iphone, 150, 'Tailscale on the App Store'), h('figcaption', { text: 'iPhone' })),
+          h('figure', {}, qrImg(d.links.android, 150, 'Tailscale on Google Play'), h('figcaption', { text: 'Android' }))),
+        steps('Open your phone’s Camera app and point it at the code for your phone. Tap the link that pops up.',
+          'Tap Get (iPhone) or Install (Android).',
+          `Open Tailscale and sign in with the same account as this computer${d.tailscale && d.tailscale.account ? ` (${d.tailscale.account})` : ''}.`,
+          'Your phone asks to add a VPN. Tap Allow: that’s how Tailscale connects privately. Then make sure the switch at the top of Tailscale is on.')],
+        live: (d) => { const ph = (d.tailscale && d.tailscale.phones) || [], on = phoneOnline(d);
+          if (on) return okLine(`Your ${on.os} “${on.name}” is connected.`);
+          if (ph.length) return badLine(`Your ${ph[0].os} “${ph[0].name}” joined, but Tailscale is off on it. Open Tailscale on your phone and turn it on.`);
+          return waitLine('Waiting for your phone to show up. This updates by itself.'); },
+        ok: (d) => !!phoneOnline(d) },
+      { title: 'Give Basis a private address', make: () => {
+        const out = h('div', { class: 'pslive2' });
+        const go = async (btn) => {
+          btn.disabled = true; btn.textContent = 'Working on it';
+          try { served = await api('/api/phone', { json: { action: 'serve' } }); } catch (e) { served = { error: e.message }; }
+          btn.disabled = false; btn.textContent = served && served.host ? 'Make it again' : 'Try again';
+          d = await api('/api/phone').catch(() => d); showServed(); update();
+        };
+        const btn = h('button', { class: 'btn primary', text: 'Make the address', onclick: (e) => go(e.currentTarget) });
+        const showServed = () => fill(out, !served ? null : served.host ? null
+          : served.enable ? h('div', { class: 'psbox' }, h('h3', { text: 'Tailscale needs you to switch this on, once' }),
+            steps(['Click this button: ', h('button', { class: 'btn small primary', text: 'Open Tailscale’s page', onclick: () => openLink(served.enable) })],
+              'On the page that opens, click Enable. Sign in if it asks.', 'Come back here and click Try again.'))
+            : badLine(served.error || 'That didn’t work.'));
+        return [h('p', { class: 'pslead', text: 'Basis needs a secure web address that only your own devices can open. Tailscale makes one for free. Click the button.' }), h('div', { class: 'acts' }, btn), out];
+      }, live: (d) => (addressReady(d) ? okLine(`Done. Basis’s address is ${d.address}`) : null), ok: addressReady },
+      { title: 'Open Basis on your phone', make: (d) => {
+        if (!d.address) return [badLine('Basis doesn’t have its address yet. Go back a step and click Make the address.')];
+        const tabs = h('div', { class: 'chips' }), how = h('div', {});
+        const show = (k) => {
+          [...tabs.children].forEach((b) => { b.classList.toggle('on', b.dataset.k === k); b.setAttribute('aria-pressed', String(b.dataset.k === k)); });
+          fill(how, k === 'iPhone' ? steps('Point your iPhone’s camera at the code and tap the link. Basis opens in Safari.',
+            'Tap the Share button: the square with an arrow pointing up, at the bottom of Safari.',
+            'Scroll down and tap Add to Home Screen. Then tap Add.',
+            'Close Safari, and open Basis from its new icon on your Home Screen.')
+            : steps('Point your phone’s camera at the code and tap the link. Basis opens in Chrome.',
+              'Tap ⋮ (the three dots at the top right of Chrome).', 'Tap Add to Home screen (or Install app), then Install.',
+              'Open Basis from its new icon on your Home Screen.'));
+        };
+        for (const k of ['iPhone', 'Android']) tabs.append(h('button', { type: 'button', class: 'chip', 'data-k': k, text: k, onclick: () => show(k) }));
+        show(phoneKind(d));
+        return [h('div', { class: 'psqrs one' }, h('figure', {}, qrImg(d.address, 200, 'Basis on your phone'), h('figcaption', { text: d.address }))), tabs, how,
+          h('p', { class: 'dim psnote', text: 'If it says it can’t open the page, check that Tailscale is on on your phone.' })];
+      }, live: (d) => { const s = d.seen || {};
+        if (s.home) return okLine(`Basis is on your ${s.device || 'phone'}’s Home Screen.`);
+        if (s.browser) return h('div', {}, okLine(`Your ${s.device || 'phone'} opened Basis.`), waitLine('Now add it to your Home Screen and open it from there.'));
+        return waitLine('Waiting for your phone to open Basis. This updates by itself.'); },
+      ok: (d) => !!(d.seen && d.seen.browser) },
+      { title: 'Turn on alerts', make: () => [
+        h('p', { class: 'pslead', text: 'Basis can send alerts to your phone: the weekly review, big news on what you own, a roll window opening, and this computer shutting down.' }),
+        steps('On your phone, open Basis from its Home Screen icon.', 'Tap More at the bottom, then Data and settings.',
+          'Under Phone alerts, tap Turn on for this device.', 'Tap Allow when your phone asks.'),
+        h('p', { class: 'dim psnote', text: 'On an iPhone, alerts only work in Basis opened from the Home Screen icon, not in Safari.' })],
+        live: (d) => (d.alerts && d.alerts.length ? h('div', {}, okLine(`Alerts are on for your ${d.alerts[0].label}.`),
+          h('button', { class: 'btn small', text: 'Send a test alert', onclick: async (e) => { e.target.disabled = true; await api('/api/push/test', { json: { id: d.alerts[0].id } }).catch(() => null); e.target.textContent = 'Sent. Check your phone.'; } }))
+          : waitLine('Waiting for alerts to be turned on. This updates by itself.')),
+        skip: (d) => !(d.alerts && d.alerts.length) },
+      { title: 'All set', next: 'Done', make: () => [
+        h('p', { class: 'pslead', text: 'Basis is on your phone.' }),
+        h('div', { class: 'psbox' }, h('ul', {},
+          h('li', { text: 'Open it from the icon on your Home Screen.' }),
+          h('li', { text: 'Keep Tailscale turned on on your phone. If Basis ever won’t open there, check that first.' }),
+          h('li', { text: sm ? 'Keep this computer plugged in. With Server Mode on, your phone hears if it shuts down or sleeps, and again when Basis is back.' : 'Keep this computer on and awake, with Basis running.' }),
+          h('li', { text: 'This setup lives in Data and settings, under Basis on your phone.' })))] },
+    ];
+    let i = Math.max(0, Math.min(start || 0, S.length - 1)), timer = null, alive = true, live = null, nextBtn = null;
+    const back = h('div', { class: 'bb-back' });
+    const box = h('div', { class: 'bb-modal ps-modal', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'psTitle' });
+    const esc = (e) => { if (e.key === 'Escape') { e.stopPropagation(); close(); } };
+    const close = () => { alive = false; clearTimeout(timer); back.remove(); box.remove(); document.removeEventListener('keydown', esc, true); if (ST.page === 'settings') render(); };
+    function update() {
+      const st = S[i];
+      if (live) fill(live, st.live ? st.live(d) : null);
+      if (nextBtn) {
+        const ok = !st.ok || st.ok(d);
+        nextBtn.disabled = !ok;
+        nextBtn.textContent = st.next || (st.skip && st.skip(d) ? 'Skip for now' : 'Next');
+      }
+    }
+    function draw() {
+      const st = S[i];
+      live = h('div', { class: 'pslive', 'aria-live': 'polite' });
+      nextBtn = h('button', { class: 'btn primary', onclick: () => { if (i === S.length - 1) close(); else { i++; draw(); } } });
+      const prev = i ? h('button', { class: 'btn', text: 'Back', onclick: () => { i--; draw(); } }) : h('button', { class: 'btn', text: 'Not now', onclick: close });
+      const anyway = st.ok ? h('button', { class: 'linkish', text: 'I did it, keep going', onclick: () => { i++; draw(); } }) : null;
+      fill(box, h('div', { class: 'psprog' }, h('span', { text: `Step ${i + 1} of ${S.length}` }), h('div', { class: 'psbar' }, h('i', { style: `width:${((i + 1) / S.length) * 100}%` }))),
+        h('h2', { id: 'psTitle', text: st.title }), ...[].concat(st.make(d)), live,
+        h('div', { class: 'psfoot' }, prev, h('div', { class: 'psright' }, anyway, nextBtn)));
+      update();
+      box.scrollTop = 0;
+      nextBtn.focus({ preventScroll: true });
+    }
+    async function poll() {
+      if (!alive) return;
+      const nd = await api('/api/phone').catch(() => null);
+      if (!alive) return;
+      if (nd && !nd.error) { d = nd; update(); }
+      timer = setTimeout(poll, 3000);
+    }
+    document.body.append(back, box);
+    back.addEventListener('click', close);
+    document.addEventListener('keydown', esc, true);
+    draw();
+    timer = setTimeout(poll, 3000);
+  }
+
+  // The Server Mode switch: Windows asks for permission while it waits.
+  function smSwitch(d, after) {
+    const on = !!(d.servermode && d.servermode.on), msg = h('span', { class: 'faint', style: 'font-size:12.5px' });
+    const sw = h('button', { type: 'button', class: 'acsw', role: 'switch', 'aria-checked': String(on), 'aria-label': 'Basis Server Mode',
+      onclick: async () => {
+        sw.disabled = true; msg.textContent = 'Windows is asking for permission. Click Yes.';
+        try {
+          const r = await api('/api/servermode', { json: { on: !on } });
+          msg.textContent = r.declined ? 'Windows didn’t get permission, so nothing changed.' : '';
+          if (!r.declined) { d.servermode = r; sw.setAttribute('aria-checked', String(r.on)); sw.lastChild.textContent = r.on ? 'On' : 'Off'; if (after) after(r); }
+        } catch (e) { msg.textContent = e.message; }
+        sw.disabled = false;
+      } }, h('i'), h('span', { text: on ? 'On' : 'Off' }));
+    return h('div', { class: 'pssw' }, sw, msg);
+  }
+
+  // Data and settings: Basis on your phone. Set up: its address with a code to scan, and each part's state.
+  async function phoneCard(box) {
+    const title = ht('Basis on your phone');
+    const d = await api('/api/phone').catch((e) => ({ error: e.message }));
+    if (!box.isConnected) return;
+    if (d.error) { fill(box, title, h('p', { class: 'down', text: d.error })); return; }
+    if (!d.local && !d.service) {                          // opened through Tailscale: on the phone itself, or another device
+      fill(box, title, h('p', { class: 'dim', style: 'font-size:13.5px;margin-top:0', text: 'You’re using Basis through its private Tailscale address.' }),
+        steps('iPhone: in Safari, tap Share, then Add to Home Screen.', 'Android: in Chrome, tap ⋮, then Add to Home screen.', 'Then open Basis from its Home Screen icon and turn on Phone alerts below.'));
+      return;
+    }
+    const t = d.tailscale || {}, s = d.seen || {}, on = phoneOnline(d);
+    if (!d.address) {
+      fill(box, title, h('p', { class: 'dim', style: 'font-size:13.5px;margin-top:0', text: 'Use Basis on your phone like an app, with alerts. Your phone opens Basis on this computer through Tailscale, a free app that links your own devices privately. This computer does the work, so it stays on. It takes about 10 minutes, and Basis walks you through each step.' }),
+        h('div', { class: 'acts' }, h('button', { class: 'btn primary', text: 'Set it up', onclick: () => phoneSetup(0) })),
+        d.service ? null : h('p', { class: 'note' }, 'Have a computer that’s always on, like a home server? ', h('a', { href: HOME_SERVER, onclick: (e) => { e.preventDefault(); openLink(HOME_SERVER); }, text: 'Basis for home servers' }), ' is the best way to use Basis on your phone.'));
+      return;
+    }
+    const row = (good, text) => h('div', { class: good ? 'psok' : 'pswait' }, good ? ci(CI.check) : h('i', { class: 'psdot' }), h('span', { text }));
+    fill(box, title,
+      h('div', { class: 'psaddr' }, qrImg(d.address, 120, 'Basis on your phone'),
+        h('div', {}, h('p', { class: 'dim', style: 'margin:0 0 6px;font-size:13.5px', text: 'Your phone opens Basis at:' }), h('b', { class: 'mono', text: d.address }),
+          h('p', { class: 'faint', style: 'margin:6px 0 0;font-size:12.5px', text: 'Scan the code with your phone’s camera. Only devices signed in to your Tailscale can open it.' }))),
+      h('div', { class: 'pslist' },
+        row(signedIn(d), signedIn(d) ? `Tailscale is on here${t.account ? `, signed in as ${t.account}` : ''}` : 'Tailscale is off or signed out on this computer'),
+        row(!!on, on ? `Your ${on.os} “${on.name}” is connected` : 'No phone connected to Tailscale right now'),
+        row(addressReady(d), addressReady(d) ? 'The address points at Basis' : 'The address isn’t pointing at Basis: run the setup again'),
+        row(!!s.home, s.home ? `On your ${s.device || 'phone'}’s Home Screen` : s.browser ? 'Opened on your phone, not yet on its Home Screen' : 'Not opened on a phone yet'),
+        row(!!(d.alerts && d.alerts.length), d.alerts && d.alerts.length ? `Alerts on for your ${d.alerts.map((a) => a.label).join(' and ')}` : 'Alerts are off on your phone')),
+      d.service ? null : h('div', { class: 'acts' }, h('button', { class: 'btn small', text: 'Walk me through it again', onclick: () => phoneSetup(1) }),
+        h('button', { class: 'btn danger small', text: 'Stop using a phone', onclick: async () => {
+          if (!window.confirm('Take Basis off its Tailscale address? The app on your phone will stop opening.')) return;
+          await api('/api/phone', { json: { action: 'forget' } }).catch((e) => alert(e.message)); phoneCard(box);
+        } })));
+  }
+
+  // Data and settings: Basis Server Mode (Windows), with each part as it is now.
+  async function serverModeCard(box) {
+    const d = await api('/api/servermode').catch((e) => ({ error: e.message }));
+    if (!box.isConnected) return;
+    const title = ht('Basis Server Mode');
+    if (d.error) { fill(box, title, h('p', { class: 'down', text: d.error })); return; }
+    const mins = (v) => (v == null ? null : v === 0 ? 'never' : v % 3600 === 0 ? `after ${v / 3600} hour${v === 3600 ? '' : 's'}` : `after ${Math.round(v / 60)} minutes`);
+    const row = (good, text) => h('div', { class: good ? 'psok' : 'pswait' }, good ? ci(CI.check) : h('i', { class: 'psdot' }), h('span', { text }));
+    const parts = [
+      row(d.sleep === 0, d.sleep === 0 ? 'Never sleeps while plugged in' : `Sleeps ${mins(d.sleep) || 'on its own'} while plugged in`),
+      row(d.hibernate === 0, d.hibernate === 0 ? 'Never hibernates while plugged in' : `Hibernates ${mins(d.hibernate) || 'on its own'} while plugged in`),
+      d.lid == null ? null : row(d.lid === 0, d.lid === 0 ? 'Closing the lid does nothing while plugged in' : 'Closing the lid puts it to sleep'),
+      row(d.update_policy === 1, d.update_policy === 1 ? `Windows Update won’t restart it on its own while you’re signed in${d.edition === 'Home' ? ' (Windows Home may still restart for an update; Basis starts again when you sign in)' : ''}` : 'Windows Update can restart it on its own'),
+      row(d.signin, d.signin ? 'Basis starts when you sign in to Windows' : 'Basis starts only when you open it'),
+      row(d.on, d.on ? 'Closing Basis’s window leaves it running' : 'Closing Basis’s window stops it')];
+    fill(box, title,
+      h('div', { class: 'sellsw' }, h('p', { class: 'dim', text: 'Keeps this computer awake and Basis running, so Basis on your phone always opens. Turning it on or off asks Windows for permission (click Yes), and off puts every setting back the way it was.' }), smSwitch({ servermode: d }, () => serverModeCard(box))),
+      d.power === 'battery' ? h('div', { class: 'alert', style: 'margin-top:10px', text: 'This computer is running on battery. Server Mode only keeps it awake while it’s plugged in.' }) : null,
+      h('div', { class: 'pslist' }, ...parts.filter(Boolean)),
+      h('p', { class: 'faint', style: 'font-size:12.5px;margin:10px 0 0', text: 'After a restart, Basis starts once you sign in to Windows. With alerts on, your phone hears when this computer shuts down, sleeps or gets unplugged, and again when Basis is back.' }),
+      d.on ? h('div', { class: 'acts' }, h('button', { class: 'btn small', text: 'Quit Basis', onclick: async () => {
+        if (!window.confirm('Quit Basis? It stops running until you open it again, and Basis on your phone won’t open meanwhile.')) return;
+        await api('/api/quit', { json: {} }).catch(() => null); document.body.textContent = 'Basis has quit. Open it again from the Start menu.';
+      } })) : null);
   }
 
   // ---- stock analysis (fin/stock.py): any symbol from Yahoo, graded against VOO, M2 and the Doom and Euphoria eras --

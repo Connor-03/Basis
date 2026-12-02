@@ -7,7 +7,7 @@ data in the background.
 
 | | Desktop | Server |
 |---|---|---|
-| Started by | `basis.pyw` (the installed shortcut) | `server.py`, kept running by cron or a service |
+| Started by | `basis.pyw` (the installed shortcut); on a home server, a systemd user service (`packaging/linux/install.sh`, `FIN_SERVICE=1`) | `server.py`, kept running by cron or a service |
 | Chosen when | there is no `config.json` beside `server.py` | there is one (`port`, `binds`, `hosts`) |
 | Listens on | `127.0.0.1` only | the addresses in `binds` |
 | Data, backups, logs | the user's data folder (`%LOCALAPPDATA%\Basis` on Windows) | `data/`, `backups/`, `logs/` in the program folder |
@@ -18,7 +18,7 @@ data in the background.
 
 | File | What it does |
 |---|---|
-| `basis.pyw` | Desktop launcher: one copy at a time, starts `server.py`, opens the app window (Edge or Chrome in app mode, else a browser tab), restarts on request with rollback, stops when the window closes |
+| `basis.pyw` | Desktop launcher: one copy at a time, starts `server.py`, opens the app window (Edge or Chrome in app mode, else a browser tab), restarts on request with rollback, stops when the window closes unless Server Mode is on (`--background` at sign-in), and on Windows passes shutdown, sign-out, sleep and power changes to the server from a hidden window |
 | `server.py` | HTTP server and API, the background worker (quotes, history, SnapTrade sync, daily backup), first-run setup, alerts |
 | `fin/paths.py` | Folders, mode, version |
 | `fin/db.py` | SQLite schema and helpers; settings are JSON values in the `settings` table |
@@ -57,13 +57,18 @@ data in the background.
 | `fin/agent.py` | The Customize chat: runs Claude Code in the program folder, attachments, snapshots, diffs, undo |
 | `fin/update.py` | Looks for and installs new versions |
 | `fin/proc.py` | Starts and stops other programs the same way on Windows and Linux |
-| `fin/push.py` | Phone alerts by web push (server copies only; needs the `cryptography` package and https) |
+| `fin/push.py` | Phone alerts by web push, on the `cryptography` package when it is installed and on `fin/p256.py` otherwise; needs https (a server copy, or a desktop copy's Tailscale address) |
+| `fin/p256.py` | P-256 keys, ECDSA (RFC 6979), ECDH, HKDF and AES-128-GCM in plain Python, for push without extra packages |
+| `fin/phone.py` | Basis on a phone: finds Tailscale, reads who is signed in and which phones are online, points `tailscale serve` at Basis, and keeps the address the server answers to |
+| `fin/servermode.py` | Basis Server Mode on Windows: power settings while plugged in and the update restart policy (behind one administrator prompt, put back when off), start at sign-in |
+| `fin/qr.py`, `fin/qrcodegen.py` | QR codes as SVG and terminal blocks; the encoder is Project Nayuki's (MIT), unchanged |
 | `web/app.js`, `web/app.css`, `web/index.html` | The page. No framework; every element is built by the `h()` helper |
 | `web/crystal/` | The Crystal Ball page (page.js, the chart crystal.js, the projected path cycle-path.js, crystal.css), ES modules loaded by the Crystal Ball route. They come from bitcoin.connoraherne.com/crystal-ball's source through `tools/crystal_sync.py`; change the site, then run the tool |
 | `web/recover.html`, `web/recover.js` | A separate small page that can undo a Customize change when the main page is broken |
 | `agent/RULES.md` | The rules the Customize chat follows |
-| `tools/` | `mock_snaptrade.py` and `demo_data.json` (a made-up portfolio for tests), `build_release.py`, `smoke.py` |
+| `tools/` | `mock_snaptrade.py` and `demo_data.json` (a made-up portfolio for tests), `mock_tailscale.py` (a stand-in tailscale command), `build_release.py`, `smoke.py` |
 | `packaging/windows/` | The Inno Setup script for the installer |
+| `packaging/linux/install.sh` | Basis for home servers: installs, runs as a service from boot, sets up Tailscale's https address, prints a QR code; `--uninstall` |
 
 ## How data flows
 
