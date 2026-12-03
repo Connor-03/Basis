@@ -25,6 +25,7 @@ from datetime import date, timedelta
 
 ASK_DAYS = 14                 # a call-away this recent is asked about, once
 ITM_DAYS = 2                  # a covered call in the money this close to expiry asks whether to keep the shares
+CARRY_DAYS = 120              # "keep" on a call carries to the next call on the same shares expiring this soon after
 NEAR = 3                      # a probable call-away and the broker's report this many days apart are the same one
 WASH = 30                     # days after a sale at a loss that buying back makes it a wash sale
 LIST_DAYS = 90                # and is listed on the Options page for this long
@@ -47,6 +48,30 @@ def _strike(key):
 def state(db):
     s = db.setting('buyback', {}) or {}
     return {'asked': dict(s.get('asked') or {}), 'plans': dict(s.get('plans') or {}), 'keep': dict(s.get('keep') or {})}
+
+
+def keep_for(s, key, open_keys=()):
+    """('keep' | 'let' | None, carried) for a covered call ('acct:CONTRACT KEY'): its own answer, else a 'keep' given on
+    an earlier call on the same shares (same account and stock) that is no longer open, since rolling it was keeping
+    them. A 'let them go' stays with its own call: selling another one after it means you changed your mind."""
+    if key in s['keep']:
+        return s['keep'][key], False
+    try:
+        acct, c = key.split(':', 1)
+        sym, exp = _und(c.split(' ')[0]), date.fromisoformat(c.split(' ')[1])
+    except (ValueError, IndexError):
+        return None, False
+    for k, v in s['keep'].items():
+        if v != 'keep' or k in open_keys:
+            continue
+        try:
+            a2, c2 = k.split(':', 1)
+            e2 = date.fromisoformat(c2.split(' ')[1])
+        except (ValueError, IndexError):
+            continue
+        if a2 == acct and _und(c2.split(' ')[0]) == sym and e2 < exp and (exp - e2).days <= CARRY_DAYS:
+            return 'keep', True
+    return None, False
 
 
 def _parts(key):
@@ -360,19 +385,20 @@ def itm_calls(db, model, today, every=False):
     if not sells_options(db, model['accounts'], today)[0]:
         return []
     s, t = state(db), date.fromisoformat(today)
+    calls = [(a, o) for a in model['accounts'] for o in a.get('options') or ()
+             if o['qty'] < 0 and o['right'] == 'C' and o.get('status') == 'open']
+    open_keys = {f"{a['id']}:{o['key']}" for a, o in calls}
     out = []
-    for a in model['accounts']:
-        for o in a.get('options') or ():
-            if not (o['qty'] < 0 and o['right'] == 'C' and o.get('status') == 'open'):
-                continue
-            px = o.get('underlying_price')
-            days = (date.fromisoformat(o['expiry']) - t).days
-            k = f"{a['id']}:{o['key']}"
-            if not px or px <= o['strike'] or days < 0 or (not every and (days > ITM_DAYS or k in s['keep'])):
-                continue
-            out.append({'key': k, 'contract': o['key'], 'symbol': _und(o['underlying']), 'account': a['name'], 'account_id': a['id'],
-                        'strike': o['strike'], 'expiry': o['expiry'], 'days': days, 'qty': -o['qty'], 'shares': -o['qty'] * 100,
-                        'price': px, 'premium': round(-(o['cost'] or 0), 2), 'answer': s['keep'].get(k)})
+    for a, o in calls:
+        px = o.get('underlying_price')
+        days = (date.fromisoformat(o['expiry']) - t).days
+        k = f"{a['id']}:{o['key']}"
+        ans, carried = keep_for(s, k, open_keys)
+        if not px or px <= o['strike'] or days < 0 or (not every and (days > ITM_DAYS or ans)):
+            continue
+        out.append({'key': k, 'contract': o['key'], 'symbol': _und(o['underlying']), 'account': a['name'], 'account_id': a['id'],
+                    'strike': o['strike'], 'expiry': o['expiry'], 'days': days, 'qty': -o['qty'], 'shares': -o['qty'] * 100,
+                    'price': px, 'premium': round(-(o['cost'] or 0), 2), 'answer': ans, 'carried': carried})
     out.sort(key=lambda x: (x['expiry'], x['symbol']))
     return out
 

@@ -11,6 +11,7 @@
 - **Your roll price.** Every roll comes with the price to name in your broker's roll order: Credit or Debit, a starting limit between the middle and the natural price (further toward natural the thinner the market), and how far to walk it if it doesn't fill.
 - **Where to roll.** Every expiry up to four months out, at the same strike and at the highest strike any later call pays a credit for, with what each pays a week as a share of the strike. The pick is the nearest expiry that meets the low end of your weekly target; when next week doesn't, Basis says so and goes further out, and when nothing does it says letting the shares go may be the better trade.
 - **Roll alerts.** An alert (phone or computer) when a covered call in the money reaches its roll window, with the price to name. Switch it off with the other alerts.
+- Keeping your shares is remembered: on the Options page, clicking Keep the shares when it was already picked used to clear the answer, so Basis asked again. And once you roll a call you said to keep, the call you rolled into keeps the answer.
 - Option trades moved into the Options tab as its Trading page (Selling and Trading along the top), so the sidebar has one entry for options. Its old address still opens it.
 - The Margin page no longer shows a stray "null" under Recalibrate, and says the loan comes from your broker through SnapTrade instead of naming Robinhood.
 

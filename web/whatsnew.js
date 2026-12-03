@@ -44,6 +44,7 @@ export const NOTES = {
     ],
     small: [
       'Option trades moved into the Options tab, as its Trading page, so the sidebar has one entry for options.',
+      'Saying you’ll keep the shares under a covered call is remembered, and carries to the call you roll into.',
       'The Margin page no longer shows a stray “null”, and says your loan comes from your broker.',
     ],
   },

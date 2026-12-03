@@ -503,6 +503,17 @@ def buyback_math():
                          'qty': -1.0, 'cost': -60.0, 'status': 'open', 'underlying_price': 33.0}]
     ok([c['symbol'] for c in buyback.itm_calls(d, m2, '2026-12-03')] == ['XYZ'] and not buyback.itm_calls(d, m2, '2026-11-30'),
        'a covered call in the money asks whether to keep the shares in its last two days')
+    buyback.keep_answer(d, '2:XYZ 2026-12-04 C 30', True)
+    ok(not buyback.itm_calls(d, m2, '2026-12-03') and buyback.itm_calls(d, m2, '2026-12-03', every=True)[0]['answer'] == 'keep',
+       'keeping the shares is remembered: not asked again')
+    acct2['options'] = [{'key': 'XYZ 2026-12-11 C 30', 'underlying': 'XYZ', 'right': 'C', 'strike': 30.0, 'expiry': '2026-12-11',
+                         'qty': -1.0, 'cost': -70.0, 'status': 'open', 'underlying_price': 33.0}]
+    c = buyback.itm_calls(d, m2, '2026-12-10', every=True)
+    ok(not buyback.itm_calls(d, m2, '2026-12-10') and c[0]['answer'] == 'keep' and c[0]['carried'],
+       'and carries to the call it was rolled into')
+    acct2['options'][0]['key'] = 'XYZ 2027-05-07 C 30'
+    acct2['options'][0]['expiry'] = '2027-05-07'
+    ok([x['symbol'] for x in buyback.itm_calls(d, m2, '2027-05-06')] == ['XYZ'], 'but not to a call sold months later')
 
     # the menu: puts sized to free cash, never with margin; a put after the wash window; rolls for a call in the money
     fri = options.target_friday()

@@ -2666,12 +2666,14 @@
 
   function itmBox(c, again) {
     const box = h('div', { class: 'bbplan' });
-    const tag = c.answer === 'let' ? h('span', { class: 'tag', text: 'Letting them go' }) : c.answer === 'keep' ? h('span', { class: 'tag good', text: 'Keeping them' })
+    const tag = c.answer === 'let' ? h('span', { class: 'tag', text: 'Letting them go' }) : c.answer === 'keep' ? h('span', { class: 'tag good', text: c.carried ? 'Keeping them (you rolled to this call)' : 'Keeping them' })
       : h('span', { class: 'tag est', text: `Expires ${bbWhen(c.days)}` });
-    const set = async (keep) => { try { await bbPost({ action: 'keep', key: c.key, keep }); again(); } catch (er) { alert(er.message); } };
+    // a choice, not a switch: clicking the one already picked leaves the answer alone (it used to clear it, and the
+    // pop-up then asked again)
+    const set = async (keep) => { if ((keep ? 'keep' : 'let') === c.answer && !c.carried) return; try { await bbPost({ action: 'keep', key: c.key, keep }); again(); } catch (er) { alert(er.message); } };
     const chips = h('div', { class: 'chips bbmode' },
-      h('button', { type: 'button', class: 'chip' + (c.answer === 'keep' ? ' on' : ''), 'aria-pressed': String(c.answer === 'keep'), text: 'Keep the shares', onclick: () => set(c.answer === 'keep' ? null : true) }),
-      h('button', { type: 'button', class: 'chip' + (c.answer === 'let' ? ' on' : ''), 'aria-pressed': String(c.answer === 'let'), text: 'Let them go', onclick: () => set(c.answer === 'let' ? null : false) }));
+      h('button', { type: 'button', class: 'chip' + (c.answer === 'keep' ? ' on' : ''), 'aria-pressed': String(c.answer === 'keep'), text: 'Keep the shares', onclick: () => set(true) }),
+      h('button', { type: 'button', class: 'chip' + (c.answer === 'let' ? ' on' : ''), 'aria-pressed': String(c.answer === 'let'), text: 'Let them go', onclick: () => set(false) }));
     const closeCell = mcell('Buy it back now', '...', '', 'at prices you can get');
     const decayCell = mcell('Time decay in', '...', '', 'since you sold it');
     const whenCell = mcell('When to roll', '...', '', '');
