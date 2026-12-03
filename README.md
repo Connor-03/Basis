@@ -98,7 +98,7 @@ unless you add `--purge`). Your phone hears when the server shuts down and when 
   once it has, it asks whether you want them back and pitches cash-secured puts on that stock each week until they
   are. Every put is sized to what an account can secure. Bollinger band picks offer closer strikes while a stock is
   outside its bands.
-- Option trades (turn on Trading options): Bollinger band setups on what you hold, a call below the lower band or a
+- Option trades (turn on Trading options, a Trading page in the Options tab): Bollinger band setups on what you hold, a call below the lower band or a
   put above the upper one, with a contract to buy, when to sell, and how that kind of setup has tested on your own
   holdings since 2010.
 - Briefing: the week's news on the market and on what you own, from free sources, ranked by how much each story

@@ -441,7 +441,7 @@ def band_readings(syms, prices=None):
 
 
 def trade_state(force=False):
-    """The Option trades page: holdings outside their bands now, each with how its kind of setup tested and a contract
+    """The Options tab's Trading page: holdings outside their bands now, each with how its kind of setup tested and a contract
     to buy; the holdings closest to a band; and the test. Cached 10 minutes in the session, an hour otherwise."""
     m = model(stale_ok=True)
     if not m.get('trades_options'):

@@ -123,6 +123,11 @@ h3 { font-size: 14px; font-weight: 600; margin: 0 0 8px; color: var(--body); }
 .sub { color: var(--dim); font-size: 13.5px; margin: 0 0 20px; }
 .head { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; flex-wrap: wrap; margin-bottom: 18px; }
 .head .sub { margin: 0; }
+/* a tab's subpages (Options: Selling, Trading) */
+.subtabs { display: flex; gap: 6px; margin: -4px 0 20px; border-bottom: 1px solid var(--line); }
+.subtabs a { padding: 8px 14px 10px; margin-bottom: -1px; color: var(--dim); font-size: 14px; font-weight: 600; text-decoration: none; border-bottom: 2px solid transparent; }
+.subtabs a:hover { color: var(--text); }
+.subtabs a.on { color: var(--text); border-bottom-color: var(--accent); }
 section.block { margin-top: 28px; }
 .note { color: var(--dim); font-size: 13px; margin: 10px 0 0; }
 

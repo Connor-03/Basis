@@ -94,10 +94,12 @@
                   '/risk': 'risk', '/activity': 'activity', '/settings': 'settings', '/market': 'market', '/doom': 'doom', '/euphoria': 'euphoria', '/assets': 'assets', '/customize': 'customize', '/stock': 'stock', '/crystal': 'crystal', '/tax': 'tax', '/briefing': 'briefing', '/week': 'week', '/trade': 'trade', '/advice': 'advice' };
   const main = $('#main');
 
+  const TAB_OF = { trade: 'options' };              // a subpage lights up its tab in the sidebar
   function go(path, push = true) {
     if (push && location.pathname + location.search !== path) history.pushState({}, '', path);
     ST.page = PAGES[path.split('?')[0]] || 'home';
-    document.querySelectorAll('[data-page]').forEach((a) => a.classList.toggle('on', a.dataset.page === ST.page));
+    const tab = TAB_OF[ST.page] || ST.page;
+    document.querySelectorAll('[data-page]').forEach((a) => a.classList.toggle('on', a.dataset.page === tab));
     closeSheet();
     render();
     main.scrollTop = 0; window.scrollTo(0, 0);
@@ -227,7 +229,6 @@
 
   function render() {
     const m = ST.model;
-    document.querySelectorAll('[data-page="trade"]').forEach((a) => { a.hidden = !(m && m.trades_options); });
     document.querySelectorAll('[data-page="crystal"]').forEach((a) => { a.hidden = !(m && m.crystal_on); });
     document.querySelectorAll('[data-page="tax"]').forEach((a) => { a.hidden = !!(m && m.country && m.country !== 'US'); });
     document.querySelectorAll('[data-page="risk"]').forEach((a) => { a.hidden = !!(m && !m.margin_on); });
@@ -2078,7 +2079,7 @@
         catch (er) { b.disabled = false; b.setAttribute('aria-checked', String(on)); b.lastChild.textContent = on ? 'On' : 'Off'; alert(er.message); }
       } }, h('i'), h('span', { text: on ? 'On' : 'Off' }));
     return card('Trading options',
-      h('div', { class: 'sellsw' }, h('p', { class: 'dim', text: 'Turn this on if you buy calls and puts to trade (separate from selling them). An Option trades page then shows Bollinger band setups on what you hold: a call when one falls below its lower band, a put when one jumps above its upper band, each with how that kind of setup has tested on your stocks and a contract to buy.' }), sw));
+      h('div', { class: 'sellsw' }, h('p', { class: 'dim', text: 'Turn this on if you buy calls and puts to trade (separate from selling them). The Options tab then gets a Trading page of Bollinger band setups on what you hold: a call when one falls below its lower band, a put when one jumps above its upper band, each with how that kind of setup has tested on your stocks and a contract to buy.' }), sw));
   }
   const COUNTRIES = [['', 'Read it from my accounts'], ['US', 'United States'], ['CA', 'Canada'], ['other', 'Somewhere else']];
   const COUNTRY_NAME = { US: 'the United States', CA: 'Canada', other: 'somewhere outside the United States and Canada' };
@@ -2196,7 +2197,8 @@
     const openPnl = open.reduce((a, x) => a + (x.quoted && isNum(x.pnl) ? x.pnl : 0), 0);
     page.append(h('div', { class: 'head' }, h('div', {}, h('h1', {}, 'Options', helpIcon(sell ? 'Options' : 'Options, selling off')),
         h('p', { class: 'sub', text: sell ? 'What to sell this week, what you have open, what assigned shares really made, and every contract you have closed.' : 'Every option contract in your accounts: what is open now and every one you have closed.' })),
-      sell ? h('button', { class: 'btn', text: 'Refresh chains', onclick: async (e) => { e.target.disabled = true; e.target.textContent = 'Fetching'; ST.menu = await api('/api/options?refresh=1').catch((er) => ({ error: er.message })); render(); } }) : null));
+      sell ? h('button', { class: 'btn', text: 'Refresh chains', onclick: async (e) => { e.target.disabled = true; e.target.textContent = 'Fetching'; ST.menu = await api('/api/options?refresh=1').catch((er) => ({ error: er.message })); render(); } }) : null),
+      ...[optionTabs(m, 'options')].filter(Boolean));
     if (!sell && !o.count && !open.length) {
       page.append(h('section', { class: 'block' }, card('Nothing here yet', h('p', { class: 'dim', style: 'margin:0', text: 'Option contracts you buy or sell show up here once your broker reports them: the ones open now at live quotes, and every one you close.' }))));
       return;
@@ -2233,6 +2235,15 @@
     fillBuyback(bbSec, again);
     fillWheel(wheelBox, wt, m);
   }
+
+  // A tab with subpages shows them as links under its title; the sidebar keeps one entry for the tab (TAB_OF).
+  function subtabs(items, cur) {
+    return h('nav', { class: 'subtabs', 'aria-label': 'Pages in this tab' }, items.map(([href, text, key]) =>
+      h('a', { href, class: key === cur ? 'on' : null, 'aria-current': key === cur ? 'page' : null, text })));
+  }
+  // Options: selling (the menu, open contracts, wheel trades, the record) and trading (Bollinger band setups, once on)
+  const optionTabs = (m, cur) => (m.trades_options || cur === 'trade'
+    ? subtabs([['/options', m.sells_options ? 'Selling' : 'Your contracts', 'options'], ['/trade', 'Trading', 'trade']], cur) : null);
 
   // one fetch of the menu for everything on the page that waits on it
   function getMenu() {
@@ -6233,9 +6244,9 @@
   async function tradePage(page, m) {
     const body = h('div', {}, h('div', { class: 'loading', text: 'Reading the bands and the option chains' }));
     const btn = h('button', { class: 'btn', text: 'Refresh', onclick: async (e) => { e.target.disabled = true; e.target.textContent = 'Fetching'; ST.trades = await api('/api/trades?refresh=1').catch((er) => ({ error: er.message })); render(); } });
-    page.append(h('div', { class: 'head' }, h('div', {}, h('h1', {}, 'Option trades', helpIcon('Option trades')),
+    page.append(h('div', { class: 'head' }, h('div', {}, h('h1', {}, 'Options', helpIcon('Option trades')),
       h('p', { class: 'sub', text: 'Bollinger band setups on what you hold: a call when one falls below its lower band, a put when one jumps above its upper band. Each shows how that kind of setup has tested on your stocks, and a contract to buy.' })),
-      m.trades_options ? btn : null), body);
+      m.trades_options ? btn : null), optionTabs(m, 'trade'), body);
     if (!m.trades_options) {
       fill(body, h('section', { class: 'block' }, tradeCard(m)));
       return;
@@ -6492,7 +6503,7 @@
   }
   function openMore() {
     openSheet(h('h2', { text: 'More' }), h('div', { class: 'more-list' },
-      [...(ST.model && ST.model.trades_options ? [['/trade', 'Option trades']] : []), ['/advice', 'Basis Advising'], ['/market', 'Market'], ['/briefing', 'Briefing'], ...(ST.model && !ST.model.margin_on ? [] : [['/risk', 'Margin']]), ...(ST.model && ST.model.country !== 'US' ? [] : [['/tax', 'Taxes']]), ['/assets', 'Assets dashboard'], ['/doom', 'Doom dashboard'], ['/euphoria', 'Euphoria dashboard'], ['/stock', 'Stock analysis'], ...(ST.model && ST.model.crystal_on ? [['/crystal', 'Crystal Ball']] : []), ['/week', 'Weekly review'], ['/activity', 'Activity'], ['/settings', 'Data and settings'], ['/customize', 'Customize']].map(([href, t]) => h('a', { href, text: t }))));
+      [['/advice', 'Basis Advising'], ['/market', 'Market'], ['/briefing', 'Briefing'], ...(ST.model && !ST.model.margin_on ? [] : [['/risk', 'Margin']]), ...(ST.model && ST.model.country !== 'US' ? [] : [['/tax', 'Taxes']]), ['/assets', 'Assets dashboard'], ['/doom', 'Doom dashboard'], ['/euphoria', 'Euphoria dashboard'], ['/stock', 'Stock analysis'], ...(ST.model && ST.model.crystal_on ? [['/crystal', 'Crystal Ball']] : []), ['/week', 'Weekly review'], ['/activity', 'Activity'], ['/settings', 'Data and settings'], ['/customize', 'Customize']].map(([href, t]) => h('a', { href, text: t }))));
   }
   async function openSymbol(sym) {
     openSheet(h('div', { class: 'loading', text: 'Loading ' + sym }));

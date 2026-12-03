@@ -43,6 +43,7 @@ export const NOTES = {
       },
     ],
     small: [
+      'Option trades moved into the Options tab, as its Trading page, so the sidebar has one entry for options.',
       'The Margin page no longer shows a stray “null”, and says your loan comes from your broker.',
     ],
   },
