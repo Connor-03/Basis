@@ -2292,6 +2292,7 @@
       const night = pl.due.some((x) => x.open);
       if (night) title.firstChild.textContent = `Orders for ${dayOf(pl.day)}’s open`;
       else if (!pl.is_today) title.firstChild.textContent = `Calls due ${dayOf(pl.day)}`;
+      const moved = (x) => (x.moved_from ? `Nothing expiring ${dayOf(x.moved_from)} pays enough${x.above_cost ? ' at or over your cost' : ''}, so this is ${dayOf(x.expiry)}\u2019s; the shares stay covered until then. ` : '');
       const row = (x) => {
         const pk = x.pick, n = x.contracts;
         const left = h('div', { class: 'l' }, h('div', { class: 'sym', text: x.symbol }),
@@ -2304,12 +2305,12 @@
             h('div', { class: 'olegs' }, o.orders.map((y) => h('div', { class: 'oleg' },
               h('span', { class: 'mono', text: `${qty(y.n)} \u00d7 ${strikeTxt(y.strike)} call` }), h('b', { class: 'mono', text: `limit ${price(y.limit, 2)}` }),
               h('span', { class: 'faint', text: `about ${price(y.fair, 2)} at a flat open; ${pct(y.called, 0)} chance of being called` })))),
-            h('p', { class: 'faint duenote', text: `Fills if ${x.symbol} opens at ${price(o.s_low, 2)} or higher${o.btc_low ? ` (bitcoin ${price(o.btc_low, 0)})` : ''}, about ${Math.round(o.fill * 3)} times in 3 on price alone; it\u2019s about ${price(o.s, 2)} now. Opening higher, they fill at the market price, above the limit. Volatility ${pct(o.iv, 0)} a year, from ${o.iv_from === 'last trades' ? 'the contract\u2019s last trades' : 'its recent daily moves'}.` }));
+            h('p', { class: 'faint duenote', text: `${moved(x)}Fills if ${x.symbol} opens at ${price(o.s_low, 2)} or higher${o.btc_low ? ` (bitcoin ${price(o.btc_low, 0)})` : ''}, about ${Math.round(o.fill * 3)} times in 3 on price alone; it\u2019s about ${price(o.s, 2)} now. Opening higher, they fill at the market price, above the limit. Volatility ${pct(o.iv, 0)} a year, from ${o.iv_from === 'last trades' ? 'the contract\u2019s last trades' : 'its recent daily moves'}.` }));
         }
         return h('div', { class: 'orow' }, h('div', { class: 'row' }, left,
           h('div', { class: 'r' }, h('div', { class: 'mono', text: `${strikeTxt(pk.strike)} strike` }),
             fsub(`about ${price(pk.premium, 2)} a share${x.credit ? `, ${money(x.credit, 0)}` : ''}`))),
-          h('p', { class: 'faint duenote', text: [
+          h('p', { class: 'faint duenote', text: moved(x) + [
             isNum(pk.delta) ? `About a ${pct(pk.delta, 0)} chance of being called` : '',
             x.from_menu ? 'from this week’s menu' : '',
             pk.kind === 'estimate' ? 'estimated until the market opens' : isNum(pk.bid) ? `bid ${price(pk.bid, 2)}, ask ${price(pk.ask, 2)}` : '',

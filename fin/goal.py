@@ -14,7 +14,9 @@ The rhythm: a holding with only Friday weeklies sells its calls on the first tra
 expiry. A holding with more expiries a week sells a call whenever a lot of 100 shares has none open, at the nearest
 expiry: that afternoon's when one expires that day (until 1:30 PM Eastern; after that the sale waits for the next
 morning). So a fund with calls every weekday sells each morning for that afternoon, and a stock with Monday, Wednesday
-and Friday expiries sells Monday (for that afternoon), Tuesday (for Wednesday) and Thursday (for Friday).
+and Friday expiries sells Monday (for that afternoon), Tuesday (for Wednesday) and Thursday (for Friday). When nothing at
+that expiry is worth selling (with calls only at or over your cost, say, after the shares fell under it), the sale moves
+to the next expiry within a week that pays, and the shares stay covered until then.
 
 Strikes are priced at the bid and ask while the market is open. Outside it, Yahoo's chains carry no quotes and no
 usable implied volatility, so a sale is estimated from the stock's last 20 daily moves instead (taking half a day's
@@ -29,7 +31,7 @@ same day is priced at SESSION times that (learned from the mornings since: see c
 move the open about NIGHT times as fast as the session. A limit is what the call is worth if the stock opens FILL_SD of
 those overnight moves under the estimate, so it fills unless the open is worse than that (about 2 times in 3 on price
 alone); at a higher open it fills at the market price, above the limit. Several lots are laddered: from the highest
-strike worth selling down to the pick, safest first. Each morning after the open Basis reads the real prices and keeps
+strike worth selling down to the pick, safest first, each paying at least three quarters of the goal's share. Each morning after the open Basis reads the real prices and keeps
 a record: whether each limit would have filled, how far the open came from the estimate, and the session volatility.
 
 Each sale due today gets a strike: the highest one that pays at least your weekly target return (target_low) for the
@@ -326,7 +328,8 @@ def _open(menu, sym, chain, s, exp, day0, now, n, need, rule, basis, r, strike=N
         on_goal = [x for x in worth if x['fair'] >= need['goal']]
         pick = max(on_goal or worth, key=lambda x: x['strike'])
         short = not on_goal and need['goal'] > floor
-        ladder = sorted((x for x in worth if x['strike'] >= pick['strike']), key=lambda x: -x['strike'])     # safest first
+        ladder = sorted((x for x in worth if x['strike'] >= pick['strike'] and x['fair'] >= 0.75 * need['goal']), key=lambda x: -x['strike'])
+        ladder = ladder or [pick]                                       # safest first, each paying most of the goal's share
         legs = [ladder[math.ceil(i * (len(ladder) - 1) / (n - 1))] for i in range(n)] if n > 1 else [pick]
     orders = []
     for x in legs:
@@ -393,7 +396,7 @@ def plan(menu, built, model, quotes, rules, goal, prices=None, now=None, spot=No
         holdings.append({'symbol': sym, 'p': p, 'rule': rule, 'lots': lots, 'open': len(open_), 'weekly': weekly,
                          'exps': exps, 'ideal': ideal, 'sales': sales})
 
-    clock = Clock(today, max((s_[1] for h in holdings for s_ in h['sales']), default=fri) + timedelta(days=1))
+    clock = Clock(today, max(max((s_[1] for h in holdings for s_ in h['sales']), default=fri), fri + timedelta(days=10)) + timedelta(days=1))
     start_of = lambda d: now if d == today and now_min > SELL_AT else datetime(d.year, d.month, d.day, SELL_AT // 60, SELL_AT % 60)
     left = max(goal.get('goal', 0.0) - so_far, 0.0)
     weight = sum(math.sqrt(_sessions(clock, start_of(d), e)) for h in holdings if not h['weekly'] for d, e in h['sales'])
@@ -432,40 +435,70 @@ def plan(menu, built, model, quotes, rules, goal, prices=None, now=None, spot=No
             elif er and d <= er <= e:
                 row['skip'] = f'Earnings {er.month}/{er.day} inside the contract: wait'
             else:
-                try:
-                    ch = menu._chain(sym, e)
-                except Exception:
-                    ch = None
-                if not ch:
-                    row['skip'] = f'No {e.month}/{e.day} expiry in the chain'
-                elif s:
-                    pk = _pick(ch, s, start_of(d), e, sess, {'target': lo * sess / 5, 'goal': goal_px}, h['rule'], p.get('avg_cost'), r,
-                               live and d == today, rv)
+                # the rhythm's expiry first; when nothing there is worth selling (at or over your cost, with that rule), the
+                # next expiries within a week, the shares staying covered until the one that pays
+                tried = [e] + [x for x in h['exps'] if e < x <= e + timedelta(days=7)][:3]
+                found, chained = None, False
+                for e2 in tried:
+                    sess2 = _sessions(clock, start_of(d), e2)
+                    need2 = {'target': lo * sess2 / 5, 'goal': goal_px * math.sqrt(sess2 / sess) if goal_px else 0.0}
+                    try:
+                        ch = menu._chain(sym, e2)
+                    except Exception:
+                        ch = None
+                    if not ch or not s:
+                        continue
+                    chained = True
+                    if not live and d == day0:
+                        sp = (spot or {}).get(sym)
+                        try:
+                            od = _open(menu, sym, ch, sp[0] if sp else s, e2, day0, now, row['contracts'], need2, h['rule'], p.get('avg_cost'), r,
+                                       per_btc=sp[1] if sp else None, factor=(calib or {}).get(sym), vol=rv)
+                        except Exception:
+                            od = None
+                        if od:
+                            pk0 = od['pick']
+                            row.update(open=od, price=od['s'])
+                            row['pick'] = {'strike': pk0['strike'], 'premium': od['credit'] / 100 / row['contracts'], 'kind': 'open', 'delta': pk0['delta'],
+                                           'bid': None, 'ask': None, 'contract': pk0['contract'], 'yield': pk0['fair'] / od['s'], 'short_of_goal': od['short_of_goal']}
+                            found = (e2, sess2, need2)
+                            break
+                    pk = _pick(ch, s, start_of(d), e2, sess2, need2, h['rule'], p.get('avg_cost'), r, live and d == today, rv)
                     if pk:
-                        row['pick'], row['need'] = pk, round(goal_px, 4)
-                    else:
-                        floor = f" at or over your ${p['avg_cost']:,.2f} cost" if h['rule'].get('calls_above_basis') and p.get('avg_cost') else ''
-                        row['skip'] = f"Nothing{floor} pays your target for that expiry with under a 30% chance of being called"
+                        row['pick'] = pk
+                        found = (e2, sess2, need2)
+                        break
+                if found:
+                    e2, sess, need2 = found
+                    row['need'] = round(need2['goal'], 4)
+                    if e2 != e:
+                        row.update(expiry=e2.isoformat(), same_day=False, moved_from=e.isoformat(), sessions=round(sess, 2),
+                                   above_cost=bool(h['rule'].get('calls_above_basis')))
+                elif not chained:
+                    row['skip'] = f'No {e.month}/{e.day} expiry in the chain'
+                else:
+                    floor = f" at or over your ${p['avg_cost']:,.2f} cost" if h['rule'].get('calls_above_basis') and p.get('avg_cost') else ''
+                    row['skip'] = f"Nothing{floor} in the next week of expiries pays your target with under a 30% chance of being called"
             # the market is closed and this sale comes at the next open: limit orders to leave overnight
-            if not live and d == day0 and not row.get('skip') and s:
+            if row.get('from_menu') and not live and d == day0 and s:
                 sp = (spot or {}).get(sym)
                 try:
                     od = _open(menu, sym, menu._chain(sym, e), sp[0] if sp else s, e, day0, now, row['contracts'],
-                               {'target': lo * sess / 5, 'goal': goal_px}, h['rule'], p.get('avg_cost'), r,
-                               strike=row['pick']['strike'] if row.get('from_menu') else None, per_btc=sp[1] if sp else None,
-                               factor=(calib or {}).get(sym), vol=rv)
+                               {'target': lo * sess / 5, 'goal': 0.0}, h['rule'], p.get('avg_cost'), r,
+                               strike=row['pick']['strike'], per_btc=sp[1] if sp else None, factor=(calib or {}).get(sym), vol=rv)
                 except Exception:
                     od = None
                 if od:
                     pk0 = od['pick']
-                    row.update(open=od, price=od['s'], need=round(goal_px, 4))
-                    row['pick'] = {'strike': pk0['strike'], 'premium': od['credit'] / 100 / row['contracts'], 'kind': 'open', 'delta': pk0['delta'],
-                                   'bid': None, 'ask': None, 'contract': pk0['contract'], 'yield': pk0['fair'] / od['s'], 'short_of_goal': od['short_of_goal']}
+                    row.update(open=od, price=od['s'])
+                    row['pick'] = {**row['pick'], 'premium': od['credit'] / 100 / row['contracts'], 'kind': 'open', 'delta': pk0['delta'],
+                                   'bid': None, 'ask': None}
             pk = row.get('pick')
             if pk:
                 row['credit'] = round(pk['premium'] * 100 * row['contracts'], 2)
+                cover = date.fromisoformat(row['expiry']) if row.get('moved_from') else None
                 for d2, e2 in h['sales']:
-                    if today_sales and d2 == day0:
+                    if today_sales and d2 == day0 or cover and d2 <= cover:
                         continue
                     rest += pk['premium'] * 100 * math.sqrt(_sessions(clock, start_of(d2), e2) / sess)
                 if today_sales:
@@ -528,9 +561,10 @@ def night_alert(pl, skip=()):
     for x in rows:
         o = x['open']
         legs = ', '.join(('%dx ' % y['n'] if y['n'] > 1 else '') + f"${strike(y['strike'])} at ${y['limit']:.2f}" for y in o['orders'])
-        when = 'today' if x['same_day'] and pl['is_today'] else _md(x['expiry'])
+        when = 'today' if x['same_day'] and pl['is_today'] else f"{DAY[date.fromisoformat(x['expiry']).weekday()][:3]} {_md(x['expiry'])}"
         low = f"${o['s_low']:.2f}" + (f" (bitcoin ${o['btc_low']:,.0f})" if o.get('btc_low') else '')
-        parts.append(f"{x['symbol']} calls for {when}: {legs}. Fills if it opens at {low} or higher; about ${o['credit']:,.0f} at a flat open")
+        why = (' (nothing sooner pays' + (' at or over your cost)' if x.get('above_cost') else ' enough)')) if x.get('moved_from') else ''
+        parts.append(f"{x['symbol']} calls for {when}{why}: {legs}. Fills if it opens at {low} or higher; about ${o['credit']:,.0f} at a flat open")
     body = 'Sell to open, limit, good for the day. ' + '. '.join(parts) + '.'
     if pl['goal']:
         body += f" This week ${pl['so_far']:,.0f} of your ${pl['goal']:,.0f} goal."
