@@ -1,6 +1,8 @@
-import {drawChart, getTargets, projectionFor, provisionalBottom, layers, indicators, fmtDate, usd, approx, percent, GOLD, MINT, IRIS} from './crystal.js'
+import {drawChart, gainText, getTargets, projectionFor, provisionalBottom, layers, indicators, fmtDate, usd, approx, percent, GOLD, MINT, IRIS, UNDER, COST} from './crystal.js'
 let app,quoteBox,OPTS={}
 const SITE='https://bitcoin.connoraherne.com/crystal-ball/'
+// your bitcoin's average cost, which Basis hands over (mountInto's opts.cost); the public page has none
+const mine=()=>typeof OPTS==='object' && OPTS?OPTS.cost:null
 function el(tag,className,content){
   const node=document.createElement(tag)
   if(className)node.className=className
@@ -53,6 +55,7 @@ function forecastSummary(d){
       target.append(el('p',null,`Price range ${rangeText(q.price,approx)}`),
         el('p',null,`Timing window ${rangeText(q.date,fmtDate)}`))
     }
+    if(mine()?.avg>0 && q.v>0)target.append(el('p','mine',gainText(mine(),q.v).replace(' · ',' at '+approx(q.v)+': ')))
     if(q.key==='top' && d.top_era?.high){
       const high=d.top_era.high
       target.append(el('p',null,`Highest reading in the top era was ${usd(high.price)} on ${fmtDate(high.date)}.`))
@@ -79,8 +82,24 @@ function interpretation(d){
     }
     if(!n.bottom_set && rows.length)p.append(`${rows.filter(r=>r.met).length} of ${rows.length} indicators currently meet their historical bottom thresholds. `)
   }
+  const w=weeksText(d)
+  if(w)p.append(w+' ')
   if(n.halving)p.append(`The ${n.halving_est?'estimated ':''}next halving is ${fmtDate(n.halving)}.`)
   return p
+}
+// price against its 200-week average, lined up with every weekly close since the first full average
+function weeksText(d){
+  const w=d.weeks200
+  if(!w || w.now==null || !w.weeks)return ''
+  const gap=Math.abs(w.now*100).toFixed(1),since=fmtDate(w.since,{month:'short',year:'numeric'})
+  let text=`Bitcoin is ${gap}% ${w.now<0?'under':'over'} its 200-week average (${usd(w.w200)}). `
+  if(w.now<0 && w.share<.1){
+    text+=`Since ${since}, ${w.lower?`only ${w.lower} of ${w.weeks} weekly closes were lower`:`no weekly close of ${w.weeks} was lower`}`
+    if(w.lower)text+=w.lower_from===w.lower_to?`, the week of ${fmtDate(w.lower_from)}`:`, all between ${fmtDate(w.lower_from)} and ${fmtDate(w.lower_to)}${w.lower_event?', '+w.lower_event:''}`
+    text+=`: the bottom ${Math.max(w.share*100,.1).toFixed(1)}% of readings.`
+    if(w.lowest)text+=` The deepest was ${Math.abs(w.lowest.gap*100).toFixed(1)}% under, the week of ${fmtDate(w.lowest.date)}.`
+  }else text+=`${w.lower} of ${w.weeks} weekly closes since ${since} were lower.`
+  return text
 }
 function forecastEvidence(d){
   const contents=el('div')
@@ -147,11 +166,12 @@ function methodology(d){
     el('p',null,'The engine selects the highest daily price in the first two years after a halving. It tracks the lowest price from that peak to the next halving. It marks a bottom once price doubles from the low or the next halving arrives. A spot quote can update the current day before it closes.'),
     el('p',null,'Price and date forecasts take separate medians of the active rules. Each shaded window combines their ranges. Four or more estimates use the middle 50% of readings. Smaller groups show the full spread. These ranges measure disagreement among models. They carry no assigned probability.'),
     el('p',null,'The rules draw on up to three completed cycles, and many share the same price history. Historical replays use the information available at the time. Positive replay errors mean the estimate was higher or later than the outcome.'),
+    el('p',null,'The 50, 100 and 200-week averages are means of that many weekly closes (Monday to Sunday, UTC), with the week in progress at the latest price, the way most charts draw them. The 200-week view compares each weekly close since May 2014, the first with 200 weeks behind it.'),
     el('p',null,'The logarithmic price axis gives equal vertical space to equal percentage moves. Realized price uses the price at which coins last moved. The power law fits price to Bitcoin’s age, and Rainbow bands use Blockchaincenter’s formula.'),
     source])
 }
 function mount(d){
-  const state={mode:'price',range:'cycle',indicator:'mvrv',layers:new Set(),view:null}
+  const state={mode:'price',range:'cycle',indicator:'mvrv',layers:new Set(),view:null,cost:mine()}
   const panel=el('section','instrument'),toolbar=el('div','toolbar'),modes=el('div','modes'),tools=el('div','tools')
   panel.setAttribute('aria-label','Bitcoin cycle analysis')
   modes.setAttribute('role','group');modes.setAttribute('aria-label','Chart view')
@@ -173,7 +193,7 @@ function mount(d){
   function setView(view){state.view=view;render()}
   controls.append(el('span',null,'Hover to inspect · Click or tap to pin · Drag to zoom'),zoomTools)
   const figure=el('figure');figure.append(heading,host,controls,caption)
-  const names=[['price','Cycle outlook'],['compare','Compare cycles'],['indicators','Indicators']]
+  const names=[['price','Cycle outlook'],['compare','Compare cycles'],['w200','200-week average'],['indicators','Indicators']]
   const buttons=names.map(([key,label])=>{
     const b=el('button',null,label);b.type='button';b.onclick=()=>{state.mode=key;refreshControls();setView(null)};modes.append(b);return b
   })
@@ -196,8 +216,8 @@ function mount(d){
   layerBox.addEventListener('keydown',e=>{if(e.key==='Escape'){menuOpen(false);toggle.focus()}})
   function refreshControls(){
     buttons.forEach((b,i)=>b.setAttribute('aria-pressed',String(names[i][0]===state.mode)))
-    range.hidden=state.mode==='compare';metric.hidden=state.mode!=='indicators';layerBox.hidden=state.mode!=='price';menuOpen(false)
-    tools.hidden=state.mode==='compare'
+    range.hidden=state.mode==='compare' || state.mode==='w200';metric.hidden=state.mode!=='indicators';layerBox.hidden=state.mode!=='price';menuOpen(false)
+    tools.hidden=state.mode==='compare' || state.mode==='w200'
   }
   tools.append(metric,range,layerBox);toolbar.append(modes,tools)
   panel.append(toolbar,figure)
@@ -231,10 +251,15 @@ function mount(d){
       const hasEra=key=>graph.eras.some(item=>item.target.key===key)
       legend.replaceChildren(swatch('Bitcoin',GOLD),...(graph.projection.points.length?[swatch('Cycle-path estimate',IRIS,'replay')]:[]),
         ...(hasEra('bottom')?[swatch('Bottom era',MINT,'era')]:[]),...(hasEra('top')?[swatch('Top era',IRIS,'era')]:[]),
+        ...(state.cost?.avg>0?[swatch('Your average cost',COST,'replay')]:[]),
         ...layers.filter(([key])=>state.layers.has(key)).map(([,name,color])=>swatch(name,color)))
       const recovery=graph.projection.legs.at(-1)
       caption.textContent=(recovery?`The dashed estimate follows the shape of the ${recovery.source.split(' to ').map(date=>date.slice(0,4)).join('–')} recovery. Its pullbacks illustrate one route to the top target. `:graph.projection.reason+' ')+
         'After price exits an era, the chart marks its observed high or low until a more extreme price replaces it.'
+    }else if(state.mode==='w200'){
+      title.textContent='Price against its 200-week average'
+      legend.replaceChildren(swatch('Weekly close against the average',GOLD),swatch('Under the average',UNDER,'era'))
+      caption.textContent='Each point is a weekly close (Monday to Sunday, UTC) against the mean of the last 200 weekly closes; the week in progress is at the latest price. Readings over +100% are drawn at +100%. '+weeksText(d)
     }else if(state.mode==='compare'){
       title.textContent='Performance from each cycle peak'
       legend.replaceChildren(...graph.lines.map(l=>swatch(l.name,l.color)))

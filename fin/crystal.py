@@ -9,6 +9,11 @@ cycles with only the data that existed then, so its record sits beside its guess
 Rules read the last three cycles (tops 2013, 2017, 2021, 2025). A cycle top is the highest close in the two years after
 a halving; its bottom is the lowest close between that top and the next halving.
 
+Moving averages are weekly, the way charts draw them: the 50, 100 and 200-week averages are means of that many weekly
+closes (Monday to Sunday, UTC), with the week in progress at today's price. weeks200 lines price up against its
+200-week average at every weekly close since May 2014: how many closed lower than today, when, and the deepest (the
+week of Nov 20, 2022, 32% under it, after FTX).
+
 Data, all free and keyless:
 - CoinMetrics community: daily price, market cap, MVRV (realized price = market cap / MVRV / supply), supply,
   issuance in dollars, hash rate and active addresses, from 2010-07-18.
@@ -389,7 +394,7 @@ class Series:
         self.transferred, self.cvdd = tr, cv
         self.terminal = [21 * t if t else None for t in tr]
         self.balanced = [r - t if r and t else None for r, t in zip(self.realized, tr)]
-        self.w200 = self._ma(p, 1400)
+        self.w50, self.w100, self.w200 = (self._wma(p, w) for w in (50, 100, 200))
         self.d200 = self._ma(p, 200)
         self.d111 = self._ma(p, 111)
         self.d350 = self._ma(p, 350)
@@ -429,6 +434,19 @@ class Series:
         self._ml = self._prefix([math.log10(a * a) if a else None for a in self.adr30],
                                 [math.log10(m) if m else None for m in self.mcap])
         self.halvings = [self.idx[h] for h in HALVINGS if h in self.idx]
+
+    def _wma(self, p, k):
+        """The k-week average each day, the way charts draw it: the mean of the last k weekly closes (weeks run Monday to
+        Sunday, UTC), the week in progress closing at that day's price."""
+        out, closes, pre = [None] * self.n, [], [0.0]           # pre: running sum of completed weekly closes
+        for i in range(self.n):
+            x = p[i]
+            if x is not None and len(closes) + 1 >= k:
+                out[i] = (pre[-1] - pre[len(closes) + 1 - k] + x) / k
+            if date.fromisoformat(self.dates[i]).weekday() == 6 and x is not None:     # Sunday closes the week
+                closes.append(x)
+                pre.append(pre[-1] + x)
+        return out
 
     @staticmethod
     def _ma(a, k):
@@ -1314,6 +1332,45 @@ def _signals(s, cyc, k, which):
     return {'cycles': [s.dates[i] for i in idx], 'rows': out}
 
 
+WEEK_EVENTS = [('2022-11-06', '2023-01-15', 'after FTX'), ('2020-03-08', '2020-03-22', 'the COVID crash')]
+
+
+def _weeks_200(s, k):
+    """Price against its 200-week average at every weekly close since the first full average (May 2014), and where
+    today stands among them: how many closed lower, when, and the deepest. The week in progress counts at today's
+    price and is left out of the comparison."""
+    rows = []
+    for i in range(k + 1):
+        if s.w200[i] and s.p[i] and (date.fromisoformat(s.dates[i]).weekday() == 6 or i == k):
+            rows.append((s.dates[i], s.p[i] / s.w200[i] - 1, s.p[i], s.w200[i]))
+    if not rows:
+        return None
+    done, now = rows[:-1], rows[-1]                          # today is the week in progress, even on a Sunday
+    lower = [r for r in done if r[1] < now[1]]
+    low = min(done, key=lambda r: r[1]) if done else None
+    runs, cur = [], None                                     # stretches of weekly closes under the average
+    for r in done + [now]:
+        if r[1] < 0:
+            cur = cur or {'start': r[0], 'weeks': 0, 'low': r[1], 'low_date': r[0]}
+            cur['end'], cur['weeks'] = r[0], cur['weeks'] + 1
+            if r[1] < cur['low']:
+                cur['low'], cur['low_date'] = r[1], r[0]
+        elif cur:
+            runs.append(cur)
+            cur = None
+    if cur:
+        runs.append(cur)
+    tag = lambda d: next((t for a, b, t in WEEK_EVENTS if a <= d <= b), None)
+    return {'now': _sig(now[1], 4), 'w200': _sig(now[3], 6), 'w100': _sig(s.w100[k], 6), 'w50': _sig(s.w50[k], 6),
+            'weeks': len(done), 'since': done[0][0] if done else None, 'lower': len(lower),
+            'share': len(lower) / len(done) if done else None,
+            'lower_from': lower[0][0] if lower else None, 'lower_to': lower[-1][0] if lower else None,
+            'lower_event': tag(lower[0][0]) if lower and tag(lower[0][0]) == tag(lower[-1][0]) else None,
+            'lowest': {'date': low[0], 'gap': _sig(low[1], 4), 'price': _sig(low[2], 6), 'event': tag(low[0])} if low else None,
+            'under': [{**r, 'low': _sig(r['low'], 4), 'event': tag(r['low_date'])} for r in runs],
+            'series': [[r[0], _sig(r[1], 4), _sig(r[2], 6), _sig(r[3], 6)] for r in rows]}
+
+
 def _mining(s, chain, k):
     """How hash rate and difficulty scale with price, and what the price says the hash rate will do."""
     lp = [math.log(x) if x else None for x in s.p]
@@ -1497,7 +1554,7 @@ def _treasury(folder, s, k, levels):
 # ---- the analysis ------------------------------------------------------------------------------------------------------
 def _series_out(s):
     keep = {'p': s.p, 'realized': s.realized, 'terminal': s.terminal, 'balanced': s.balanced, 'cvdd': s.cvdd,
-            'w200': s.w200, 'mvrv': s.mvrv, 'z': s.z, 'puell': s.puell, 'mayer': s.mayer, 'hash': s.h30,
+            'w200': s.w200, 'w100': s.w100, 'w50': s.w50, 'mvrv': s.mvrv, 'z': s.z, 'puell': s.puell, 'mayer': s.mayer, 'hash': s.h30,
             'diff': s.diff, 'thermo': s.thermo}
     return {k: [_sig(x, 5) for x in v] for k, v in keep.items()}
 
@@ -1579,6 +1636,7 @@ def analyze(folder):
         'checkpoints': _checkpoints(s, cyc, c, crowd),
         'signals': {'bottom': bsig, 'top': tsig},
         'mining': _mining(s, chain, k),
+        'weeks200': _weeks_200(s, k),
         'cycles': cycles,
         'halvings': HALVINGS,
         'power': {'a': fit[0], 'b': fit[1]} if fit else None,

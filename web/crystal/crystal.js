@@ -6,7 +6,8 @@ function projectionFor(data){
   return projections.get(data)
 }
 const DAY = 86400000
-const MINT = '#79dfc7', IRIS = '#c6aaff', GOLD = '#ffad58'
+const MINT = '#79dfc7', IRIS = '#c6aaff', GOLD = '#ffad58', UNDER = '#e47475', COST = '#a8e06e'
+const GAP_CAP = 1
 const cycleColors = ['#79a6ce', '#80cdbb', '#bc9be5', GOLD]
 const time = d => d ? Date.parse(d + 'T00:00:00Z') : NaN
 const valid = Number.isFinite
@@ -19,9 +20,11 @@ const fmtDate = (d, options = {month:'short', day:'numeric', year:'numeric'}) =>
 const usd = v => positive(v) ? v.toLocaleString('en-US', {style:'currency',currency:'USD',maximumFractionDigits:v<1?3:0}) : 'Unavailable'
 const approx = v => positive(v) ? usd(Number(v.toPrecision(3))) : 'Unavailable'
 const percent = v => valid(v) ? `${v>0?'+':''}${(v*100).toFixed(1)}%` : 'Unavailable'
+const wholePercent = v => `${v>0?'+':''}${Math.round(v*100)}%`
 const shortUSD = v => v >= 1e6 ? `$${+(v/1e6).toPrecision(3)}M` : v >= 1000 ? `$${+(v/1000).toPrecision(3)}k` : `$${+v.toPrecision(3)}`
 const layers = [
   ['realized','Realized price','#86afdf'],['w200','200-week average','#dd9eba'],
+  ['w100','100-week average','#9d98ad'],['w50','50-week average','#e07a5f'],
   ['terminal','Terminal price','#c68ae7'],['balanced','Balanced price','#7fc5ac'],
   ['cvdd','CVDD','#d0bf74'],['power','Power law','#92bee2'],['rainbow','Rainbow bands','#d58e96']
 ]
@@ -119,6 +122,19 @@ function chartData(d,state){
   const preceding=history.filter(c=>c.bottom_set && c.bottom && time(c.bottom)<time(d.now.top)).at(-1)
   const start=state.range==='all'?full:Math.max(full,time(preceding?.bottom) || now-4*365*DAY)
   const from=state.range==='drop' && d.now.top?time(d.now.top)-45*DAY:start
+  if(state.mode==='w200'){
+    const w=d.weeks200,rows=w?.series||[]
+    const at=i=>rows.map(r=>[time(r[0]),r[i]])
+    const gap=at(1),capped=gap.map(([t,v])=>[t,valid(v)?Math.min(v,GAP_CAP):v])
+    const lo=gap.length?gap[0][0]:full
+    const events=[]
+    if(w?.lowest)events.push({t:time(w.lowest.date),v:w.lowest.gap,name:'Lowest weekly close',color:'#f4f1ec',side:1,up:false,
+      date:fmtDate(w.lowest.date,{month:'short',year:'numeric'})+(w.lowest.event?', '+w.lowest.event:'')})
+    return {from:lo,to:now+120*DAY,now,log:false,kind:'w200',targets:[],events,
+      lines:[{name:'Against the 200-week average',color:GOLD,points:capped,raw:gap},
+        {name:'Weekly close',points:at(2),hidden:true,fmt:usd},{name:'200-week average',points:at(3),hidden:true,fmt:usd}],
+      domain:[...capped.map(p=>p[1]),0],axis:v=>v>=GAP_CAP?wholePercent(v)+'+':wholePercent(v),value:percent,unit:'Weekly close against its 200-week average'}
+  }
   if(state.mode==='indicators'){
     const label=indicators.find(([k])=>k===state.indicator)[1]
     const points=dailyLine(d,state.indicator,from,now)
@@ -150,6 +166,11 @@ function chartData(d,state){
     }else points=dailyLine(d,key,from,now)
     domain.push(...points.map(p=>p[1]))
     lines.push({name,color,points,model:key==='power'})
+  }
+  const cost=state.cost
+  if(positive(cost?.avg)){
+    lines.push({name:'Your average cost',color:COST,points:[[from,cost.avg],[to,cost.avg]],model:true,cost:true})
+    domain.push(cost.avg)
   }
   const projection=projectionFor(d)
   if(projection.points.length){
@@ -185,6 +206,12 @@ function chartData(d,state){
   }
   for(const e of events)if(e.t>=from && e.t<=to)domain.push(e.v)
   return {from,to,now,log:true,lines:[...lines,price],targets,events,models,eras,projection,domain,axis:shortUSD,value:usd,unit:'USD · logarithmic',kind:'price'}
+}
+// what your bitcoin would be up or down at a price, from its average cost (and in dollars when the amount is known)
+function gainText(cost,v){
+  const g=v/cost.avg-1
+  const usdGain=positive(cost.btc)?` (${g<0?'-':'+'}${usd(Math.abs(cost.btc*(v-cost.avg)))})`:''
+  return `Your bitcoin · ${percent(g)}${usdGain}`
 }
 function paths(points,X,Y,defined){
   const segments=[]
@@ -272,13 +299,29 @@ function drawChart(host,d,state,changeView){
       lastHalving=x
     }
   }
+  if(kind==='w200'){
+    const gap=graph.lines[0].points.filter(([,v])=>valid(v))
+    if(gap.length){
+      const under=gap.map(([t,v])=>`${X(t).toFixed(1)} ${Y(Math.min(v,0)).toFixed(1)}`).join('L')
+      add('path',{d:`M${X(gap[0][0]).toFixed(1)} ${Y(0).toFixed(1)}L${under}L${X(gap.at(-1)[0]).toFixed(1)} ${Y(0).toFixed(1)}Z`,fill:UNDER,'fill-opacity':.42},null,body)
+    }
+    line(L,Y(0),R,Y(0),{stroke:'#ddd5e3','stroke-width':1.2,opacity:.8},body)
+    add('text',{x:L+8,y:Y(0)-7,class:'zone-label'},'200-WEEK AVERAGE')
+    labels.push({l:L+4,r:L+150,t:Y(0)-20,b:Y(0)-2})
+  }
   for(const l of graph.lines){
+    if(l.hidden)continue
     const p=paths(l.points,X,Y,defined)
     if(kind==='price' && l.name==='BTC / USD' && p.length===1){
       const first=l.points.find(([t,v])=>defined(v)),last=l.points.findLast(([t,v])=>defined(v))
       add('path',{d:`${p[0]}L${X(last[0])} ${B}L${X(first[0])} ${B}Z`,fill:'url(#price-wash)'},null,body)
     }
     add('path',{d:p.join(''),fill:'none',stroke:l.color,'stroke-width':l.color===GOLD || l.projection?2:1.5,'stroke-linejoin':'round','stroke-dasharray':l.model?'4 4':'none'},null,body)
+    if(l.cost && Y(l.points[0][1])>T+14 && Y(l.points[0][1])<B-6){
+      const y=Y(l.points[0][1]),text=`Your average cost ${shortUSD(l.points[0][1])}`
+      add('text',{x:L+8,y:y-7,class:'annotation',style:`--ink:${COST};font-size:12px`},text)
+      labels.push({l:L+4,r:L+12+text.length*6.6,t:y-20,b:y-2})
+    }
   }
   if(now>=from && now<=to){
     line(X(now),T,X(now),B,{stroke:'#ddd5e3','stroke-dasharray':'3 5',opacity:.6},body)
@@ -345,6 +388,20 @@ function drawChart(host,d,state,changeView){
       add('circle',{cx:X(now),cy:Y(d.price),r:3.8,fill:GOLD,stroke:'#271d16','stroke-width':1.4,...hotspot(now,[d.spot?'Latest spot quote':'Latest daily close'],d.price)})
     }
   }
+  if(kind==='w200'){
+    for(const e of graph.events){
+      const hit=hotspot(e.t,[`${e.name} · ${percent(e.v)}`,e.date].filter(Boolean),e.v)
+      marker(e.t,e.v,e.color,false,hit)
+      annotate(e.t,e.v,mobile?'Lowest':e.name,percent(e.v),e.color,e.side,e.up,e.date,hit)
+    }
+    const last=graph.lines[0].points.at(-1)
+    if(last && valid(last[1])){
+      const hit=hotspot(last[0],['Now, the week in progress'],last[1])
+      add('circle',{cx:X(last[0]),cy:Y(last[1]),r:8,fill:GOLD,opacity:.16})
+      add('circle',{cx:X(last[0]),cy:Y(last[1]),r:3.8,fill:GOLD,stroke:'#271d16','stroke-width':1.4,...hit})
+      annotate(last[0],last[1],'Now',percent(graph.lines[0].raw.at(-1)[1]),GOLD,-1,false,'',hit)
+    }
+  }
   const overlay=add('g',{'pointer-events':'none'})
   const selection=add('rect',{y:T,height:B-T,fill:IRIS,'fill-opacity':.15,stroke:IRIS,visibility:'hidden'},null,overlay)
   const cross=line(L,T,L,B,{stroke:'#dad5df',opacity:.65,visibility:'hidden','stroke-dasharray':'2 3'},overlay)
@@ -360,20 +417,25 @@ function drawChart(host,d,state,changeView){
   }
   function valueAt(points,t){
     if(!points.length || t<points[0][0] || t>points.at(-1)[0])return null
-    const fraction=(t-points[0][0])/(points.at(-1)[0]-points[0][0]||1)
-    return points[Math.round(fraction*(points.length-1))][1]
+    let a=0,b=points.length-1
+    while(b-a>1){const m=(a+b)>>1;if(points[m][0]<=t)a=m;else b=m}
+    return (t-points[a][0]<=points[b][0]-t?points[a]:points[b])[1]
   }
   function inspect(t,hit=null,pointerY=null){
     current=clamp(hit?.t??t,from,to);activeHit=hit
     const x=X(current), title=kind==='compare'?`Day ${Math.round(current)} after peak`:fmtDate(current)
     const rows=hit?[...hit.rows]:[]
     dots.replaceChildren()
+    let price=null
     for(const l of graph.lines){
       const v=valueAt(l.points,current)
       if(!defined(v))continue
-      rows.push(`${l.name} · ${graph.value(v)}`)
-      add('circle',{cx:x,cy:Y(v),r:3.3,fill:l.color,stroke:'#181620','stroke-width':1.4},null,dots)
+      rows.push(`${l.name} · ${(l.fmt||graph.value)(l.raw?valueAt(l.raw,current):v)}`)
+      if(l.name==='BTC / USD' || (l.projection && current>now))price=v
+      if(!l.hidden)add('circle',{cx:x,cy:Y(v),r:3.3,fill:l.color,stroke:'#181620','stroke-width':1.4},null,dots)
     }
+    const cost=state.cost,mark=hit && defined(hit.v) && kind==='price'?hit.v:price
+    if(kind==='price' && positive(cost?.avg) && positive(mark))rows.push(gainText(cost,mark))
     if(hit && defined(hit.v))add('circle',{cx:x,cy:Y(hit.v),r:6,stroke:'#f4f1ec','stroke-width':1.5,fill:'none'},null,dots)
     if(graph.models?.length && pointerY!=null){
       const values=graph.models.map(curve=>valueAt(curve,current))
@@ -458,5 +520,5 @@ function drawChart(host,d,state,changeView){
   host.replaceChildren(root,tip,live)
   return graph
 }
-export {drawChart, getTargets, projectionFor, provisionalBottom, layers, indicators, fmtDate, usd, approx, percent, time, DAY, GOLD, MINT, IRIS, cycleColors}
+export {drawChart, gainText, getTargets, projectionFor, provisionalBottom, layers, indicators, fmtDate, usd, approx, percent, time, DAY, GOLD, MINT, IRIS, UNDER, COST, cycleColors}
 

@@ -70,6 +70,7 @@
 .cbx .readout strong{font:500 clamp(1.7rem,2.7vw,2.45rem)/1.25 var(--mono);letter-spacing:-.075em}
 .cbx .readout time{color:var(--ink);font:500 .92rem var(--mono)}
 .cbx .target p{font-size:.94rem;color:var(--muted)}
+.cbx .target p.mine{color:#a8e06e}
 .cbx .interpretation{margin:1.25rem 0 1.65rem;line-height:1.6;font-size:1.04rem;max-width:98ch;color:var(--muted)}
 .cbx .interpretation strong{color:var(--text)}
 .cbx .evidence{border-top:1px solid var(--border)}

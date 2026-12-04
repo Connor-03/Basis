@@ -378,6 +378,13 @@ def crystal_math():
     ok(any(t['record'] for t in a['questions']['bottom_price']['takes']) and a['questions']['top_date']['record'],
        'takes are replayed on past cycles')
     ok(a['questions']['top_date']['crowd']['mid'] > a['as_of'], 'the next top is ahead')
+    w = a['weeks200']
+    sundays = [d for d in sorted(cm) if date.fromisoformat(d).weekday() == 6 and d < a['as_of']]
+    last = sundays[-1]
+    avg = sum(cm[d][0] for d in sundays[-200:]) / 200
+    ok(w and w['since'] == sundays[199] and w['weeks'] == len(sundays) - 199 and abs(w['series'][-2][1] - (cm[last][0] / avg - 1)) < 1e-3
+       and w['lower'] == sum(1 for r in w['series'][:-1] if r[1] < w['now']),
+       'the 200-week average is the mean of 200 weekly closes, and today is ranked against every weekly close')
     # eras: a window the price sits in is entered, and its low is the lowest reading inside it
     a['now'].update(top='2025-10-06', bottom_set=False)
     a['questions']['bottom_price']['crowd'] = {'lo': 1.0, 'mid': 2.0, 'hi': 1e9}
