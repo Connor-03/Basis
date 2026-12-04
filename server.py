@@ -51,7 +51,8 @@ db.x('CREATE TABLE IF NOT EXISTS live_points(ts REAL PRIMARY KEY, value REAL NOT
 if 'loan' not in {r['name'] for r in db.q('PRAGMA table_info(live_points)')}:
     db.x('ALTER TABLE live_points ADD COLUMN loan REAL')     # the margin loan at that moment, for the Assets chart
 ALERT_DEFAULTS = {'monday_menu': True, 'margin': True, 'margin_threshold': 2000, 'big_move_pct': 5.0, 'doom': True, 'called_away': True,
-                  'weekly': True, 'news': True, 'bands': True, 'roll': True, 'computer': True, 'calls_today': True}
+                  'weekly': True, 'news': True, 'bands': True, 'roll': True, 'computer': True, 'calls_today': True,
+                  'open_orders': True, 'open_orders_hour': 22.0}
 STATE = {'started': time.time(), 'data_v': 1, 'quote_v': 0, 'model': None, 'model_key': None, 'model_at': 0, 'menu': None, 'menu_at': 0,
          'sync': {}, 'errors': [], 'seen': time.time()}
 JOB = {'running': False, 'step': '', 'error': None, 'done': False, 'waiting': False, 'skip': False}       # the first sync after linking a brokerage
@@ -141,7 +142,9 @@ def menu(force=False):
     syms = set(watch) | {p['symbol'] for p in m['positions'] if p['class'] != 'Crypto' and not p['symbol'].endswith('-USD')}
     built = MENU.build(m, q, prices, rules, back, bands=band_readings(syms, prices), band_test=band_test())
     try:
-        built['plan'] = goal.plan(MENU, built, m, q, rules, m['premium_goal'], prices)
+        built['plan'] = goal.plan(MENU, built, m, q, rules, m['premium_goal'], prices, calib=goal.calibration(db))
+        goal.remember(db, built['plan'])
+        built['plan']['record'] = goal.record(db)
     except Exception as e:
         log('call plan:', e)
         traceback.print_exc()
@@ -1193,13 +1196,35 @@ def alerts(m, session, et):
             db.x('INSERT OR REPLACE INTO daily(d, net_worth, accounts_total, invested, day_change, data) VALUES(?,?,?,?,?,?)',
                  (today, m['net_worth'], m['accounts_total'], m['invested'], m['day_change'],
                   json.dumps({a['name']: round(a['equity'], 2) for a in m['accounts']})))
-    if not regular:
-        return
-    # Monday (or the first trading day of the week) after 9:45: the options menu
-    minutes = et.hour * 60 + et.minute
-    week = '%d-W%02d' % et.isocalendar()[:2]
     def sent(k):
         return db.one('SELECT key FROM push_sent WHERE key=?', (k,))
+    # limit orders to leave overnight for the next open (fin/goal.py), at the hour picked in Settings
+    if cfg.get('open_orders', True) and m.get('sells_options') and not regular:
+        day, at = goal.night_due(et.replace(tzinfo=None), float(cfg.get('open_orders_hour', 22)))
+        key = 'openorders:' + day.isoformat()
+        if at <= et.replace(tzinfo=None) and not sent(key):
+            try:
+                pl = menu(force=True).get('plan') or {'due': [], 'live': True}
+                note = goal.night_alert(pl)
+                if note:
+                    push.once(db, key, note, log=log)
+                    goal.remember(db, pl, alerted=True)
+                else:
+                    db.x('INSERT OR IGNORE INTO push_sent(key) VALUES(?)', (key,))
+            except Exception as e:
+                log('open orders:', e)
+    if not regular:
+        return
+    minutes = et.hour * 60 + et.minute
+    # a few minutes after the open: how last night's orders did against the real opening prices
+    night = (db.setting('open_orders', {}) or {}).get(today)
+    if minutes >= 9 * 60 + 33 and night and not night.get('checked'):
+        try:
+            goal.check(db, sync.YH, today)
+        except Exception as e:
+            log('open orders check:', e)
+    # Monday (or the first trading day of the week) after 9:45: the options menu
+    week = '%d-W%02d' % et.isocalendar()[:2]
     if et.weekday() <= 1 and minutes >= 9 * 60 + 45:
         want_menu = cfg['monday_menu'] and m.get('sells_options') and not sent('menu:' + week)
         want_week = cfg.get('weekly', True) and not sent('week:' + week)
@@ -1230,7 +1255,7 @@ def alerts(m, session, et):
             skip = set()
             if cfg['monday_menu']:
                 skip |= {x['symbol'] for x in pl['due'] if x.get('from_menu')}       # already on the Monday menu's alert
-            note = goal.alert(pl, skip)
+            note = goal.alert(pl, skip, night=bool(night))
             if note:
                 push.once(db, 'calls:' + today, note, log=log)
             else:
@@ -2322,12 +2347,17 @@ def post_action(p, b):
         return {'sent': n}
     if p == '/api/alerts':
         cur = {**ALERT_DEFAULTS, **(db.setting('alerts', {}) or {})}
-        for k in ('monday_menu', 'margin', 'called_away', 'weekly', 'news', 'bands', 'roll', 'computer', 'calls_today'):
+        for k in ('monday_menu', 'margin', 'called_away', 'weekly', 'news', 'bands', 'roll', 'computer', 'calls_today', 'open_orders'):
             if k in b:
                 cur[k] = bool(b[k])
         for k in ('margin_threshold', 'big_move_pct'):
             if k in b and b[k] not in (None, ''):
                 cur[k] = float(b[k])
+        if b.get('open_orders_hour') not in (None, ''):
+            h = float(b['open_orders_hour'])
+            if not (18 <= h < 24 or 0 <= h <= 9):
+                raise ValueError('Pick a time from 6 PM to 9 AM (Eastern).')
+            cur['open_orders_hour'] = h
         db.set_setting('alerts', cur)
         return cur
     if p == '/api/first-run':

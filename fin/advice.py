@@ -148,7 +148,7 @@ def takes(m, ctx):
     vst = (((p.get('bench') or {}).get('VOO') or {}).get('stats') or {})
 
     def add(key, tone, title, text, facts=(), link=None):
-        out.append({'key': key, 'tone': tone, 'title': title, 'text': text, 'facts': [list(f) for f in facts], 'link': link})
+        out.append({'key': key, 'tone': tone, 'title': title, 'text': text, 'facts': [list(f) for f in facts if f], 'link': link})
 
     # ---- against the market ----
     yr = score.get('1y') or score.get('all')

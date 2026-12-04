@@ -20,6 +20,18 @@ Strikes are priced at the bid and ask while the market is open. Outside it, Yaho
 usable implied volatility, so a sale is estimated from the stock's last 20 daily moves instead (taking half a day's
 swings to happen in the hours the market is open), and the morning alert waits for live quotes.
 
+Orders for the open: while the market is closed, each call due at the next open comes with limit orders to leave
+overnight (Robinhood holds an order placed after hours until the open). The share price at the open is estimated from
+the newest price there is (a pre-market trade, Basis's overnight estimate, or Bitcoin's price for a spot bitcoin fund),
+and the contract's volatility from its own last trades, each priced against the share price when it was made. Those
+trades price the whole 24 hours to expiry; prices move faster while the market is open, so a contract that expires the
+same day is priced at SESSION times that (learned from the mornings since: see check()). What is left of the night can
+move the open about NIGHT times as fast as the session. A limit is what the call is worth if the stock opens FILL_SD of
+those overnight moves under the estimate, so it fills unless the open is worse than that (about 2 times in 3 on price
+alone); at a higher open it fills at the market price, above the limit. Several lots are laddered: from the highest
+strike worth selling down to the pick, safest first. Each morning after the open Basis reads the real prices and keeps
+a record: whether each limit would have filled, how far the open came from the estimate, and the session volatility.
+
 Each sale due today gets a strike: the highest one that pays at least your weekly target return (target_low) for the
 trading time it is open, at least 5 cents, and its share of what is left of the week's goal, with at most a 30% chance
 of being called (delta). When nothing that safe pays the goal's share, it is the highest strike that pays the target,
@@ -28,10 +40,12 @@ sales are priced from each holding's next one by the square root of the trading 
 about that way), so the week's pace is an estimate at today's prices.
 """
 import math
+import time
 from collections import defaultdict
 from datetime import date, datetime, timedelta, timezone
 
 from . import options as optlib
+from . import theta
 from .market import eastern_now
 from .theta import Clock, trading_day
 
@@ -42,6 +56,10 @@ TOP_DELTA = 0.30                            # at most about a 30% chance of the 
 INTRADAY = 0.5                              # share of a day's price swings that happen while the market is open
 SAME_DAY_CUTOFF = 13 * 60 + 30              # same-day calls until 1:30 PM Eastern
 SELL_AT = 9 * 60 + 45                       # a day's sale is priced from 9:45 AM Eastern
+SESSION = 1.2                               # a same-day contract's volatility while the market is open, against its 24 hours
+NIGHT = 0.5                                 # the rest of the night moves the open about this fast as the session
+FILL_SD = 0.5                               # a limit fills unless the open is this many overnight moves under the estimate
+OPEN = 9 * 60 + 30
 DAY = ('Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday')
 
 
@@ -208,7 +226,122 @@ def _pick(chain, s, now, exp, sess, need, rule, basis, r, live, vol=None):
     return {**x, 'short_of_goal': not on_goal and need['goal'] > floor}
 
 
-def plan(menu, built, model, quotes, rules, goal, prices=None, now=None):
+def _ncdf(x):
+    return 0.5 * (1 + math.erf(x / math.sqrt(2)))
+
+
+def implied(px, s, k, years, r=0.04):
+    """The volatility a call's price implies, or None."""
+    if not (px and s and k and years > 0) or px <= max(s - k, 0.0) + 1e-4:
+        return None
+    lo, hi = 0.01, 8.0
+    for _ in range(70):
+        mid = (lo + hi) / 2
+        v = optlib.bs(s, k, years, mid, r, 'C')[0]
+        if v is None:
+            return None
+        lo, hi = (mid, hi) if v < px else (lo, mid)
+    v = (lo + hi) / 2
+    return v if 0.03 < v < 7.5 else None
+
+
+_XBARS = {}
+
+
+def _xbars(yahoo, sym, ttl=600):
+    """Five-minute closes over the last few days, before and after hours too: [(unix, open, close)]."""
+    hit = _XBARS.get(sym)
+    if hit and time.time() - hit[0] < ttl:
+        return hit[1]
+    try:
+        d = yahoo._get(f'https://query1.finance.yahoo.com/v8/finance/chart/{sym}?period1={int(time.time()) - 5 * 86400}'
+                       f'&period2={int(time.time()) + 60}&interval=5m&includePrePost=true')
+        res = ((d.get('chart') or {}).get('result') or [None])[0] or {}
+        q = ((res.get('indicators') or {}).get('quote') or [{}])[0]
+        pts = [(t, o, c) for t, o, c in zip(res.get('timestamp') or [], q.get('open') or [], q.get('close') or []) if c is not None]
+    except Exception:
+        pts = []
+    _XBARS[sym] = (time.time(), pts)
+    return pts
+
+
+def last_vol(yahoo, sym, chain, exp, s):
+    """The volatility the contract's last trades imply, the median near the money: each trade priced against the share
+    price when it was made. None with fewer than two trades in the last 30 hours."""
+    close = theta.unix(datetime(exp.year, exp.month, exp.day, 16))
+    bars, vols = None, []
+    for o in chain.get('calls') or ():
+        lt, px = o.get('lastTradeDate'), o.get('lastPrice')
+        if not lt or not px or time.time() - lt > 30 * 3600 or abs(o['strike'] / s - 1) > 0.08:
+            continue
+        bars = bars if bars is not None else _xbars(yahoo, sym)
+        at = theta._price_at(bars, lt)
+        v = implied(px, at, o['strike'], max(close - lt, 600) / (365 * 86400)) if at else None
+        if v:
+            vols.append(v)
+    vols.sort()
+    return vols[len(vols) // 2] if len(vols) >= 2 else None
+
+
+def _open(menu, sym, chain, s, exp, day0, now, n, need, rule, basis, r, strike=None, per_btc=None, factor=None, vol=None):
+    """Limit orders to leave overnight for a call sold at the next open (see the module docstring), or None."""
+    if not chain or not s:
+        return None
+    t_open = datetime(day0.year, day0.month, day0.day, OPEN // 60, OPEN % 60)
+    yrs = (datetime(exp.year, exp.month, exp.day, 16) - t_open).total_seconds() / (365 * 86400)
+    if yrs <= 0:
+        return None
+    base, src = last_vol(menu.y, sym, chain, exp, s), 'last trades'
+    if not base:
+        base, src = vol, 'recent moves'
+    if not base:
+        return None
+    sessions = sum(trading_day(day0 + timedelta(days=i)) for i in range((exp - day0).days + 1))
+    share = min(sessions * 6.5 / (yrs * 8760), 1.0)                 # the part of the contract's time the market is open
+    f = factor or SESSION
+    sig = base * (1 + (f - 1) * share)
+    sd = NIGHT * sig * math.sqrt(max((t_open - now).total_seconds(), 0) / (365 * 86400))
+    s_low = s * math.exp(-FILL_SD * sd)
+    rows = []
+    for o in chain.get('calls') or ():
+        k = o['strike']
+        if k <= s * 1.002 or rule.get('calls_above_basis') and basis and k < basis or strike is not None and abs(k - strike) > 1e-6:
+            continue
+        fair, delta = optlib.bs(s, k, yrs, sig, r, 'C')
+        low = optlib.bs(s_low, k, yrs, sig, r, 'C')[0]
+        if not fair or delta is None or low is None:
+            continue
+        d2 = (math.log(s / k) + (r - sig * sig / 2) * yrs) / (sig * math.sqrt(yrs))
+        rows.append({'strike': k, 'fair': round(fair, 4), 'delta': delta, 'called': _ncdf(d2), 'contract': o.get('contractSymbol'),
+                     'limit': max(math.floor(low * 100 + 1e-6) / 100, 0.01)})
+    if strike is not None:
+        if not rows:
+            return None
+        pick, legs, short = rows[0], [rows[0]] * n, False
+    else:
+        floor = max(need['target'] * s, MIN_PREMIUM)
+        worth = [x for x in rows if x['fair'] >= floor and x['delta'] <= TOP_DELTA]
+        if not worth:
+            return None
+        on_goal = [x for x in worth if x['fair'] >= need['goal']]
+        pick = max(on_goal or worth, key=lambda x: x['strike'])
+        short = not on_goal and need['goal'] > floor
+        ladder = sorted((x for x in worth if x['strike'] >= pick['strike']), key=lambda x: -x['strike'])     # safest first
+        legs = [ladder[math.ceil(i * (len(ladder) - 1) / (n - 1))] for i in range(n)] if n > 1 else [pick]
+    orders = []
+    for x in legs:
+        if orders and orders[-1]['strike'] == x['strike']:
+            orders[-1]['n'] += 1
+        else:
+            orders.append({**x, 'n': 1})
+    credit = sum(x['fair'] * 100 * x['n'] for x in orders)
+    return {'orders': orders, 'pick': pick, 'short_of_goal': short, 's': round(s, 4), 's_low': round(s_low, 4),
+            'btc_low': round(s_low / per_btc) if per_btc else None, 'iv': round(sig, 4), 'iv_base': round(base, 4), 'iv_from': src,
+            'factor': f, 'sd': round(sd, 4), 'fill': round(_ncdf(FILL_SD), 2), 'credit': round(credit, 2),
+            'floor_credit': round(sum(x['limit'] * 100 * x['n'] for x in orders), 2), 'at': t_open.isoformat()}
+
+
+def plan(menu, built, model, quotes, rules, goal, prices=None, now=None, spot=None, calib=None):
     """This week's covered calls: what is due today, each holding's rhythm, and the week's pace at today's prices."""
     now = (now or eastern_now()).replace(tzinfo=None)
     today = now.date()
@@ -285,6 +418,8 @@ def plan(menu, built, model, quotes, rules, goal, prices=None, now=None):
             er = datetime.fromtimestamp(er, timezone.utc).date() if er and p.get('class') == 'Stock' else None
             row = {'symbol': sym, 'day': d.isoformat(), 'expiry': e.isoformat(), 'same_day': d == e, 'contracts': n_today or len([x for x in h['sales'] if x == ref]),
                    'sessions': round(sess, 2), 'price': s}
+            goal_px = left_rest * math.sqrt(sess) / weight / 100 if weight and left_rest and not h['weekly'] else 0.0
+            rv = realized_vol(((prices.bars.get(sym) if prices else None) or (None, None))[1])
             if h['weekly']:
                 m = menu_calls.get(sym)
                 if m and m.get('expiry') == e.isoformat():
@@ -297,7 +432,6 @@ def plan(menu, built, model, quotes, rules, goal, prices=None, now=None):
             elif er and d <= er <= e:
                 row['skip'] = f'Earnings {er.month}/{er.day} inside the contract: wait'
             else:
-                goal_px = left_rest * math.sqrt(sess) / weight / 100 if weight and left_rest else 0.0
                 try:
                     ch = menu._chain(sym, e)
                 except Exception:
@@ -305,14 +439,28 @@ def plan(menu, built, model, quotes, rules, goal, prices=None, now=None):
                 if not ch:
                     row['skip'] = f'No {e.month}/{e.day} expiry in the chain'
                 elif s:
-                    bars = (prices.bars.get(sym) if prices else None) or (None, None)
                     pk = _pick(ch, s, start_of(d), e, sess, {'target': lo * sess / 5, 'goal': goal_px}, h['rule'], p.get('avg_cost'), r,
-                               live and d == today, realized_vol(bars[1]))
+                               live and d == today, rv)
                     if pk:
                         row['pick'], row['need'] = pk, round(goal_px, 4)
                     else:
                         floor = f" at or over your ${p['avg_cost']:,.2f} cost" if h['rule'].get('calls_above_basis') and p.get('avg_cost') else ''
                         row['skip'] = f"Nothing{floor} pays your target for that expiry with under a 30% chance of being called"
+            # the market is closed and this sale comes at the next open: limit orders to leave overnight
+            if not live and d == day0 and not row.get('skip') and s:
+                sp = (spot or {}).get(sym)
+                try:
+                    od = _open(menu, sym, menu._chain(sym, e), sp[0] if sp else s, e, day0, now, row['contracts'],
+                               {'target': lo * sess / 5, 'goal': goal_px}, h['rule'], p.get('avg_cost'), r,
+                               strike=row['pick']['strike'] if row.get('from_menu') else None, per_btc=sp[1] if sp else None,
+                               factor=(calib or {}).get(sym), vol=rv)
+                except Exception:
+                    od = None
+                if od:
+                    pk0 = od['pick']
+                    row.update(open=od, price=od['s'], need=round(goal_px, 4))
+                    row['pick'] = {'strike': pk0['strike'], 'premium': od['credit'] / 100 / row['contracts'], 'kind': 'open', 'delta': pk0['delta'],
+                                   'bid': None, 'ask': None, 'contract': pk0['contract'], 'yield': pk0['fair'] / od['s'], 'short_of_goal': od['short_of_goal']}
             pk = row.get('pick')
             if pk:
                 row['credit'] = round(pk['premium'] * 100 * row['contracts'], 2)
@@ -342,9 +490,9 @@ def plan(menu, built, model, quotes, rules, goal, prices=None, now=None):
             'sales_left': sum(len(h['sales']) for h in holdings)}
 
 
-def alert(pl, skip=()):
+def alert(pl, skip=(), night=False):
     """The morning alert: each call due today with its strike and price, and the week against the goal. None when
-    nothing is due."""
+    nothing is due. After a night with orders for the open, it says to skip what those already sold."""
     rows = [x for x in pl['due'] if x.get('pick') and x['symbol'] not in skip]
     if not rows or not pl['is_today']:
         return None
@@ -354,8 +502,126 @@ def alert(pl, skip=()):
         pk, n = x['pick'], x['contracts']
         when = 'today' if x['same_day'] else f"{int(x['expiry'][5:7])}/{int(x['expiry'][8:])}"
         parts.append(f"{x['symbol']} {f'{n}x ' if n > 1 else ''}${strike(pk['strike'])} for {when} at about ${pk['premium']:.2f}")
-    body = '; '.join(parts) + '.'
+    body = ('If last night\u2019s orders filled, those are done; ' if night else '') + '; '.join(parts) + '.'
     if pl['goal']:
         body += f" This week ${pl['so_far']:,.0f} of your ${pl['goal']:,.0f} goal"
         body += f", about ${pl['pace']:,.0f} at this pace." if pl['pace'] > pl['so_far'] else '.'
     return {'title': f"Calls to sell today: about ${sum(x.get('credit') or 0 for x in rows):,.0f}", 'body': body, 'url': '/options', 'tag': 'calls'}
+
+
+# ---- the night's orders: the alert, and how they did at the open ------------------------------------------------------
+KEEP = 60                                   # mornings kept in the record
+LEARN = 15                                  # mornings a holding's session volatility is learned from
+
+
+def _md(iso):
+    return f"{int(iso[5:7])}/{int(iso[8:10])}"
+
+
+def night_alert(pl, skip=()):
+    """The night before a market day: the orders to leave for the open. None when nothing is due at it."""
+    rows = [x for x in pl['due'] if x.get('open') and x['symbol'] not in skip]
+    if not rows or pl['live']:
+        return None
+    strike = lambda v: f'{v:.2f}'.removesuffix('.00')
+    parts = []
+    for x in rows:
+        o = x['open']
+        legs = ', '.join(('%dx ' % y['n'] if y['n'] > 1 else '') + f"${strike(y['strike'])} at ${y['limit']:.2f}" for y in o['orders'])
+        when = 'today' if x['same_day'] and pl['is_today'] else _md(x['expiry'])
+        low = f"${o['s_low']:.2f}" + (f" (bitcoin ${o['btc_low']:,.0f})" if o.get('btc_low') else '')
+        parts.append(f"{x['symbol']} calls for {when}: {legs}. Fills if it opens at {low} or higher; about ${o['credit']:,.0f} at a flat open")
+    body = 'Sell to open, limit, good for the day. ' + '. '.join(parts) + '.'
+    if pl['goal']:
+        body += f" This week ${pl['so_far']:,.0f} of your ${pl['goal']:,.0f} goal."
+    day = DAY[date.fromisoformat(pl['day']).weekday()]
+    return {'title': f"Orders for {day}’s open", 'body': body, 'url': '/options', 'tag': 'openorders'}
+
+
+def remember(db, pl, alerted=False):
+    """Keep the orders for the next open, for the morning check: the ones the night alert sent once it has gone out,
+    else the newest."""
+    rows = [x for x in pl['due'] if x.get('open')]
+    if pl['live'] or not rows:
+        return
+    log = db.setting('open_orders', {}) or {}
+    old = log.get(pl['day']) or {}
+    if old.get('checked') or old.get('alerted') and not alerted:
+        return
+    log[pl['day']] = {'made': datetime.now().isoformat(timespec='seconds'), 'alerted': alerted, 'rows': [
+        {'symbol': x['symbol'], 'expiry': x['expiry'], 'same_day': x['same_day'],
+         **{k: x['open'][k] for k in ('orders', 's', 's_low', 'iv', 'iv_base', 'factor', 'sd', 'credit')}} for x in rows]}
+    for k in sorted(log)[:-KEEP]:
+        del log[k]
+    db.set_setting('open_orders', log)
+
+
+def check(db, yahoo, day):
+    """A few minutes after the open: the real share price and each contract's bid and ask, whether each limit would have
+    filled, how far the open came from the estimate, and the session volatility the opening prices imply."""
+    log = db.setting('open_orders', {}) or {}
+    e = log.get(day)
+    if not e or e.get('checked'):
+        return None
+    now = time.time()
+    for row in e['rows']:
+        exp = date.fromisoformat(row['expiry'])
+        try:
+            ch = yahoo.options(row['symbol'], int(datetime(exp.year, exp.month, exp.day, tzinfo=timezone.utc).timestamp()))
+        except Exception:
+            continue
+        s = (ch.get('quote') or {}).get('regularMarketPrice')
+        by = {o['strike']: o for o in ch.get('calls') or ()}
+        yrs = max(theta.unix(datetime(exp.year, exp.month, exp.day, 16)) - now, 600) / (365 * 86400)
+        vols = []
+        for o in row['orders']:
+            q = by.get(o['strike']) or {}
+            bid, ask = q.get('bid') or 0, q.get('ask') or 0
+            o['open_bid'], o['open_ask'] = bid, ask
+            o['filled'] = bool(bid and bid >= o['limit'] - 1e-9)
+            v = implied((bid + ask) / 2, s, o['strike'], yrs) if bid and ask and s else None
+            if v:
+                vols.append(v)
+        row['s_open'] = s
+        row['iv_open'] = sorted(vols)[len(vols) // 2] if vols else None
+        if row['iv_open'] and row.get('iv_base') and row['same_day']:
+            row['factor_seen'] = round(row['iv_open'] / row['iv_base'], 3)
+    e['checked'] = datetime.now().isoformat(timespec='seconds')
+    db.set_setting('open_orders', log)
+    return e
+
+
+def calibration(db):
+    """Each holding's session volatility against its last trades', from the mornings checked (at least 3)."""
+    seen = defaultdict(list)
+    for day, e in sorted((db.setting('open_orders', {}) or {}).items()):
+        for row in e.get('rows') or ():
+            if row.get('factor_seen'):
+                seen[row['symbol']].append(row['factor_seen'])
+    return {sym: min(max(sorted(v[-LEARN:])[len(v[-LEARN:]) // 2], 0.8), 2.0) for sym, v in seen.items() if len(v) >= 3}
+
+
+def record(db):
+    """How the night's orders did: mornings checked, limits that would have filled, how far the open came from the
+    estimate."""
+    days = [(d, e) for d, e in sorted((db.setting('open_orders', {}) or {}).items()) if e.get('checked')]
+    orders = [o for _, e in days for row in e['rows'] if row.get('s_open') for o in row['orders']]
+    misses = [abs(row['s_open'] / row['s'] - 1) for _, e in days for row in e['rows'] if row.get('s_open') and row.get('s')]
+    last = []
+    for d, e in days[-10:][::-1]:
+        for row in e['rows']:
+            if row.get('s_open'):
+                last.append({'day': d, 'symbol': row['symbol'], 's': row['s'], 's_open': row['s_open'], 's_low': row['s_low'],
+                             'orders': [{k: o.get(k) for k in ('strike', 'n', 'limit', 'fair', 'open_bid', 'open_ask', 'filled')} for o in row['orders']]})
+    return {'mornings': len(days), 'orders': len(orders), 'filled': sum(1 for o in orders if o.get('filled')),
+            'miss': round(sum(misses) / len(misses), 4) if misses else None, 'last': last}
+
+
+def night_due(et, hour):
+    """(the next market day, the moment its night alert goes out): `hour` Eastern the evening before (18 to 23) or that
+    morning (0 to 9)."""
+    d = et.date() if et.hour * 60 + et.minute < OPEN else et.date() + timedelta(days=1)
+    while not trading_day(d):
+        d += timedelta(days=1)
+    at_day = d - timedelta(days=1) if hour >= 12 else d
+    return d, datetime(at_day.year, at_day.month, at_day.day, int(hour), int(round((hour % 1) * 60)))

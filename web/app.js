@@ -858,7 +858,9 @@
     'Calls due today': [
       'The covered calls your rhythm says to sell today (Your call rhythm this week), one row per holding: how many contracts, the expiry, the strike and about what it pays at the bid and ask.',
       'The strike is the highest one that pays at least your weekly target return (Options rules) for the trading time it is open, at least 5 cents a share, and its share of what is left of the week\u2019s goal, with under a 30% chance of the shares being called (delta). When nothing that safe pays the goal\u2019s share, it is the safest strike that pays your target, and the row says what the goal would need. Holdings with only Friday weeklies take the Monday menu\u2019s pick.',
-      'While the market is closed, option chains carry no quotes, so prices are estimated from the stock\u2019s last 20 daily moves until it opens. Not advice: check the bid and ask with your broker before you sell.'],
+      'While the market is closed, the card becomes Orders for the open: limit orders to place the night before, which your broker holds until the market opens. The opening share price is estimated from the newest price there is (a pre-market trade, Basis\u2019s overnight estimate, or Bitcoin\u2019s price for a spot bitcoin fund), and the contract\u2019s volatility from its own last trades, each priced against the share price when it was made. Prices move faster while the market is open, so a contract that expires the same day is priced at about 1.2 times that, a figure Basis learns for each holding from the mornings since.',
+      'Each limit is what the call is worth if the stock opens a little under the estimate (half of a typical overnight move), so it fills about 2 times in 3 on price alone; opening higher, it fills at the market price, above the limit, and opening lower, it waits. Several lots are laddered, safest strike first. A few minutes after each open Basis reads the real prices and keeps a record of whether each limit would have filled and how far the open came from the estimate.',
+      'Not advice: check the bid and ask with your broker before you sell.'],
     'Call rhythm': [
       'Each holding with 100 shares or more in one account, and the days this week its calls are sold. A holding with only Friday weeklies sells on Monday for that week. One with more expiries a week sells a call whenever its last one is gone, at the nearest expiry: that afternoon\u2019s when one expires that day.',
       'So a fund with calls every weekday sells each morning for that afternoon, and a stock with Monday, Wednesday and Friday expiries sells Monday (for that afternoon), Tuesday (for Wednesday) and Thursday (for Friday). Same-day calls stop at 1:30 PM Eastern, with too little time left to pay; the sale waits for the next morning. A check marks a day you sold a call on it.',
@@ -2271,6 +2273,13 @@
     return box;
   }
   const strikeTxt = (v) => price(v, Number.isInteger(v) ? 0 : 2);
+  // how the night's orders did at the open (fin/goal.py check and record)
+  function openRecord(rec) {
+    if (!rec || !rec.mornings) return null;
+    const rows = (rec.last || []).map((r) => h('div', { class: 'kv' }, h('span', { text: `${shortDate(r.day)} ${r.symbol}: est. ${price(r.s, 2)}, opened ${price(r.s_open, 2)}` }),
+      h('span', { text: r.orders.map((o) => `${strikeTxt(o.strike)} ${o.filled ? '\u2713' : '\u2717'} bid ${price(o.open_bid, 2)}`).join(', ') })));
+    return h('details', { class: 'orec' }, h('summary', { text: `How these have done: the bid reached ${rec.filled} of ${rec.orders} limits just after the open, over ${rec.mornings} morning${rec.mornings === 1 ? '' : 's'}${isNum(rec.miss) ? `; the open came in ${pct(rec.miss, 1)} from the estimate on average` : ''}` }), ...rows);
+  }
   // what to sell today on each holding's rhythm, with the strike and about what it pays
   function dueCard() {
     const body = h('div', {}, h('div', { class: 'loading', text: 'Reading option chains (a few seconds)' }));
@@ -2280,12 +2289,23 @@
       const pl = mn && mn.plan;
       if (!c.isConnected) return;
       if (!pl) { fill(body, h('p', { class: 'dim', style: 'margin:0', text: (mn && mn.error) || 'Not available.' })); return; }
-      if (!pl.is_today) title.firstChild.textContent = `Calls due ${dayOf(pl.day)}`;
+      const night = pl.due.some((x) => x.open);
+      if (night) title.firstChild.textContent = `Orders for ${dayOf(pl.day)}’s open`;
+      else if (!pl.is_today) title.firstChild.textContent = `Calls due ${dayOf(pl.day)}`;
       const row = (x) => {
         const pk = x.pick, n = x.contracts;
         const left = h('div', { class: 'l' }, h('div', { class: 'sym', text: x.symbol }),
           fsub(`${qty(n)} call${n === 1 ? '' : 's'}, expiring ${x.same_day ? (pl.is_today ? 'today' : 'that afternoon') : `${dayOf(x.expiry)} ${shortDate(x.expiry)}`}`));
         if (!pk) return h('div', { class: 'row' }, left, h('div', { class: 'r' }, h('div', { class: 'faint', style: 'font-size:13px;max-width:240px', text: x.skip || 'Nothing worth selling' })));
+        if (x.open) {                                         // the market is closed: limit orders to leave for the open
+          const o = x.open;
+          return h('div', { class: 'orow' }, h('div', { class: 'row' }, left,
+            h('div', { class: 'r' }, h('div', { class: 'mono', text: `about ${money(o.credit, 0)}` }), fsub(`at least ${money(o.floor_credit, 0)} if they fill`))),
+            h('div', { class: 'olegs' }, o.orders.map((y) => h('div', { class: 'oleg' },
+              h('span', { class: 'mono', text: `${qty(y.n)} \u00d7 ${strikeTxt(y.strike)} call` }), h('b', { class: 'mono', text: `limit ${price(y.limit, 2)}` }),
+              h('span', { class: 'faint', text: `about ${price(y.fair, 2)} at a flat open; ${pct(y.called, 0)} chance of being called` })))),
+            h('p', { class: 'faint duenote', text: `Fills if ${x.symbol} opens at ${price(o.s_low, 2)} or higher${o.btc_low ? ` (bitcoin ${price(o.btc_low, 0)})` : ''}, about ${Math.round(o.fill * 3)} times in 3 on price alone; it\u2019s about ${price(o.s, 2)} now. Opening higher, they fill at the market price, above the limit. Volatility ${pct(o.iv, 0)} a year, from ${o.iv_from === 'last trades' ? 'the contract\u2019s last trades' : 'its recent daily moves'}.` }));
+        }
         return h('div', { class: 'orow' }, h('div', { class: 'row' }, left,
           h('div', { class: 'r' }, h('div', { class: 'mono', text: `${strikeTxt(pk.strike)} strike` }),
             fsub(`about ${price(pk.premium, 2)} a share${x.credit ? `, ${money(x.credit, 0)}` : ''}`))),
@@ -2298,8 +2318,11 @@
       const next = (pl.rhythm || []).filter((r) => r.next && r.next.pick).slice(0, 3);
       fill(body, pl.due.length ? h('div', { class: 'rows olist' }, pl.due.map(row))
         : h('p', { class: 'dim', style: 'margin:0', text: 'Nothing due on your rhythm right now.' + (next.length ? ` Next: ${next.map((r) => `${r.symbol} ${dayOf(r.next.day)}`).join(', ')}.` : '') }),
-        pl.due.length && pl.today_credit ? h('div', { class: 'kv', style: 'margin-top:10px' }, h('span', { text: 'All of them' }), h('b', { class: 'mono', text: `about ${money(pl.today_credit, 0)}` })) : null,
-        h('p', { class: 'faint', style: 'font-size:12px;margin:10px 0 0', text: `${pl.live ? 'At live quotes.' : 'The market is closed: prices are estimates until it opens.'} Each strike is the highest that pays your weekly target for the time it is open and its share of the goal, with under a 30% chance of being called. An alert lists them at 9:45 each trading morning (Phone alerts).` }));
+        pl.due.length && pl.today_credit ? h('div', { class: 'kv', style: 'margin-top:10px' }, h('span', { text: night ? 'All of them, at a flat open' : 'All of them' }), h('b', { class: 'mono', text: `about ${money(pl.today_credit, 0)}` })) : null,
+        h('p', { class: 'faint', style: 'font-size:12px;margin:10px 0 0', text: night
+          ? 'Sell to open, limit, good for the day. Place them tonight: Robinhood holds an order placed after hours until the market opens at 9:30 Eastern (8:30 Central). Each limit is what the call is worth if the stock opens a little under the estimate, so it fills unless the open is worse; the numbers update through the night, closest to the open is best. An alert sends them the night before each market day (Phone alerts).'
+          : `${pl.live ? 'At live quotes.' : 'The market is closed: prices are estimates until it opens.'} Each strike is the highest that pays your weekly target for the time it is open and its share of the goal, with under a 30% chance of being called. An alert lists them at 9:45 each trading morning (Phone alerts).` }),
+        openRecord(pl.record));
     });
     return c;
   }
@@ -5101,6 +5124,10 @@
       ST.model && ST.model.sells_options ? chk('called_away', 'Shares called away (asks if you want them back)') : null,
       ST.model && ST.model.sells_options ? chk('roll', 'A covered call in the money reaches its roll window') : null,
       ST.model && ST.model.sells_options ? chk('calls_today', 'Calls due on your weekly rhythm, each trading morning at 9:45 (Eastern), with the week against your premium goal') : null,
+      ST.model && ST.model.sells_options ? h('div', { class: 'line' }, chk('open_orders', 'Limit orders to leave for the next open, the night before each market day, at'),
+        h('select', { 'aria-label': 'When the orders for the open go out', onchange: (e) => api('/api/alerts', { json: { open_orders_hour: +e.target.value } }) },
+          [18, 19, 20, 21, 22, 23, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9].map((hr) => h('option', { value: String(hr), selected: +a.open_orders_hour === hr,
+            text: `${hr % 12 || 12} ${hr < 12 ? 'AM' : 'PM'}` }))), h('span', { style: 'font-size:14px', text: 'Eastern' })) : null,
       ST.model && ST.model.trades_options ? chk('bands', 'Bollinger band setups that tested well, from 3:30 (Eastern)') : null,
       APP().servermode || APP().service ? chk('computer', APP().service ? 'This server shuts down or Basis stops, and when it’s back' : 'This computer shuts down, sleeps or gets unplugged, and when Basis is back (Server Mode)') : null,
       ST.model && !ST.model.margin_on ? null : h('div', { class: 'line' }, chk('margin', 'Margin cushion under'), thr),

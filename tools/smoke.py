@@ -675,6 +675,53 @@ def goal_math():
        and goal.rhythm_text(daily, False) == 'Every weekday, for that afternoon', 'rhythm: in words')
     v = goal.realized_vol([100 * (1.01 if i % 2 else 1) for i in range(30)])
     ok(v and 0.1 < v < 0.3, f'goal: volatility from daily closes ({v})')
+    # orders for the open: the night alert's timing, and limits under what the calls are worth
+    from datetime import datetime
+    ok(goal.night_due(datetime(2026, 12, 3, 23, 0), 22) == (date(2026, 12, 4), datetime(2026, 12, 3, 22, 0))
+       and goal.night_due(datetime(2026, 12, 4, 10, 0), 22) == (date(2026, 12, 7), datetime(2026, 12, 6, 22, 0))
+       and goal.night_due(datetime(2026, 12, 4, 10, 0), 6) == (date(2026, 12, 7), datetime(2026, 12, 7, 6, 0)),
+       'open orders: the alert goes out the evening before the next market day, or that morning')
+
+    class Y:
+        def _get(self, url):
+            return {}
+
+    class M:
+        y = Y()
+    chain = {'calls': [{'strike': k, 'contractSymbol': f'X{k}'} for k in (28.5, 29.0, 29.5, 30.0, 30.5, 31.0, 32.0)]}
+    fri = date(2026, 12, 4)
+    od = goal._open(M(), 'X', chain, 28.8, fri, fri, datetime(2026, 12, 4, 4, 30), 3, {'target': 0.0014, 'goal': 0.11}, {}, None, 0.04, vol=1.2)
+    legs = od and od['orders']
+    ok(od and sum(x['n'] for x in legs) == 3 and all(x['limit'] < x['fair'] for x in legs) and od['s_low'] < 28.8
+       and od['pick']['delta'] <= goal.TOP_DELTA and legs[0]['strike'] > legs[-1]['strike'] and od['iv_from'] == 'recent moves'
+       and abs(od['iv'] - 1.2 * goal.SESSION) < 1e-6,
+       f"open orders: a ladder of 3, safest first, each limit under its value at a flat open (got {[(x['strike'], x['n'], x['limit'], x['fair']) for x in legs or ()]})")
+    pl = {'due': [{'symbol': 'X', 'expiry': '2026-12-04', 'same_day': True, 'open': od}], 'live': False, 'is_today': True,
+          'day': '2026-12-04', 'goal': 79.0, 'so_far': 46.0}
+    note = goal.night_alert(pl)
+    ok(note and note['title'] == 'Orders for Friday\u2019s open' and 'X calls for today: ' in note['body'] and f"at ${legs[-1]['limit']:.2f}" in note['body'],
+       f"open orders: the night alert ({note and note['body'][:90]})")
+
+    class DB:
+        def __init__(self):
+            self.s = {}
+
+        def setting(self, k, d=None):
+            return self.s.get(k, d)
+
+        def set_setting(self, k, v):
+            self.s[k] = v
+
+    class YO:
+        def options(self, sym, epoch):
+            return {'quote': {'regularMarketPrice': 28.9}, 'calls': [{'strike': 30.0, 'bid': 0.06, 'ask': 0.08}, {'strike': 29.5, 'bid': 0.11, 'ask': 0.13}]}
+    db = DB()
+    goal.remember(db, pl)
+    e = goal.check(db, YO(), '2026-12-04')
+    r = goal.record(db)
+    filled = [o['filled'] for o in e['rows'][0]['orders']]
+    ok(filled == [True, False] and r['mornings'] == 1 and r['orders'] == 2 and r['filled'] == 1 and e['checked'] and goal.check(db, YO(), '2026-12-04') is None,
+       f'open orders: the morning check marks which limits the opening bid reached, once (got {filled}, {r})')
 
 
 def phone_math():

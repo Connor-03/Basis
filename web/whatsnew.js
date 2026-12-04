@@ -41,6 +41,8 @@ export const NOTES = {
             text: 'An alert when a covered call in the money reaches its roll window, with the price to name.' },
           { title: 'A weekly premium goal', href: '/options', label: 'Check out your goal', need: 'sells_options',
             text: 'Sell at least as much premium each week as your margin loan costs. The Options and Income pages show the week so far, what the calls still due would add, and the last 13 weeks against it.' },
+          { title: 'Orders for the open', href: '/options', label: 'Check out tonight\u2019s orders', need: 'sells_options',
+            text: 'Limit orders to place the night before, so your calls sell at the open while you sleep: priced from the opening price Basis expects and each contract\u2019s own volatility, with a record of how they did each morning. An alert sends them at the hour you pick.' },
           { title: 'Your call rhythm', href: '/options', label: 'Check out what\u2019s due', need: 'sells_options',
             text: 'Each holding sells calls on its own expiry calendar: Friday weeklies on Monday, daily expiries each morning. Calls due today lists the strikes, and an alert at 9:45 each trading morning says what\u2019s due.' },
         ],
