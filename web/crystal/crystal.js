@@ -404,17 +404,17 @@ function drawChart(host,d,state,changeView){
     }
   }
   if(kind==='w200'){
-    for(const e of graph.events){
-      const hit=hotspot(e.t,[`${e.name} · ${percent(e.v)}`,e.date].filter(Boolean),e.v)
-      marker(e.t,e.v,e.color,false,hit)
-      annotate(e.t,e.v,mobile?'Lowest':e.name,percent(e.v),e.color,e.side,e.up,mobile?'':e.date,hit)
-    }
     const last=graph.lines[0].points.at(-1)
-    if(last && valid(last[1])){
+    if(last && valid(last[1])){                          // today first, so its label wins any crowding
       const hit=hotspot(last[0],['Now, the week in progress'],last[1])
       add('circle',{cx:X(last[0]),cy:Y(last[1]),r:8,fill:GOLD,opacity:.16})
       add('circle',{cx:X(last[0]),cy:Y(last[1]),r:3.8,fill:GOLD,stroke:'#271d16','stroke-width':1.4,...hit})
       annotate(last[0],last[1],'Now',percent(graph.lines[0].raw.at(-1)[1]),GOLD,-1,false,'',hit)
+    }
+    for(const e of graph.events){
+      const hit=hotspot(e.t,[`${e.name} · ${percent(e.v)}`,e.date].filter(Boolean),e.v)
+      marker(e.t,e.v,e.color,false,hit)
+      annotate(e.t,e.v,mobile?'Lowest':e.name,percent(e.v),e.color,e.side,e.up,mobile?'':e.date,hit)
     }
   }
   const overlay=add('g',{'pointer-events':'none'})
