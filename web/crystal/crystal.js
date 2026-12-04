@@ -306,8 +306,18 @@ function drawChart(host,d,state,changeView){
       add('path',{d:`M${X(gap[0][0]).toFixed(1)} ${Y(0).toFixed(1)}L${under}L${X(gap.at(-1)[0]).toFixed(1)} ${Y(0).toFixed(1)}Z`,fill:UNDER,'fill-opacity':.42},null,body)
     }
     line(L,Y(0),R,Y(0),{stroke:'#ddd5e3','stroke-width':1.2,opacity:.8},body)
-    add('text',{x:L+8,y:Y(0)-7,class:'zone-label'},'200-WEEK AVERAGE')
-    labels.push({l:L+4,r:L+150,t:Y(0)-20,b:Y(0)-2})
+    // the label goes under the line where the weeks around stay well over it
+    const span=150*(to-from)/plotW
+    let spot=null,best=-Infinity
+    for(const [t] of gap){
+      if(X(t)-75<L || X(t)+75>R)continue
+      const near=gap.filter(([u])=>Math.abs(u-t)<=span/2).map(([,v])=>v)
+      const floor=Math.min(...near)
+      if(floor>best){best=floor;spot=t}
+    }
+    const lx=spot==null?L+80:X(spot)
+    add('text',{x:lx,y:Y(0)+17,'text-anchor':'middle',class:'zone-label'},'200-WEEK AVERAGE')
+    labels.push({l:lx-75,r:lx+75,t:Y(0)+4,b:Y(0)+22})
   }
   for(const l of graph.lines){
     if(l.hidden)continue
@@ -377,6 +387,11 @@ function drawChart(host,d,state,changeView){
       const label=q.fixed?(provisionalBottom(d)?'Confirmed daily low':'The bottom'):q.key==='top'?'Following top':'Bottom estimate'
       if(q.fixed || !window || q.t<time(window.start) || q.t>=time(window.end)+DAY || q.v<window.lo || q.v>window.hi)annotate(q.t,q.v,label,q.fixed?usd(q.v):approx(q.v),q.color,q.key==='top'?-1:1,q.key==='top',fmtDate(q.t,{month:'short',year:'numeric'}),hit)
       marker(q.t,q.v,q.color,!q.fixed,hit)
+      const cost=state.cost
+      if(q.key==='top' && positive(cost?.avg)){
+        const g=q.v/cost.avg-1
+        annotate(q.t,q.v,'Your bitcoin',percent(g),COST,-1,false,positive(cost.btc)?`${g<0?'-':'+'}${usd(Math.abs(cost.btc*(q.v-cost.avg)))}`:'',hit)
+      }
     }
     for(const e of graph.events.slice().reverse()){
       const hit=hotspot(e.t,[`${e.name} · ${usd(e.v)}`,e.note].filter(Boolean),e.v)
@@ -392,7 +407,7 @@ function drawChart(host,d,state,changeView){
     for(const e of graph.events){
       const hit=hotspot(e.t,[`${e.name} · ${percent(e.v)}`,e.date].filter(Boolean),e.v)
       marker(e.t,e.v,e.color,false,hit)
-      annotate(e.t,e.v,mobile?'Lowest':e.name,percent(e.v),e.color,e.side,e.up,e.date,hit)
+      annotate(e.t,e.v,mobile?'Lowest':e.name,percent(e.v),e.color,e.side,e.up,mobile?'':e.date,hit)
     }
     const last=graph.lines[0].points.at(-1)
     if(last && valid(last[1])){
