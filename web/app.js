@@ -2320,7 +2320,7 @@
         : h('p', { class: 'dim', style: 'margin:0', text: 'Nothing due on your rhythm right now.' + (next.length ? ` Next: ${next.map((r) => `${r.symbol} ${dayOf(r.next.day)}`).join(', ')}.` : '') }),
         pl.due.length && pl.today_credit ? h('div', { class: 'kv', style: 'margin-top:10px' }, h('span', { text: night ? 'All of them, at a flat open' : 'All of them' }), h('b', { class: 'mono', text: `about ${money(pl.today_credit, 0)}` })) : null,
         h('p', { class: 'faint', style: 'font-size:12px;margin:10px 0 0', text: night
-          ? 'Sell to open, limit, good for the day. Place them tonight: Robinhood holds an order placed after hours until the market opens at 9:30 Eastern (8:30 Central). Each limit is what the call is worth if the stock opens a little under the estimate, so it fills unless the open is worse; the numbers update through the night, closest to the open is best. An alert sends them the night before each market day (Phone alerts).'
+          ? 'Sell to open, limit, good for the day. Place them tonight: brokers like Robinhood hold an order placed after hours until the market opens at 9:30 Eastern. Each limit is what the call is worth if the stock opens a little under the estimate, so it fills unless the open is worse; the numbers update through the night, closest to the open is best. An alert sends them the night before each market day (Phone alerts).'
           : `${pl.live ? 'At live quotes.' : 'The market is closed: prices are estimates until it opens.'} Each strike is the highest that pays your weekly target for the time it is open and its share of the goal, with under a 30% chance of being called. An alert lists them at 9:45 each trading morning (Phone alerts).` }),
         openRecord(pl.record));
     });

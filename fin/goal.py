@@ -21,7 +21,7 @@ usable implied volatility, so a sale is estimated from the stock's last 20 daily
 swings to happen in the hours the market is open), and the morning alert waits for live quotes.
 
 Orders for the open: while the market is closed, each call due at the next open comes with limit orders to leave
-overnight (Robinhood holds an order placed after hours until the open). The share price at the open is estimated from
+overnight (brokers like Robinhood hold an order placed after hours until the open). The share price at the open is estimated from
 the newest price there is (a pre-market trade, Basis's overnight estimate, or Bitcoin's price for a spot bitcoin fund),
 and the contract's volatility from its own last trades, each priced against the share price when it was made. Those
 trades price the whole 24 hours to expiry; prices move faster while the market is open, so a contract that expires the
