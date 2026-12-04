@@ -33,6 +33,7 @@ class Replay:
         self.cash = float(opening_cash or 0)
         self.realized = []                     # stock sales
         self.opt_realized = []                 # option closes
+        self.opt_cash = []                     # money from selling contracts and buying them back (fin/goal.py)
         self.income = []                       # dividends, interest, lending, bonus
         self.expenses = []                     # margin interest, fees
         self.flows = []                        # money and securities in/out of the account
@@ -101,6 +102,9 @@ class Replay:
         opt, n, amt = ev['option'], ev['qty'] or 0, ev['amount']
         signed = n if ev['side'] == 'buy' else -n
         pos = self.opts.get(opt['key'])
+        if signed < 0 and (pos is None or pos['qty'] < EPS) or signed > 0 and (pos and pos['qty'] < -EPS or ev['code'] == 'BTC'):
+            self.opt_cash.append({'date': ev['date'], 'amount': amt, 'underlying': opt['underlying'], 'right': opt['right'],
+                                  'key': opt['key'], 'qty': n, 'how': 'sold' if signed < 0 else 'bought back'})
         if pos is None or abs(pos['qty']) < EPS or (pos['qty'] > 0) == (signed > 0):
             if pos is None or abs(pos['qty']) < EPS:
                 pos = self.opts[opt['key']] = {'opt': opt, 'qty': 0.0, 'cost': 0.0, 'opened': ev['date']}

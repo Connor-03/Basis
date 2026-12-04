@@ -539,8 +539,8 @@
     }
     const n = (cfg.labels || []).length;
     if (!n) { fill(el, h('div', { class: 'faint', text: 'Nothing yet.' })); return; }
-    const vals = cfg.values.map((v) => (isNum(v) ? v : 0));
-    let lo = Math.min(0, ...vals), hi = Math.max(0, ...vals);
+    const vals = cfg.values.map((v) => (isNum(v) ? v : 0)), ref = cfg.line && isNum(cfg.line.value) && cfg.line.value > 0 ? cfg.line : null;
+    let lo = Math.min(0, ...vals), hi = Math.max(0, ...vals, ref ? ref.value * 1.08 : 0);
     const ticks = niceTicks(lo, hi); lo = Math.min(lo, ticks[0]); hi = Math.max(hi, ticks[ticks.length - 1]);
     const ystep = ticks.length > 1 ? ticks[1] - ticks[0] : 1, ybig = Math.max(...ticks.map(Math.abs));
     const ylab = ticks.map((t) => { const l = (cfg.yfmt || axisMoney)(t, ystep, ybig); return l.includes(HID) ? '' : l; });
@@ -583,6 +583,10 @@
       svg.append(bar, hitR);
     });
     svg.append(s('line', { class: 'base', x1: padL, x2: W - padR, y1: y(0), y2: y(0) }));
+    if (ref) {
+      svg.append(s('line', { class: 'refline', x1: padL, x2: W - padR, y1: y(ref.value), y2: y(ref.value) }));
+      if (ref.label) { const tx = s('text', { class: 'reflabel', x: padL + 4, y: y(ref.value) - 5 }); tx.textContent = ref.label; svg.append(tx); }
+    }
     fill(el, svg);
   }
 
@@ -847,6 +851,18 @@
       'By type groups holdings by what they are. Bitcoin & Equivalents is Bitcoin, Bitcoin funds and companies that keep Bitcoin as their treasury; other coins and their equivalents are Crypto & Equivalents.',
       'Sectors look through funds to what they hold, so a Nasdaq-100 fund adds to Technology and the rest in its own weights. Moves with bitcoin is the share of your holdings whose price has moved closely with Bitcoin’s.'],
     'Options this week': ['Ideas for options expiring this Friday that pass your rules (Data and settings, Options menu rules): covered calls on lots of 100 shares and cash-secured puts. Return is the premium over the money held, per week. Basis only suggests; nothing is traded.'],
+    'Premium goal': [
+      'The least to sell in option premium each week so the options pay for the margin loan. It is the larger of what today\u2019s loan costs a week at its rate (the Margin page\u2019s yearly interest, over 52) and the average week of your last three months of interest charges. Set your own amount on the card and it takes their place.',
+      'A week runs Monday to Sunday. Its premium is what selling calls and puts brought in, less what buying any back cost, so a roll counts as its net credit and a call sold in the morning that expired that afternoon counts too. The striped part of the bar is what the calls still due this week would bring at today\u2019s prices.',
+      'The chart has the last 13 weeks against today\u2019s goal (the dashed line); the week in progress is the lighter bar.'],
+    'Calls due today': [
+      'The covered calls your rhythm says to sell today (Your call rhythm this week), one row per holding: how many contracts, the expiry, the strike and about what it pays at the bid and ask.',
+      'The strike is the highest one that pays at least your weekly target return (Options rules) for the trading time it is open, at least 5 cents a share, and its share of what is left of the week\u2019s goal, with under a 30% chance of the shares being called (delta). When nothing that safe pays the goal\u2019s share, it is the safest strike that pays your target, and the row says what the goal would need. Holdings with only Friday weeklies take the Monday menu\u2019s pick.',
+      'While the market is closed, option chains carry no quotes, so prices are estimated from the stock\u2019s last 20 daily moves until it opens. Not advice: check the bid and ask with your broker before you sell.'],
+    'Call rhythm': [
+      'Each holding with 100 shares or more in one account, and the days this week its calls are sold. A holding with only Friday weeklies sells on Monday for that week. One with more expiries a week sells a call whenever its last one is gone, at the nearest expiry: that afternoon\u2019s when one expires that day.',
+      'So a fund with calls every weekday sells each morning for that afternoon, and a stock with Monday, Wednesday and Friday expiries sells Monday (for that afternoon), Tuesday (for Wednesday) and Thursday (for Friday). Same-day calls stop at 1:30 PM Eastern, with too little time left to pay; the sale waits for the next morning. A check marks a day you sold a call on it.',
+      'Shares you keep uncovered or a contract limit (Options rules, per stock) count here too.'],
     'Options menu': [
       'Every idea follows rules, not a model: covered calls on lots of 100 shares and cash-secured puts at support, Monday for Friday, plus longer calls and collars for your biggest holdings. Your rules (Data and settings) set the weekly return target on the money held, per-stock limits like no puts or calls only above your cost, and news days to wait out.',
       'A stock is skipped when its shares are already covered, earnings land before expiry, it fell hard in the last 5 days (selling a call into the bounce pays pennies), or its option chain is not available.',
@@ -2191,6 +2207,126 @@
     return list;
   }
 
+  // ---- the weekly premium goal (fin/goal.py): sell at least as much premium each week as the margin loan costs, on
+  // each holding's rhythm of covered calls
+  const WEEKDAY = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+  const dayOf = (iso) => WEEKDAY[new Date(iso + 'T12:00:00').getDay()];
+  function goalMeter(g, pace) {
+    const top = Math.max(g.goal, pace || 0, g.so_far, 1e-9);
+    const got = h('i', { class: 'got' }), more = h('i', { class: 'more' }), mark = h('b');
+    got.style.width = Math.max(Math.min(g.so_far / top, 1), 0) * 100 + '%';
+    more.style.width = Math.max(Math.min(((pace || 0) - g.so_far) / top, 1), 0) * 100 + '%';
+    mark.style.left = (g.goal / top) * 100 + '%';
+    return h('div', { class: 'gmeter', 'aria-hidden': 'true' }, h('div', { class: 'gtrack' }, got, more), g.goal ? mark : null);
+  }
+  function goalWhy(g) {
+    const rate = isNum(g.rate) ? ` at ${pct(g.rate, 2)} a year` : '';
+    if (g.source === 'set') return `You set this goal. Your margin loan costs about ${money(g.loan_week, 2)} a week${rate}.`;
+    if (g.source === 'charges') return `Your last three months of margin interest charges averaged ${money(g.charges_week, 2)} a week, more than today’s loan costs (${money(g.loan_week, 2)} a week${rate}).`;
+    if (g.source === 'loan') return `Your margin loan costs about ${money(g.loan_week, 2)} a week${rate}: sell at least that much premium and the options pay the interest. Your last three months of charges averaged ${money(g.charges_week, 2)} a week${g.charges_week < g.loan_week * 0.9 ? '; the loan is bigger now' : ''}.`;
+    return 'No margin loan, so no goal from interest. Set one of your own below.';
+  }
+  // the goal, the week so far, the pace at today's prices (Options page) and the weeks before
+  function goalCard(m, withPlan) {
+    const g = m.premium_goal;
+    if (!g) return null;
+    const box = h('div', { class: 'card goalc' });
+    const draw = (pl) => {
+      if (!box.isConnected && box.firstChild) return;
+      pl = pl && pl.week === g.week ? pl : null;
+      const met = g.goal > 0 && g.so_far >= g.goal;
+      const more = pl ? pl.today_credit + pl.rest : 0;
+      const when = pl && pl.is_today ? 'today’s calls' : pl ? `${dayOf(pl.day)}’s calls` : '';
+      const pace = !pl || met ? null : more > 0.5
+        ? `At today’s prices, ${when}${pl.rest > 0.5 ? ' and the rest of the week’s' : ''} bring about ${money(more, 0)} more: ${money(pl.pace, 0)} by Friday, ${pl.on_pace ? 'over the goal' : `${money(g.goal - pl.pace, 0)} short of it`}.`
+        : 'Nothing left on your rhythm this week: the menu’s puts or a later call can close the gap.';
+      const weeks = g.weeks || [], chartBox = h('div', { class: 'chart' });
+      const form = h('div', { class: 'gform' });
+      form.hidden = true;
+      const input = h('input', { type: 'number', min: '0', step: '1', placeholder: g.loan_week ? String(Math.round(g.loan_week)) : '50', 'aria-label': 'Weekly goal in dollars', style: 'width:110px' });
+      const save = async (v) => { try { await api('/api/option-rules', { json: { weekly_goal: v } }); ST.menu = null; await load(true); render(); } catch (er) { alert(er.message); } };
+      fill(form, h('span', { text: '$' }), input, h('button', { class: 'btn small', text: 'Save', onclick: () => save(input.value) }),
+        g.source === 'set' ? h('button', { class: 'btn small', text: 'Back to what the loan costs', onclick: () => save(null) }) : null);
+      fill(box, ht(g.goal ? 'Premium goal this week' : 'Premium this week', 'Premium goal'),
+        h('div', { class: 'gbig' }, h('b', { class: 'mono', text: money(g.so_far, 0) }), g.goal ? h('span', { text: ` of ${money(g.goal, 0)}` }) : null,
+          g.goal ? h('span', { class: 'tag ' + (met ? 'good' : ''), text: met ? 'Met' : `${money(g.left, 0)} left` }) : null),
+        g.goal ? goalMeter(g, pl && !met ? pl.pace : null) : null,
+        g.goal && pl && !met && more > 0.5 ? h('div', { class: 'gkey' }, h('span', {}, h('i', { class: 'got' }), 'Sold this week'), h('span', {}, h('i', { class: 'more' }), 'Still to sell, at today’s prices'), h('span', {}, h('b'), 'Goal')) : null,
+        pace ? h('p', { class: 'gline', text: pace }) : met ? h('p', { class: 'gline', text: 'Met: everything you sell from here this week is over the interest.' }) : null,
+        h('p', { class: 'dim gwhy', text: goalWhy(g) }),
+        g.goal && g.of ? h('p', { class: 'dim gwhy', text: `Over it ${g.hit} of the last ${g.of} weeks, ${money(g.avg_week, 0)} in an average week. Premium is what selling calls and puts brought in, less what buying any back cost, Monday to Sunday.` }) : null,
+        g.goal ? h('div', { class: 'legend', style: 'margin:14px 0 0' }, h('span', {}, mkKey('var(--up)', true), 'Over the goal'), h('span', {}, mkKey('var(--s-blue)', true), 'Under it'),
+          h('span', {}, mkKey('rgba(57,135,229,0.45)', true), 'This week so far'), h('span', {}, h('i', { class: 'dash' }), 'Goal')) : null,
+        chartBox,
+        h('div', { class: 'gfoot' }, h('button', { class: 'linkbtn', text: g.source === 'set' ? 'Change your goal' : 'Set your own goal', onclick: () => { form.hidden = !form.hidden; if (!form.hidden) input.focus(); } }),
+          withPlan ? null : h('a', { href: '/options', text: 'Calls due today' })), form);
+      requestAnimationFrame(() => barChart(chartBox, { labels: weeks.map((w) => shortDate(w.monday).replace(/\/\d+$/, '')), values: weeks.map((w) => w.premium),
+        colorFn: (v, i) => (v < 0 ? 'var(--down)' : g.goal && v >= g.goal ? (i === weeks.length - 1 ? 'var(--bar-up)' : 'var(--up)') : i === weeks.length - 1 ? 'rgba(57,135,229,0.45)' : 'var(--s-blue)'),
+        name: 'Premium', fmt: smoney, toneTip: true, height: 170, line: g.goal ? { value: g.goal } : null, label: 'Premium by week',
+        tipTitle: (i) => `Week of ${shortDate(weeks[i].monday)}${i === weeks.length - 1 ? ' (so far)' : ''}`,
+        extraTip: (i) => [{ label: 'Calls', value: smoney(weeks[i].calls, 0) }, { label: 'Puts', value: smoney(weeks[i].puts, 0) }, ...(weeks[i].bought ? [{ label: 'Bought back', value: money(weeks[i].bought, 0) }] : [])] }));
+    };
+    draw(ST.menu && ST.menu.plan);
+    if (withPlan) getMenu().then((mn) => { if (box.isConnected && mn && mn.plan) draw(mn.plan); });
+    return box;
+  }
+  const strikeTxt = (v) => price(v, Number.isInteger(v) ? 0 : 2);
+  // what to sell today on each holding's rhythm, with the strike and about what it pays
+  function dueCard() {
+    const body = h('div', {}, h('div', { class: 'loading', text: 'Reading option chains (a few seconds)' }));
+    const title = ht('Calls due today', 'Calls due today');
+    const c = h('div', { class: 'card' }, title, body);
+    getMenu().then((mn) => {
+      const pl = mn && mn.plan;
+      if (!c.isConnected) return;
+      if (!pl) { fill(body, h('p', { class: 'dim', style: 'margin:0', text: (mn && mn.error) || 'Not available.' })); return; }
+      if (!pl.is_today) title.firstChild.textContent = `Calls due ${dayOf(pl.day)}`;
+      const row = (x) => {
+        const pk = x.pick, n = x.contracts;
+        const left = h('div', { class: 'l' }, h('div', { class: 'sym', text: x.symbol }),
+          fsub(`${qty(n)} call${n === 1 ? '' : 's'}, expiring ${x.same_day ? (pl.is_today ? 'today' : 'that afternoon') : `${dayOf(x.expiry)} ${shortDate(x.expiry)}`}`));
+        if (!pk) return h('div', { class: 'row' }, left, h('div', { class: 'r' }, h('div', { class: 'faint', style: 'font-size:13px;max-width:240px', text: x.skip || 'Nothing worth selling' })));
+        return h('div', { class: 'orow' }, h('div', { class: 'row' }, left,
+          h('div', { class: 'r' }, h('div', { class: 'mono', text: `${strikeTxt(pk.strike)} strike` }),
+            fsub(`about ${price(pk.premium, 2)} a share${x.credit ? `, ${money(x.credit, 0)}` : ''}`))),
+          h('p', { class: 'faint duenote', text: [
+            isNum(pk.delta) ? `About a ${pct(pk.delta, 0)} chance of being called` : '',
+            x.from_menu ? 'from this week’s menu' : '',
+            pk.kind === 'estimate' ? 'estimated until the market opens' : isNum(pk.bid) ? `bid ${price(pk.bid, 2)}, ask ${price(pk.ask, 2)}` : '',
+            pk.short_of_goal && isNum(x.need) ? `the goal needs about ${price(x.need, 2)} a share here, which takes a strike more likely to be called` : ''].filter(Boolean).join('; ') + '.' }));
+      };
+      const next = (pl.rhythm || []).filter((r) => r.next && r.next.pick).slice(0, 3);
+      fill(body, pl.due.length ? h('div', { class: 'rows olist' }, pl.due.map(row))
+        : h('p', { class: 'dim', style: 'margin:0', text: 'Nothing due on your rhythm right now.' + (next.length ? ` Next: ${next.map((r) => `${r.symbol} ${dayOf(r.next.day)}`).join(', ')}.` : '') }),
+        pl.due.length && pl.today_credit ? h('div', { class: 'kv', style: 'margin-top:10px' }, h('span', { text: 'All of them' }), h('b', { class: 'mono', text: `about ${money(pl.today_credit, 0)}` })) : null,
+        h('p', { class: 'faint', style: 'font-size:12px;margin:10px 0 0', text: `${pl.live ? 'At live quotes.' : 'The market is closed: prices are estimates until it opens.'} Each strike is the highest that pays your weekly target for the time it is open and its share of the goal, with under a 30% chance of being called. An alert lists them at 9:45 each trading morning (Phone alerts).` }));
+    });
+    return c;
+  }
+  // each holding's covered call rhythm this week, with the days a call was sold
+  function rhythmCard() {
+    const body = h('div', {}, h('div', { class: 'loading', text: 'Loading' }));
+    const c = h('section', { class: 'block' }, h('div', { class: 'card' }, ht('Your call rhythm this week', 'Call rhythm'), body));
+    getMenu().then((mn) => {
+      const pl = mn && mn.plan;
+      if (!c.isConnected) return;
+      if (!pl || !(pl.rhythm || []).length) { c.remove(); return; }
+      const days = pl.rhythm[0].days;
+      const cell = (d) => {
+        if (!d.trading) return h('span', { class: 'faint', text: 'closed' });
+        if (!d.sell) return d.sold ? h('span', { class: 'rday done', text: '✓ sold' }) : '';
+        return h('span', { class: 'rday' + (d.sold ? ' done' : '') }, d.sold ? '✓ ' : '', d.sell === d.day ? 'same day' : `for ${dayOf(d.sell).slice(0, 3)}`);
+      };
+      fill(body, table([
+        { label: 'Holding', get: (r) => h('span', { class: 'sym', text: r.symbol }) },
+        { label: 'Calls', r: true, sort: (r) => r.lots, get: (r) => qty(r.lots) },
+        { label: 'Rhythm', m: true, get: (r) => r.text },
+        ...days.map((d, i) => ({ label: dayOf(d.day).slice(0, 3), cls: () => (d.day === pl.day ? 'rtoday' : ''), get: (r) => cell(r.days[i]) }))], pl.rhythm, { sort: false }),
+        h('p', { class: 'faint', style: 'font-size:12px;margin:10px 0 0', text: 'A holding with only Friday weeklies sells on Monday for that week. One with more expiries sells whenever its call is gone, at the nearest expiry: a fund with calls every weekday sells each morning for that afternoon, and a stock with Monday, Wednesday and Friday expiries sells Monday for that afternoon, Tuesday for Wednesday and Thursday for Friday. Same-day calls stop at 1:30 PM Eastern. A check is a day you sold one.' }));
+    });
+    return c;
+  }
+
   function options(page, m) {
     const sell = !!m.sells_options, o = m.options || {}, k = o.kinds || {}, n = (x) => (x && x.n) || 0;
     const open = (o.open || []).filter((x) => x.status === 'open');
@@ -2217,9 +2353,15 @@
       return;
     }
     const wt = tile('Wheel trades, all in', '...', '', 'closed and open together');
+    const pg = m.premium_goal;
+    if (pg) page.append(h('div', { class: 'odash split' }, goalCard(m, true), dueCard()), rhythmCard());
+    const mo = (o.by_month || []).find((r) => r.month === m.today.slice(0, 7));
     page.append(h('div', { class: 'grid g4' },
-      tile('Premium, last 12 months', smoney(o.short_ttm, 0), tone(o.short_ttm), `${qty(o.short_ttm_n)} contracts sold`), wt, openTile,
-      tile('Kept a profit', pct(o.short_win_rate, 0), '', `of ${qty(n(k.calls) + n(k.puts))} contracts sold`)));
+      tile('Premium, last 12 months', smoney(o.short_ttm, 0), tone(o.short_ttm), `${qty(o.short_ttm_n)} contracts sold, kept after buy-backs`),
+      pg && isNum(pg.avg_week) ? tile('An average week', smoney(pg.avg_week, 0), tone(pg.avg_week), `the last ${pg.of} weeks, sold less bought back`)
+        : tile('This month', smoney(mo ? mo.sold : 0, 0), tone(mo ? mo.sold : 0), 'kept on contracts closed'),
+      wt, openTile));
+    if (pg) page.lastChild.classList.add('block');
     const bbSec = h('section', { class: 'block' });
     bbSec.hidden = true;
     page.append(bbSec);
@@ -2839,19 +2981,73 @@
   }
 
   function income(page, m) {
-    const inc = m.income;
+    const inc = m.income, n12 = inc.next12 || {};
     page.append(h('h1', { text: 'Income' }), h('p', { class: 'sub', text: inc.note }));
-    const mi = (m.costs || {}).ttm || {};
+    // dividends first: what what you hold pays, when, and what came in
+    const up = inc.upcoming || [], nextPay = up[0];
+    const in30 = up.filter((u) => u.pay <= new Date(Date.now() + 30 * 864e5).toISOString().slice(0, 10));
     page.append(h('div', { class: 'grid g4' },
       tile('Dividends, next 12 months', money(inc.annual, 0), '', `about ${money(inc.monthly, 0)} a month on what you hold now`),
-      tile('All income, next 12 months', smoney((inc.next12 || {}).net, 0), tone((inc.next12 || {}).net), (inc.next12 || {}).selling ? 'with option premium at last year\u2019s pace and today\u2019s loan interest' : 'dividends less today\u2019s loan interest'),
       tile('Received, last 12 months', money(inc.received_ttm, 0), '', 'dividends, in-lieu and return of capital'),
-      tile('Margin interest, last 12 months', money(mi.margin_interest || 0, 0), mi.margin_interest ? 'down' : '', 'what the loan cost')));
-    const yrs = inc.by_year || [], n12 = inc.next12 || {};
+      tile('Next 30 days', money(in30.reduce((a, u) => a + u.amount, 0), 0), '', nextPay ? `${in30.length} payment${in30.length === 1 ? '' : 's'}; next ${nextPay.symbol} on ${shortDate(nextPay.pay)}` : 'nothing in the next two months'),
+      tile('Dividend growth', isNum(n12.dividend_growth) ? spct(n12.dividend_growth, 1) : '-', '', 'a year, each holding’s own, weighted by what it pays')));
+    const cal = h('div', { class: 'chart' }), c1 = h('div', { class: 'chart' });
+    const rec = inc.received_by_month || [];
+    const divv = rec.map((r) => (r.dividend || 0) + (r.dividend_in_lieu || 0) + (r.return_of_capital || 0));
+    const optv = rec.map((r) => r.options || 0);
+    const intv = rec.map((r) => r.margin_interest || 0);
+    page.append(h('section', { class: 'block grid g2' }, card('Projected dividends by month', cal), card('Dividends received', c1)));
+    requestAnimationFrame(() => {
+      barChart(cal, { months: inc.calendar.map((c) => c.month), values: inc.calendar.map((c) => c.amount), color: 'var(--s-blue)', name: 'Projected' });
+      barChart(c1, { months: rec.map((r) => r.month), values: divv, color: 'var(--s-blue)', name: 'Received',
+        extraTip: (i) => [{ label: 'paid while lent out', value: money(rec[i].dividend_in_lieu || 0) }, { label: 'return of capital', value: money(rec[i].return_of_capital || 0) }] });
+    });
+    const bySym = Object.values(inc.by_symbol).sort((a, b) => b.annual - a.annual);
+    page.append(h('section', { class: 'block grid g2', style: 'align-items:start' },
+      card('Coming payments', up.length ? table([
+        { label: 'Pay date', get: (u) => shortDate(u.pay) },
+        { label: 'Holding', get: (u) => h('span', { class: 'sym', text: u.symbol }) },
+        { label: 'Ex-date', r: true, m: true, get: (u) => shortDate(u.ex) },
+        { label: 'Amount', r: true, get: (u) => money(u.amount) },
+        { label: '', get: (u) => h('span', { class: 'tag ' + (u.declared ? 'good' : 'est'), text: u.declared ? 'declared' : 'estimate' }) }], up, { limit: 12, what: 'payments' }) : h('p', { class: 'dim', text: 'No payments in the next two months.' })),
+      card('By holding', table([
+        { label: 'Holding', get: (x) => h('span', { class: 'sym', text: x.symbol }) },
+        { label: 'Per year', r: true, get: (x) => money(x.annual) },
+        { label: 'Yield', r: true, get: (x) => pct(x.yield, 2) },
+        { label: 'Pays', r: true, m: true, sort: (x) => x.payments_per_year, get: (x) => ({ 1: 'yearly', 2: 'twice a year', 4: 'quarterly', 12: 'monthly', 52: 'weekly' }[Math.round(x.payments_per_year)] || `${x.payments_per_year}x a year`) },
+        { label: 'Last', r: true, m: true, get: (x) => (x.last_amount ? `${price(x.last_amount, 4)} ${shortDate(x.last_ex)}` : '') }], bySym, { onRow: (x) => openSymbol(x.symbol), limit: 12, what: 'holdings' }))));
+
+    // everything together: dividends, option premium and margin interest
+    const mi = (m.costs || {}).ttm || {}, pg = m.premium_goal;
+    page.append(h('h2', { class: 'section-title', text: 'All income' }),
+      h('p', { class: 'sub', text: 'Dividends, the premium from options you sell and what the margin loan costs, together.' }));
+    page.append(h('div', { class: 'grid g4' },
+      tile('All income, next 12 months', smoney(n12.net, 0), tone(n12.net), n12.selling ? 'dividends, option premium at last year’s pace, less today’s loan interest' : 'dividends less today’s loan interest'),
+      tile('Option premium, last 12 months', smoney(n12.options_ttm || 0, 0), tone(n12.options_ttm), 'kept on contracts sold and closed'),
+      tile('Margin interest, last 12 months', money(mi.margin_interest || 0, 0), mi.margin_interest ? 'down' : '', isNum(n12.interest) && n12.interest ? `about ${money(-n12.interest, 0)} over the next 12 at today’s loan` : 'what the loan cost'),
+      pg && pg.goal ? tile('Premium goal this week', `${money(pg.so_far, 0)} of ${money(pg.goal, 0)}`, pg.so_far >= pg.goal ? 'up' : '', `over it ${pg.hit} of the last ${pg.of} weeks`)
+        : tile('Dividends against interest', isNum(n12.interest) && n12.interest ? `${(inc.annual / -n12.interest).toFixed(1)}x` : '-', '', 'what dividends pay for each dollar of interest')));
+    if (pg && (m.sells_options || pg.goal)) page.append(h('section', { class: 'block grid g2', style: 'align-items:start' }, goalCard(m, false), (() => {
+      const c2 = h('div', { class: 'chart' }), c3 = h('div', { class: 'chart' });
+      requestAnimationFrame(() => {
+        barChart(c2, { months: rec.map((r) => r.month), values: optv, colorFn: (v) => (v >= 0 ? 'var(--up)' : 'var(--down)'), name: 'Premium kept', fmt: smoney, toneTip: true, height: 170 });
+        barChart(c3, { months: rec.map((r) => r.month), values: intv.map((v) => -v), color: 'var(--down)', name: 'Interest', height: 170 });
+      });
+      return h('div', { style: 'display:grid;gap:14px;min-width:0' }, card('Options sold, by month', c2), card('Margin interest paid, by month', c3));
+    })()));
+    else {
+      const c2 = h('div', { class: 'chart' }), c3 = h('div', { class: 'chart' });
+      page.append(h('section', { class: 'block grid g2' }, card('Options sold, by month', c2), card('Margin interest paid, by month', c3)));
+      requestAnimationFrame(() => {
+        barChart(c2, { months: rec.map((r) => r.month), values: optv, colorFn: (v) => (v >= 0 ? 'var(--up)' : 'var(--down)'), name: 'Premium kept', fmt: smoney, toneTip: true, height: 180 });
+        barChart(c3, { months: rec.map((r) => r.month), values: intv.map((v) => -v), color: 'var(--down)', name: 'Interest', height: 180 });
+      });
+    }
+    const yrs = inc.by_year || [];
     const ybox = h('div', { class: 'chart' });
     const yrows = yrs.filter((b) => b.dividends || b.options || b.interest || b.kind === 'projected');
     page.append(h('section', { class: 'block grid g2' },
-      card('Income by year', h('p', { class: 'dim', style: 'margin:0 0 10px;font-size:13.5px', text: `Past years are what came in. ${new Date().getFullYear()} is so far plus the rest of the year at today\u2019s pace; later years are projected from today\u2019s holdings with each one\u2019s own dividend growth, ${n12.selling ? 'option premium at the last 12 months\u2019 pace' : 'no option premium (selling options is off)'}, and interest on today\u2019s loan${n12.margin_rate ? ` (about ${pct(n12.margin_rate, 1)} a year)` : ''}.` }), ybox),
+      card('Income by year', h('p', { class: 'dim', style: 'margin:0 0 10px;font-size:13.5px', text: `Past years are what came in. ${new Date().getFullYear()} is so far plus the rest of the year at today’s pace; later years are projected from today’s holdings with each one’s own dividend growth, ${n12.selling ? 'option premium at the last 12 months’ pace' : 'no option premium (selling options is off)'}, and interest on today’s loan${n12.margin_rate ? ` (about ${pct(n12.margin_rate, 1)} a year)` : ''}.` }), ybox),
       card('By year, in numbers', table([
         { label: 'Year', get: (b) => h('span', {}, String(b.year), b.kind === 'projected' ? h('span', { class: 'tag est', style: 'margin-left:6px', text: 'projected' }) : b.kind === 'so far' ? h('span', { class: 'tag', style: 'margin-left:6px', text: 'so far' }) : null) },
         { label: 'Dividends', r: true, get: (b) => money(b.dividends + (b.rest_dividends || 0), 0) },
@@ -2863,37 +3059,6 @@
       colorFn: (v, i) => (yrows[i].kind === 'projected' ? 'rgba(57,135,229,0.45)' : v >= 0 ? 'var(--s-blue)' : 'var(--down)'), name: 'Net income', fmt: smoney, toneTip: true, height: 220,
       tipTitle: (i) => `${yrows[i].year}${yrows[i].kind === 'projected' ? ' (projected)' : ''}`,
       extraTip: (i) => [{ label: 'Dividends', value: money(yrows[i].dividends + (yrows[i].rest_dividends || 0), 0) }, { label: 'Options', value: smoney(yrows[i].options + (yrows[i].rest_options || 0), 0) }, { label: 'Interest', value: money(yrows[i].interest + (yrows[i].rest_interest || 0), 0) }] }));
-    const cal = h('div', { class: 'chart' });
-    page.append(h('section', { class: 'block' }, card('Projected dividends by month', cal)));
-    requestAnimationFrame(() => barChart(cal, { months: inc.calendar.map((c) => c.month), values: inc.calendar.map((c) => c.amount), color: 'var(--s-blue)', name: 'Projected' }));
-    const rec = inc.received_by_month || [];
-    const divv = rec.map((r) => (r.dividend || 0) + (r.dividend_in_lieu || 0) + (r.return_of_capital || 0));
-    const optv = rec.map((r) => r.options || 0);
-    const intv = rec.map((r) => r.margin_interest || 0);
-    const c1 = h('div', { class: 'chart' }), c2 = h('div', { class: 'chart' }), c3 = h('div', { class: 'chart' });
-    page.append(h('section', { class: 'block grid g3 stack' },
-      card('Dividends received', c1), card('Options sold', c2), card('Margin interest paid', c3)));
-    requestAnimationFrame(() => {
-      barChart(c1, { months: rec.map((r) => r.month), values: divv, color: 'var(--s-blue)', name: 'Received', height: 180,
-        extraTip: (i) => [{ label: 'paid while lent out', value: money(rec[i].dividend_in_lieu || 0) }, { label: 'return of capital', value: money(rec[i].return_of_capital || 0) }] });
-      barChart(c2, { months: rec.map((r) => r.month), values: optv, colorFn: (v) => (v >= 0 ? 'var(--up)' : 'var(--down)'), name: 'Premium kept', fmt: smoney, toneTip: true, height: 180 });
-      barChart(c3, { months: rec.map((r) => r.month), values: intv.map((v) => -v), color: 'var(--down)', name: 'Interest', height: 180 });
-    });
-    const up = inc.upcoming || [];
-    const bySym = Object.values(inc.by_symbol).sort((a, b) => b.annual - a.annual);
-    page.append(h('section', { class: 'block grid g2' },
-      card('Coming payments', up.length ? table([
-        { label: 'Pay date', get: (u) => shortDate(u.pay) },
-        { label: 'Holding', get: (u) => h('span', { class: 'sym', text: u.symbol }) },
-        { label: 'Ex-date', r: true, m: true, get: (u) => shortDate(u.ex) },
-        { label: 'Amount', r: true, get: (u) => money(u.amount) },
-        { label: '', get: (u) => h('span', { class: 'tag ' + (u.declared ? 'good' : 'est'), text: u.declared ? 'declared' : 'estimate' }) }], up, { limit: 25, what: 'payments' }) : h('p', { class: 'dim', text: 'No payments in the next two months.' })),
-      card('By holding', table([
-        { label: 'Holding', get: (x) => h('span', { class: 'sym', text: x.symbol }) },
-        { label: 'Per year', r: true, get: (x) => money(x.annual) },
-        { label: 'Yield', r: true, get: (x) => pct(x.yield, 2) },
-        { label: 'Pays', r: true, m: true, sort: (x) => x.payments_per_year, get: (x) => ({ 1: 'yearly', 2: 'twice a year', 4: 'quarterly', 12: 'monthly', 52: 'weekly' }[Math.round(x.payments_per_year)] || `${x.payments_per_year}x a year`) },
-        { label: 'Last', r: true, m: true, get: (x) => (x.last_amount ? `${price(x.last_amount, 4)} ${shortDate(x.last_ex)}` : '') }], bySym, { onRow: (x) => openSymbol(x.symbol) }))));
     page.append(h('section', { class: 'block' }, card('Income received (statement)', table([
       { label: 'Date', get: (r) => shortDate(r.date) },
       { label: 'Holding', get: (r) => r.symbol || '' },
@@ -4935,6 +5100,7 @@
       chk('news', 'Big news on your 10 largest holdings (earnings, guidance, deals, lawsuits, rating changes, big moves)'),
       ST.model && ST.model.sells_options ? chk('called_away', 'Shares called away (asks if you want them back)') : null,
       ST.model && ST.model.sells_options ? chk('roll', 'A covered call in the money reaches its roll window') : null,
+      ST.model && ST.model.sells_options ? chk('calls_today', 'Calls due on your weekly rhythm, each trading morning at 9:45 (Eastern), with the week against your premium goal') : null,
       ST.model && ST.model.trades_options ? chk('bands', 'Bollinger band setups that tested well, from 3:30 (Eastern)') : null,
       APP().servermode || APP().service ? chk('computer', APP().service ? 'This server shuts down or Basis stops, and when it’s back' : 'This computer shuts down, sleeps or gets unplugged, and when Basis is back (Server Mode)') : null,
       ST.model && !ST.model.margin_on ? null : h('div', { class: 'line' }, chk('margin', 'Margin cushion under'), thr),
@@ -6117,7 +6283,7 @@
     const kv = (a, v, cls) => h('div', { class: 'kv' }, h('span', { text: a }), h('span', { class: cls || '', text: v }));
     const mo = d.money;
     const money1 = card('Money in and out',
-      m.sells_options || mo.premium ? kv('Option premium sold', money(mo.premium, 0), mo.premium ? 'up' : '') : null,
+      m.sells_options || mo.premium ? kv('Option premium, less buy-backs', smoney(mo.premium, 0), tone(mo.premium)) : null,
       kv('Dividends', money(mo.dividends, 0), mo.dividends ? 'up' : ''),
       mo.interest_in ? kv('Interest earned', money(mo.interest_in, 0), 'up') : null,
       kv('Margin interest', money(mo.margin_interest, 0), mo.margin_interest ? 'down' : ''),

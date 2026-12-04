@@ -642,6 +642,41 @@ def theta_math():
        'a thin market ends the window the day before expiry, a fair one at 2 PM on the day, and on the day itself whatever is left')
 
 
+def goal_math():
+    """The weekly premium goal, offline (fin/goal.py): the goal is the larger of today's loan and the last three months
+    of charges; a week's premium is sales less buy-backs, Monday to Sunday; the rhythm follows each expiry calendar."""
+    from datetime import date, timedelta
+    from fin import goal
+    model = {'today': '2026-12-04', 'margin': [{'interest_year': -5200.0, 'rate': 0.05}],
+             'costs': {'margin_interest_by_month': [{'month': '2026-09', 'amount': 130.0}, {'month': '2026-10', 'amount': 130.0},
+                                                    {'month': '2026-11', 'amount': 130.0}, {'month': '2026-12', 'amount': 999.0}]},
+             'accounts': [{'name': 'A', 'opt_cash': [
+                 {'date': '2026-11-30', 'amount': 40.0, 'underlying': 'XYZ', 'right': 'C', 'key': 'k1', 'qty': 1, 'how': 'sold'},
+                 {'date': '2026-12-02', 'amount': -15.0, 'underlying': 'XYZ', 'right': 'C', 'key': 'k1', 'qty': 1, 'how': 'bought back'},
+                 {'date': '2026-12-02', 'amount': 25.0, 'underlying': 'XYZ', 'right': 'P', 'key': 'k2', 'qty': 1, 'how': 'sold'},
+                 {'date': '2026-11-29', 'amount': 500.0, 'underlying': 'XYZ', 'right': 'C', 'key': 'k0', 'qty': 1, 'how': 'sold'}]}]}
+    g = goal.summary(model)
+    ok(g['loan_week'] == 100.0 and g['charges_week'] == 30.0 and g['goal'] == 100.0 and g['source'] == 'loan',
+       f"goal: today's loan $100 a week over charges $30 a week (got {g['goal']}, {g['source']})")
+    ok(g['so_far'] == 50.0 and g['weeks'][-1]['calls'] == 25.0 and g['weeks'][-2]['premium'] == 500.0 and g['left'] == 50.0,
+       f"goal: this week is sales less buy-backs from Monday, Sunday's sale in the week before (got {g['so_far']})")
+    ok(goal.summary(model, {'weekly_goal': 60})['goal'] == 60.0, 'goal: an amount you set takes the place of the interest')
+    mon = date(2026, 12, 7)
+    days = [mon + timedelta(days=i) for i in range(5)]
+    daily = goal._walk(days, mon, days[-1], False)
+    mwf = goal._walk([days[0], days[2], days[4]], mon, days[-1], False)
+    wk = goal._walk([days[4]], mon, days[-1], True)
+    ok(daily == [(d, d) for d in days], 'rhythm: calls every weekday sell each morning for that afternoon')
+    ok(mwf == [(days[0], days[0]), (days[1], days[2]), (days[3], days[4])], 'rhythm: Mon/Wed/Fri expiries sell Monday, Tuesday for Wednesday, Thursday for Friday')
+    ok(wk == [(mon, days[4])] and goal._walk([days[4]], days[1], days[-1], True) == [], 'rhythm: Friday weeklies sell Monday only')
+    late = goal._walk(days, days[1], days[1], False, today=days[1], now_min=14 * 60)
+    ok(late == [], 'rhythm: after 1:30 PM a same-day call waits for the next morning')
+    ok(goal.rhythm_text(mwf, False) == 'Monday for that afternoon, Tuesday for Wednesday, Thursday for Friday'
+       and goal.rhythm_text(daily, False) == 'Every weekday, for that afternoon', 'rhythm: in words')
+    v = goal.realized_vol([100 * (1.01 if i % 2 else 1) for i in range(30)])
+    ok(v and 0.1 < v < 0.3, f'goal: volatility from daily closes ({v})')
+
+
 def phone_math():
     """Basis on a phone, offline: the plain-Python push crypto against the published test vectors and a push a phone
     can open; QR codes; the phone setup against the stand-in Tailscale (tools/mock_tailscale.py); Server Mode's
@@ -992,6 +1027,7 @@ def main():
     desk_notes_math()
     buyback_math()
     theta_math()
+    goal_math()
     phone_math()
     tax_math()
     briefing_math()

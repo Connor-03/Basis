@@ -783,7 +783,7 @@ def _account_now(a, rp, evs, prices, quotes, profiles, maint_over, today, openin
         'positions': positions, 'options': opts, 'gaps': _priced_gaps(rp.gap_list(), prices, today), 'replay': rp,
         'linked': bool(a.get('_broker_value') is not None or a.get('_linked')),
         'income_rows': rp.income, 'expense_rows': rp.expenses, 'flow_rows': rp.flows, 'realized': rp.realized,
-        'opt_realized': rp.opt_realized, 'trades': rp.trades,
+        'opt_realized': rp.opt_realized, 'opt_cash': rp.opt_cash, 'trades': rp.trades,
         'first_date': min((e['date'] for e in evs), default=None), 'last_date': max((e['date'] for e in evs), default=None),
         'rows': len(evs), 'has_opening': bool(opening),
     }

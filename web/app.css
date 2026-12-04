@@ -1423,3 +1423,32 @@ img.qr { display: block; border-radius: 8px; background: #fff; image-rendering: 
 .pslist .psok .ci { color: var(--up); }
 @media (max-width: 600px) { .psaddr { flex-direction: column; align-items: flex-start; } .ps-modal { padding: 16px 16px 14px; } }
 
+
+/* the weekly premium goal (app.js goalCard, dueCard, rhythmCard) */
+.goalc .gbig { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; margin: 2px 0 12px; }
+.goalc .gbig b { font-size: 28px; font-weight: 500; }
+.goalc .gbig > span:not(.tag) { color: var(--dim); font-family: var(--mono); font-size: 16px; }
+.goalc .gbig .tag { align-self: center; margin-left: 4px; }
+.gmeter { position: relative; height: 10px; }
+.gmeter .gtrack { display: flex; height: 100%; border-radius: 999px; overflow: hidden; background: var(--bar-flat); }
+.gmeter i, .gkey i { display: block; height: 100%; }
+.gmeter i.got, .gkey i.got { background: var(--up); }
+.gmeter i.more, .gkey i.more { background: repeating-linear-gradient(135deg, rgba(76, 224, 160, 0.5) 0 4px, rgba(76, 224, 160, 0.18) 4px 8px); }
+.gmeter > b { position: absolute; top: -4px; bottom: -4px; width: 2px; margin-left: -1px; border-radius: 1px; background: var(--text); }
+.gkey { display: flex; flex-wrap: wrap; gap: 6px 16px; margin-top: 9px; font-size: 12px; color: var(--faint); }
+.gkey span { display: inline-flex; align-items: center; gap: 6px; }
+.gkey i { width: 14px; height: 8px; border-radius: 2px; }
+.gkey b { display: block; width: 2px; height: 12px; border-radius: 1px; background: var(--text); }
+.goalc .gline { margin: 12px 0 0; font-size: 14px; color: var(--body); }
+.goalc .gwhy { margin: 8px 0 0; font-size: 13px; }
+.goalc .chart { margin-top: 14px; }
+.goalc .gfoot { display: flex; justify-content: space-between; gap: 12px; margin-top: 8px; font-size: 13px; }
+.goalc .gfoot .linkbtn, .goalc .gfoot a { color: var(--link); }
+.goalc .gform { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+.goalc .gform[hidden] { display: none; }
+.chart line.refline { stroke: var(--dim); stroke-width: 1.5; stroke-dasharray: 5 4; }
+.chart text.reflabel { fill: var(--dim); font-size: 11px; font-family: var(--mono); }
+.duenote { margin: 0 0 10px; font-size: 12px; line-height: 1.45; }
+.rday { font-size: 12.5px; color: var(--body); white-space: nowrap; }
+.rday.done { color: var(--up); }
+td.rtoday { background: var(--accent-soft); }

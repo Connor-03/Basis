@@ -155,9 +155,9 @@ def review(m, prices, mon, today, live=None, m2_yoy=None, stories=None):
         for r in a.get('expense_rows') or ():
             if s < r['date'] <= e and r.get('sub') == 'margin_interest':
                 money['margin_interest'] += r['amount']
-        for o in a.get('options') or ():
-            if o['qty'] < 0 and o.get('opened') and s < o['opened'] <= e:
-                money['premium'] += -(o.get('cost') or 0.0)
+        for r in a.get('opt_cash') or ():                 # selling contracts, less buying them back (fin/goal.py)
+            if s < r['date'] <= e:
+                money['premium'] += r['amount']
 
     movers = []
     for sym, v in part.items():

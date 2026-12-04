@@ -22,7 +22,7 @@ sys.path.insert(0, HERE)
 from fin import paths  # noqa: E402
 
 paths.ensure()
-from fin import advice, agent, analytics, bands, briefing, buyback, congress, crystal, dip, doom, estimate, euphoria, imports, intraday, m2, macro, market, moves, options, phone, push, qr, reconcile, region, sellfirst, servermode, snaptrade, stock, sync, tax, theta, update, valuation, warchest, week, wheel  # noqa: E402
+from fin import advice, agent, analytics, bands, briefing, buyback, congress, crystal, dip, doom, estimate, euphoria, goal, imports, intraday, m2, macro, market, moves, options, phone, push, qr, reconcile, region, sellfirst, servermode, snaptrade, stock, sync, tax, theta, update, valuation, warchest, week, wheel  # noqa: E402
 from fin.db import DB  # noqa: E402
 
 DESKTOP = paths.MODE == 'desktop'
@@ -51,7 +51,7 @@ db.x('CREATE TABLE IF NOT EXISTS live_points(ts REAL PRIMARY KEY, value REAL NOT
 if 'loan' not in {r['name'] for r in db.q('PRAGMA table_info(live_points)')}:
     db.x('ALTER TABLE live_points ADD COLUMN loan REAL')     # the margin loan at that moment, for the Assets chart
 ALERT_DEFAULTS = {'monday_menu': True, 'margin': True, 'margin_threshold': 2000, 'big_move_pct': 5.0, 'doom': True, 'called_away': True,
-                  'weekly': True, 'news': True, 'bands': True, 'roll': True, 'computer': True}
+                  'weekly': True, 'news': True, 'bands': True, 'roll': True, 'computer': True, 'calls_today': True}
 STATE = {'started': time.time(), 'data_v': 1, 'quote_v': 0, 'model': None, 'model_key': None, 'model_at': 0, 'menu': None, 'menu_at': 0,
          'sync': {}, 'errors': [], 'seen': time.time()}
 JOB = {'running': False, 'step': '', 'error': None, 'done': False, 'waiting': False, 'skip': False}       # the first sync after linking a brokerage
@@ -116,6 +116,7 @@ def model(force=False, stale_ok=False):
             if m.get('grades'):                                # and the report card goes on without its margin grade
                 m['grades'] = analytics.regrade({k: v for k, v in m['grades']['items'].items() if k != 'margin'})
         m['nfa_advising'] = bool(db.setting('nfa_advising', False))
+        m['premium_goal'] = goal.summary(m, db.setting('option_rules', {}) or {})
         STATE['model'], STATE['model_key'], STATE['model_at'] = m, key, time.time()
         return m
 
@@ -139,6 +140,11 @@ def menu(force=False):
     v = STATE.get('menu_v', 0)
     syms = set(watch) | {p['symbol'] for p in m['positions'] if p['class'] != 'Crypto' and not p['symbol'].endswith('-USD')}
     built = MENU.build(m, q, prices, rules, back, bands=band_readings(syms, prices), band_test=band_test())
+    try:
+        built['plan'] = goal.plan(MENU, built, m, q, rules, m['premium_goal'], prices)
+    except Exception as e:
+        log('call plan:', e)
+        traceback.print_exc()
     if STATE.get('menu_v', 0) == v:                  # not when a buy-back answer came in while the chains were read
         STATE['menu'], STATE['menu_at'] = built, time.time()
     return built
@@ -1169,7 +1175,8 @@ def menu_body(mn):
     waits = sorted({x['symbol'] for x in mn['skips'] if 'wait' in x['reason'].lower()})
     back = [f"{s} {v['rows'][0]['strike']:g}P" for s, v in (mn.get('buyback') or {}).items() if v['rows']]
     return '; '.join(filter(None, [('To get back: ' + ', '.join(back)) if back else '', ('Puts: ' + ', '.join(puts)) if puts else '', ('Calls: ' + ', '.join(calls)) if calls else '',
-                                   ('Wait: ' + ', '.join(waits[:5])) if waits else '', ' '.join(mn['notes'][:1]) if mn['macro'] else '']))
+                                   ('Wait: ' + ', '.join(waits[:5])) if waits else '', ' '.join(mn['notes'][:1]) if mn['macro'] else '',
+                                   f"Goal: ${(mn.get('plan') or {})['goal']:,.0f} of premium this week" + (', what your margin loan costs' if mn['plan'].get('source') != 'set' else '') if (mn.get('plan') or {}).get('goal') else '']))
 
 
 def alerts(m, session, et):
@@ -1215,6 +1222,23 @@ def alerts(m, session, et):
         if want_menu and mn:
             push.once(db, 'menu:' + week, {'title': f"Options for Friday {mn['expiry'][5:].replace('-', '/')}",
                                             'body': body or 'Nothing passes your rules this week.', 'url': '/options', 'tag': 'menu'}, log=log)
+    # covered calls due today on each holding's rhythm (fin/goal.py): each trading morning from 9:45, with the week
+    # against the premium goal
+    if cfg.get('calls_today', True) and m.get('sells_options') and minutes >= 9 * 60 + 45 and not sent('calls:' + today):
+        try:
+            pl = menu(force=True).get('plan')
+            skip = set()
+            if cfg['monday_menu']:
+                skip |= {x['symbol'] for x in pl['due'] if x.get('from_menu')}       # already on the Monday menu's alert
+            note = goal.alert(pl, skip)
+            if note:
+                push.once(db, 'calls:' + today, note, log=log)
+            else:
+                db.x('INSERT OR IGNORE INTO push_sent(key) VALUES(?)', ('calls:' + today,))
+        except Exception as e:
+            log('call alerts:', e)
+            if minutes >= 11 * 60:
+                db.x('INSERT OR IGNORE INTO push_sent(key) VALUES(?)', ('calls:' + today,))
     # shares called away: ask whether to get them back (the Options page and a pop-up in the app ask too)
     if cfg.get('called_away', True) and m.get('sells_options'):
         for c in buyback.itm_calls(db, m, today):
@@ -2298,7 +2322,7 @@ def post_action(p, b):
         return {'sent': n}
     if p == '/api/alerts':
         cur = {**ALERT_DEFAULTS, **(db.setting('alerts', {}) or {})}
-        for k in ('monday_menu', 'margin', 'called_away', 'weekly', 'news', 'bands', 'roll', 'computer'):
+        for k in ('monday_menu', 'margin', 'called_away', 'weekly', 'news', 'bands', 'roll', 'computer', 'calls_today'):
             if k in b:
                 cur[k] = bool(b[k])
         for k in ('margin_threshold', 'big_move_pct'):
@@ -2429,8 +2453,13 @@ def post_action(p, b):
             cur['macro_dates'] = sorted({_d(x) for x in b['macro_dates'] if x})
         if 'symbols' in b:
             cur['symbols'] = {k.upper(): v for k, v in b['symbols'].items()}
+        if 'weekly_goal' in b:                             # none (or 0): what the margin loan costs a week
+            v = float(b['weekly_goal'] or 0)
+            if v < 0 or v > 1e7:
+                raise ValueError('Pick a weekly goal from $0 up.')
+            cur['weekly_goal'] = round(v, 2) or None
         db.set_setting('option_rules', cur)
-        STATE['menu'] = None
+        bump() if 'weekly_goal' in b else STATE.update(menu=None)
         return {'ok': True}
     if p == '/api/estimates':
         on = bool(b.get('on'))
