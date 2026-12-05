@@ -178,3 +178,9 @@
  .cbx .overlays-label{width:100%}
  .cbx .chip{font-size:.78rem;padding:.26rem .58rem}
 }
+.cbx .chart-shell.panning,.cbx .chart-shell.panning svg{cursor:grabbing}
+.cbx .chart-shell .axis-tag rect{fill:#3b3747;stroke:#5c5669;stroke-width:1}
+.cbx .chart-shell .axis-tag text{font:500 11.5px var(--mono);fill:#f4f1ec}
+.cbx .quote small.live::before{content:"";display:inline-block;width:.42rem;height:.42rem;margin-right:.45rem;border-radius:50%;background:#4ade80;vertical-align:.1em}
+.cbx .call-close{margin-top:.2rem;font-size:.86rem!important;color:var(--dim)!important}
+.cbx .chart-shell:focus,.cbx .chart-shell:focus-visible{outline:none}

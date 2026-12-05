@@ -1663,7 +1663,7 @@ TYPES = {'.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=u
          '.svg': 'image/svg+xml', '.png': 'image/png', '.webmanifest': 'application/manifest+json',
          '.woff2': 'font/woff2', '.json': 'application/json'}
 CSP = ("default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; "
-       "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+       "connect-src 'self' wss://ws-feed.exchange.coinbase.com; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")   # the Crystal Ball's live price
 
 
 class H(BaseHTTPRequestHandler):

@@ -23,7 +23,8 @@ Data, all free and keyless:
   CVDD = the same sum / (days x 6,000,000).
 - Difficulty at every retarget from a Bitcoin node (bitcoin-cli), else derived from the hash rate. Block height and
   the next retarget from a mempool API (a local mempool backend or mempool.space).
-- Spot price from Coinbase. Treasury companies: holdings from CoinGecko, prices from Yahoo.
+- Spot price from Coinbase, and its hourly candles (each hour's lowest and highest trade) for the eras' true lows and
+  highs. Treasury companies: holdings from CoinGecko, prices from Yahoo.
 
 refresh() fetches into a folder; analyze() reads only that folder. eras() then follows the bottom and top eras: each
 era is the model's price and date window, locked the first time price enters it, and its lowest (or highest)
@@ -53,6 +54,8 @@ CM_KEYS = ('PriceUSD', 'CapMrktCurUSD', 'CapMVRVCur', 'SplyCur', 'IssTotUSD', 'H
 CE_URL = 'https://chainexposed.com/BDD.html'
 BG_URL = 'https://bitcoin-data.com/v1/cdd'
 SPOT_URL = 'https://api.coinbase.com/v2/prices/BTC-USD/spot'
+CANDLES_URL = 'https://api.exchange.coinbase.com/products/BTC-USD/candles?granularity=3600&start={}&end={}'
+CANDLE_DAYS = 400                    # hourly candles kept: each hour's lowest and highest trade on Coinbase
 GECKO_URL = 'https://api.coingecko.com/api/v3/companies/public_treasury/bitcoin'
 AGES = {'cm': 6 * 3600, 'bg': 12 * 3600, 'ce': 30 * 86400, 'chain': 900, 'diff': 6 * 3600, 'gecko': 86400,
         'tquotes': 3600, 'tweeks': 86400}
@@ -189,6 +192,25 @@ def _fetch_spot(folder):
     _save(folder, 'spot', {'price': float(d['data']['amount']), 'at': time.time()})
 
 
+def _fetch_candles(folder):
+    """Coinbase's hourly candles, each hour's lowest and highest trade: the eras' true lows and highs, so a dip between
+    two runs is never missed. 300 hours a request (Coinbase's most), from the last hour kept (read again, since it was
+    still forming); the first run fills CANDLE_DAYS."""
+    kept = _load(folder, 'candles', {}) or {}
+    now = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
+    start = now - timedelta(days=CANDLE_DAYS)
+    if kept:
+        start = max(start, datetime.strptime(max(kept), '%Y-%m-%dT%H').replace(tzinfo=timezone.utc) - timedelta(hours=1))
+    while start <= now:
+        end = min(start + timedelta(hours=299), now)
+        for row in _http(CANDLES_URL.format(start.strftime('%Y-%m-%dT%H:%M:%SZ'), end.strftime('%Y-%m-%dT%H:%M:%SZ')), timeout=20):
+            if row[0] <= now.timestamp():          # Coinbase pads a range that runs past now with flat future candles
+                kept[datetime.fromtimestamp(row[0], timezone.utc).strftime('%Y-%m-%dT%H')] = [float(row[1]), float(row[2])]
+        start = end + timedelta(hours=1)
+    cut, top = (now - timedelta(days=CANDLE_DAYS)).strftime('%Y-%m-%dT%H'), now.strftime('%Y-%m-%dT%H')
+    _save(folder, 'candles', {k: v for k, v in sorted(kept.items()) if cut <= k <= top})
+
+
 def _yahoo_symbol(s):
     s = (s or '').strip()
     return s[:-3] if s.endswith('.US') else s
@@ -255,6 +277,10 @@ def refresh(folder, log=print, yahoo=None, node=None, mempool='https://mempool.s
         _fetch_spot(folder)
     except Exception as e:
         log('crystal: spot', e)
+    try:
+        _fetch_candles(folder)
+    except Exception as e:
+        log('crystal: candles', e)
     if yahoo:
         try:
             _fetch_treasury(folder, log, yahoo, meta, force)
@@ -1652,9 +1678,11 @@ def analyze(folder):
 
 # ---- bottom and top eras: windows the price is tracked through once it enters them ----
 def _era_track(window, samples, as_of, side='bottom'):
-    """Replay quotes and closes in timestamp order, including late-arriving closes."""
+    """Replay quotes and closes in timestamp order, including late-arriving closes. Daily closes and spot quotes decide
+    when price enters and leaves the window; a trade (an hourly candle's low or high) only counts toward the era's low
+    or high, so one quick dip through the floor does not end the era. The best daily close is kept too ('close')."""
     better = (lambda a, b: a > b) if side == 'top' else (lambda a, b: a < b)
-    entered = exited = extreme = provisional = None
+    entered = exited = extreme = provisional = close = None
     expiry = (date.fromisoformat(window['end']) + timedelta(days=1)).isoformat() + 'T00:00:00'
     for at, price, source in sorted(samples):
         day = at[:10]
@@ -1662,10 +1690,21 @@ def _era_track(window, samples, as_of, side='bottom'):
             continue
         reading = {'date': day, 'price': price, 'source': source, 'at': at}
         inside = day <= window['end'] and window['lo'] <= price <= window['hi']
+        if source == 'trade':
+            if entered is not None:
+                if exited is None and (extreme is None or better(price, extreme['price'])):
+                    extreme = reading
+                elif exited is not None and better(price, provisional['price']):
+                    provisional = reading
+            continue
+        if entered is not None and source == 'close' and (close is None or better(price, close['price'])):
+            close = reading
         if entered is None:
             if not inside:
                 continue
             entered = at
+            if source == 'close':
+                close = reading
         if exited is None:
             if inside:
                 if extreme is None or better(price, extreme['price']):
@@ -1678,7 +1717,7 @@ def _era_track(window, samples, as_of, side='bottom'):
         exited = expiry
         provisional = extreme
     return {'window': window, 'entered': entered, 'exited': exited,
-            ('high' if side == 'top' else 'low'): extreme, side: provisional}
+            ('high' if side == 'top' else 'low'): extreme, side: provisional, 'close': close}
 
 
 def _era_scan(data, saved, closes, window, first, cutoff, side):
@@ -1689,6 +1728,8 @@ def _era_scan(data, saved, closes, window, first, cutoff, side):
     samples = [(day + 'T23:59:59.999999', row[0], 'close') for day, row in closes.items()
                if first <= day < cutoff and day <= data['cm_last']]
     samples.extend((at, price, 'spot') for at, price in saved['quotes'].items() if first <= at[:10] < cutoff)
+    k = 1 if side == 'top' else 0                  # an hour's highest trade for a top, its lowest for a bottom
+    samples.extend((hour + ':59:59.999998', row[k], 'trade') for hour, row in (data.get('_candles') or {}).items() if first <= hour[:10] < cutoff)
     return _era_track(window, samples, data['as_of'], side)
 
 
@@ -1750,6 +1791,8 @@ def eras(data, folder):
     """Add bottom_era, top_era and past_top_eras to analyze()'s result. Run it once per refresh, after analyze(): each run
     records the spot quote it sees."""
     closes = _load(folder, 'cm', {}) or {}
+    data['_candles'] = _load(folder, 'candles', {}) or {}
     data['bottom_era'] = _bottom_era(data, folder, closes)
     data['top_era'], data['past_top_eras'] = _top_eras(data, folder, closes)
+    data.pop('_candles')
     return data

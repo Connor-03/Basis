@@ -71,37 +71,45 @@ function scorecard(d){
   const low=provisionalBottom(d) || era.bottom || era.low
   if(!low)return null
   const box=el('section','call'),final=Boolean(provisionalBottom(d) || era.bottom)
-  const inPrice=low.price>=w.lo && low.price<=w.hi,inTime=low.date>=w.start && low.date<=w.end
+  const inPrice=low.price>=w.lo && low.price<=w.hi,inTime=low.date>=w.start && low.date<=w.end,off=low.price/w.lo-1
+  const atFloor=!inPrice && off<0 && off>-.01
+  const verdict=inPrice && inTime?'Inside the window':atFloor && inTime?'At the floor':inPrice?'Outside the dates':off<0?'Under the range':'Over the range'
   const head=el('div','call-head')
-  head.append(el('span','call-kicker','The bottom call'),
-    el('span','call-verdict '+(inPrice && inTime?'hit':'miss'),inPrice && inTime?'Inside the window':inPrice?'Outside the dates':'Outside the range'))
+  head.append(el('span','call-kicker','The bottom call'),el('span','call-verdict '+((inPrice || atFloor) && inTime?'hit':'miss'),verdict))
   const said=el('div','call-side'),got=el('div','call-side')
   said.append(el('small',null,era.set?`Called ${fmtDate(era.set)}${era.set_price?', Bitcoin at '+usd(era.set_price):''}`:'The call'),
     el('strong',null,`${approx(w.lo)} – ${approx(w.hi)}`),el('p',null,`between ${fmtDate(w.start)} and ${fmtDate(w.end)}`))
-  const off=low.price<w.lo?` · ${percent(low.price/w.lo-1)} under the floor`:` · ${percent(low.price/w.lo-1)} over the floor`
-  got.append(el('small',null,final?'The bottom':'Low so far'),el('strong',null,usd(low.price)),el('p',null,fmtDate(low.date)+off))
-  const bar=(lo,hi,marks,labels)=>{
-    const track=el('div','call-bar'),fill=el('i','call-span')
+  const source={trade:' · Coinbase',live:' · live, Coinbase',spot:' · spot quote',close:' · daily close'}[low.source]||''
+  const gap=`${Math.abs(off*100).toFixed(off>-.01 && off<.01?2:1)}% ${off<0?'under':'over'} the floor`
+  got.append(el('small',null,(final?'The bottom':low.source==='trade' || low.source==='live'?'Lowest trade':'Low so far')+source),
+    el('strong',null,usd(low.price)),el('p',null,`${fmtDate(low.date)} · ${gap}`))
+  const close=era.close
+  if(close && close.price!==low.price)got.append(el('p','call-close',`Lowest daily close ${usd(close.price)}, ${fmtDate(close.date,{month:'short',day:'numeric'})}: ${close.price>=w.lo && close.price<=w.hi?'inside the window':'outside the window'}`))
+  // a bar for the price window and one for the dates; the price bar reaches far enough to show a low under the floor
+  const bar=(lo,hi,span,marks,labels)=>{
+    const track=el('div','call-bar'),fill=el('i','call-span'),at=v=>Math.max(0,Math.min(1,(v-lo)/(hi-lo)))*100
+    fill.style.left=at(span[0]).toFixed(2)+'%';fill.style.right=(100-at(span[1])).toFixed(2)+'%'
     track.append(fill)
     for(const [v,cls,text] of marks){
-      const at=Math.max(0,Math.min(1,(v-lo)/(hi-lo))),dot=el('b',cls)
-      dot.style.left=(at*100).toFixed(2)+'%';dot.title=text
-      const tag=el('em',cls,text);tag.style.left=(at*100).toFixed(2)+'%'
+      const dot=el('b',cls),tag=el('em',cls,text)
+      dot.style.left=tag.style.left=at(v).toFixed(2)+'%';dot.title=text
       track.append(dot,tag)
     }
     const ends=el('div','call-ends');ends.append(el('span',null,labels[0]),el('span',null,labels[1]))
     const wrap=el('div','call-scale');wrap.append(track,ends);return wrap
   }
+  const axisLo=Math.min(w.lo,low.price*.996)
   const marks=[[low.price,'low',(final?'Bottom ':'Low ')+approx(low.price)]]
   if(Number.isFinite(d.price) && Math.abs(d.price/low.price-1)>.004)marks.push([d.price,'now','Now '+approx(d.price)])
   const day=t=>Date.parse(t+'T00:00:00Z')
   const dates=[[day(low.date),'low',fmtDate(low.date,{month:'short',day:'numeric'})]]
   if(d.as_of!==low.date)dates.push([day(d.as_of),'now','Today'])
   const bars=el('div','call-bars')
-  bars.append(bar(w.lo,w.hi,marks,[approx(w.lo),approx(w.hi)]),bar(day(w.start),day(w.end),dates,[fmtDate(w.start,{month:'short',day:'numeric'}),fmtDate(w.end,{month:'short',day:'numeric'})]))
+  bars.append(bar(axisLo,w.hi,[w.lo,w.hi],marks,[(axisLo<w.lo?'Floor ':'')+approx(w.lo),approx(w.hi)]),
+    bar(day(w.start),day(w.end),[day(w.start),day(w.end)],dates,[fmtDate(w.start,{month:'short',day:'numeric'}),fmtDate(w.end,{month:'short',day:'numeric'})]))
   const body=el('div','call-body');body.append(said,got)
   box.append(head,body,bars)
-  if(!final)box.append(el('p','call-note','The bottom is set once Bitcoin leaves the window. A lower price inside it would replace this low.'))
+  if(!final)box.append(el('p','call-note','Lows are Coinbase’s actual trades, read from its hourly candles and live between them. The bottom is set once Bitcoin closes outside the window; a lower trade would replace this low.'))
   return box
 }
 // the reading at a glance: the phase, the fall, the 200-week average, realized price, bottom signals, the halving
@@ -224,6 +232,7 @@ function methodology(d){
     el('p',null,'The rules draw on up to three completed cycles, and many share the same price history. Historical replays use the information available at the time. Positive replay errors mean the estimate was higher or later than the outcome.'),
     el('p',null,'The 50, 100 and 200-week averages are means of that many weekly closes (Monday to Sunday, UTC), with the week in progress at the latest price, the way most charts draw them. The 200-week view compares each weekly close since May 2014, the first with 200 weeks behind it.'),
     el('p',null,'The logarithmic price axis gives equal vertical space to equal percentage moves. Realized price uses the price at which coins last moved. The power law fits price to Bitcoin’s age, and Rainbow bands use Blockchaincenter’s formula.'),
+    el('p',null,'The price at the top of the page streams live from Coinbase’s public feed while the page is open. The bottom and top eras read their lows and highs from Coinbase’s hourly candles (each hour’s lowest and highest trade), so a quick dip between readings is never missed; entering and leaving an era still go by daily closes.'),
     source])
 }
 function mount(d){
@@ -243,17 +252,18 @@ function mount(d){
   let graph
   const zoomIn=action('Zoom in','+',()=>graph.zoom(.5))
   const zoomOut=action('Zoom out','−',()=>graph.zoom(2))
-  const reset=action('Reset zoom','Reset',()=>setView(null))
+  const reset=action('Reset zoom','Reset',()=>{state.yScale=null;setView(null)})
   const earlier=action('Pan earlier','Earlier',()=>graph.pan(-1))
   const later=action('Pan later','Later',()=>graph.pan(1))
   function setView(view){state.view=view;render()}
-  controls.append(el('span',null,'Hover to inspect · Click or tap to pin · Drag to zoom'),zoomTools)
+  const coarse=typeof matchMedia==='function' && matchMedia('(pointer: coarse)').matches
+  controls.append(el('span',null,coarse?'Pinch to zoom · Drag sideways to pan · Tap to inspect':'Scroll to zoom · Drag to pan · Shift-drag a range · Drag the price axis to stretch it · Double-click to reset'),zoomTools)
   const figure=el('figure');figure.append(heading,host,controls,caption)
   const names=[['price','Cycle outlook'],['compare','Compare cycles'],['w200','200-week average'],['indicators','Indicators']]
   const buttons=names.map(([key,label])=>{
     const b=el('button',null,label);b.type='button';b.onclick=()=>{state.mode=key;refreshControls();setView(null)};modes.append(b);return b
   })
-  const range=makeSelect('Time range',[['cycle','This cycle'],['drop','Since latest peak'],['all','All history']],state.range,v=>{state.range=v;setView(null)})
+  const range=makeSelect('Time range',[['cycle','This cycle'],['drop','Since latest peak'],['all','All history']],state.range,v=>{state.range=v;state.yScale=null;setView(null)})
   const metric=makeSelect('Historical indicator',indicators,state.indicator,v=>{state.indicator=v;render()})
   // overlays: every model line as a chip that switches it on and off, in its own color
   const overlays=el('div','overlays'),chips=[]
@@ -285,11 +295,13 @@ function mount(d){
   const stamp=el('p','stamp')
   const dateTime=value=>new Date(value).toLocaleString('en-US',{month:'short',day:'numeric',year:'numeric',hour:'numeric',minute:'2-digit',timeZoneName:'short'})
   const evidence=el('div','cb-evidence'),call=el('div','cb-call')
+  let quoteEl=null
   app.replaceChildren(call,panel,evidence,stamp)
   function applySnapshot(next){
     if(next.now.top!==d.now.top)state.view=null
     d=next
     const quote=quoteBox,change=el('div','change')
+    quoteEl=quote
     if(Number.isFinite(d.now.from_top))change.append(el('b',null,percent(d.now.from_top)),` from ${d.now.top.slice(0,4)} peak`)
     quote.replaceChildren(el('small',null,d.spot?'BTC / USD · Spot':'BTC / USD · Close'),el('strong',null,usd(d.price)),change)
     panel.querySelector('.forecasts')?.remove()
@@ -305,7 +317,7 @@ function mount(d){
   }
   function render(){
     graph=drawChart(host,d,state,setView)
-    zoomIn.disabled=!graph.canZoom;zoomOut.disabled=reset.disabled=!state.view
+    zoomIn.disabled=!graph.canZoom;zoomOut.disabled=!state.view;reset.disabled=!state.view && !state.yScale
     earlier.hidden=later.hidden=!state.view
     earlier.disabled=!graph.canPanLeft;later.disabled=!graph.canPanRight
     if(state.mode==='price'){
@@ -332,6 +344,39 @@ function mount(d){
     }
   }
   refreshControls();applySnapshot(d)
+  // live: Coinbase's public ticker, straight to this page between the hourly readings (those stay the record). The
+  // quote follows every trade, a new low inside the bottom era shows as it happens, and the chart's latest point moves
+  // every half minute while the pointer is off it
+  const page=app
+  let ws=null,wait=1500,shown=0,drawn=Date.now(),stopped=false
+  const stop=()=>{stopped=true;try{ws?.close()}catch(e){}}
+  function tick(price,at){
+    if(!page.isConnected){stop();return}
+    d.price=price;d.spot=true;d.spot_at=at/1000
+    const day=new Date(at).toISOString().slice(0,10),i=Math.round((Date.parse(d.as_of+'T00:00:00Z')-Date.parse(d.start+'T00:00:00Z'))/864e5)
+    if(day===d.as_of && d.series?.p && i>=0 && i<d.series.p.length)d.series.p[i]=price
+    const era=d.bottom_era
+    if(era?.entered && !era.exited && era.low && price<era.low.price){
+      era.low={date:day,price,source:'live',at:new Date(at).toISOString()}
+      call.replaceChildren(...[scorecard(d)].filter(Boolean))
+    }
+    if(at-shown>250){
+      shown=at
+      const q=quoteEl?.querySelector('strong'),label=quoteEl?.querySelector('small'),b=quoteEl?.querySelector('.change b')
+      if(q)q.textContent=usd(price)
+      if(label){label.textContent='BTC / USD · Live';label.classList.add('live')}
+      if(b && Number.isFinite(d.now.top_price))b.textContent=percent(price/d.now.top_price-1)
+    }
+    if(at-drawn>30000 && !host.matches(':hover') && !host.classList.contains('panning')){drawn=at;render()}
+  }
+  function connect(){
+    if(stopped || !page.isConnected || typeof WebSocket!=='function')return
+    try{ws=new WebSocket('wss://ws-feed.exchange.coinbase.com')}catch(e){return}
+    ws.onopen=()=>{wait=1500;ws.send(JSON.stringify({type:'subscribe',product_ids:['BTC-USD'],channels:['ticker']}))}
+    ws.onmessage=e=>{let m;try{m=JSON.parse(e.data)}catch(_){return}if(m.type==='ticker' && +m.price>0)tick(+m.price,Date.parse(m.time)||Date.now())}
+    ws.onclose=()=>{if(!stopped && page.isConnected)setTimeout(connect,wait=Math.min(wait*2,60000))}
+  }
+  connect()
   let width=host.clientWidth
   new ResizeObserver(()=>{if(width!==host.clientWidth){width=host.clientWidth;render()}}).observe(host)
   return applySnapshot

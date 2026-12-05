@@ -2159,7 +2159,7 @@
         catch (er) { b.disabled = false; b.setAttribute('aria-checked', String(on)); b.lastChild.textContent = on ? 'On' : 'Off'; alert(er.message); }
       } }, h('i'), h('span', { text: on ? 'On' : 'Off' }));
     return card('Crystal Ball',
-      h('div', { class: 'sellsw' }, h('p', { class: 'dim' }, 'For anyone following Bitcoin. Turn this on and a Crystal Ball page shows where Bitcoin is in its four-year cycle, read from its own history: where models put this cycle’s bottom, when the next top comes and how high it goes, each replayed on past cycles. It runs on the web too, at ',
+      h('div', { class: 'sellsw' }, h('p', { class: 'dim' }, 'For anyone following Bitcoin. Turn this on and a Crystal Ball page shows where Bitcoin is in its four-year cycle, read from its own history: where models put this cycle’s bottom, when the next top comes and how high it goes, each replayed on past cycles. While it is open, its price streams live from Coinbase\u2019s public feed. It runs on the web too, at ',
         h('a', { href: CRYSTAL_SITE, target: '_blank', rel: 'noopener', text: 'bitcoin.connoraherne.com/crystal-ball' }), '.'), sw));
   }
   function sellCard(m) {

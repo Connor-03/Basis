@@ -138,8 +138,8 @@ function chartData(d,state){
   }
   if(state.mode==='indicators'){
     const label=indicators.find(([k])=>k===state.indicator)[1]
-    const points=dailyLine(d,state.indicator,from,now)
-    return {from,to:now,now,log:false,lines:[{points,color:GOLD,name:label}],targets:[],events:[],domain:points.map(p=>p[1]),
+    const points=dailyLine(d,state.indicator,full,now)
+    return {from:full,home:from,to:now,now,log:false,lines:[{points,color:GOLD,name:label}],targets:[],events:[],domain:points.map(p=>p[1]),
       axis:v=>String(+v.toPrecision(3)),value:v=>v.toLocaleString('en-US',{maximumFractionDigits:3}),unit:label,kind:'indicator'}
   }
   const ends=targets.flatMap(q=>[q.t,time(q.date?.hi)]).filter(valid)
@@ -147,30 +147,30 @@ function chartData(d,state){
   const pastTops=(d.past_top_eras||[]).map(era=>({era,window:era.window,target:{key:'top',color:IRIS}}))
   const eras=[...pastTops,...activeEras].filter(item=>item.window)
   const to=Math.max(now+180*DAY,...ends,...eras.map(item=>time(item.window.end)))+155*DAY
-  const price={name:'BTC / USD',color:GOLD,points:dailyLine(d,'p',from,now)}
-  const lines=[],domain=price.points.map(p=>p[1])
+  const price={name:'BTC / USD',color:GOLD,points:dailyLine(d,'p',full,now)}
+  const lines=[],domain=price.points.filter(p=>p[0]>=from).map(p=>p[1])
   const models=[]
-  const smoothModel=(start,fn)=>Array.from({length:241},(_,i)=>{const t=start+(to-start)*i/240;return [t,fn(t)]})
+  const smoothModel=(start,fn)=>Array.from({length:721},(_,i)=>{const t=start+(to-start)*i/720;return [t,fn(t)]})
   for(const [key,name,color] of layers){
     if(!state.layers.has(key))continue
     if(key==='rainbow'){
       if(!d.rainbow)continue
       const rb=d.rainbow,zero=time(rb.zero)
-      const curves=rb.lines.map(([a,b])=>smoothModel(Math.max(from,zero),t=>10**(a*Math.log((t-zero)/DAY+b)+rb.k)))
+      const curves=rb.lines.map(([a,b])=>smoothModel(Math.max(full,zero+DAY),t=>10**(a*Math.log((t-zero)/DAY+b)+rb.k)))
       models.push(...curves)
       continue
     }
     let points
     if(key==='power'){
       if(!d.power)continue
-      points=smoothModel(from,t=>10**(d.power.a+d.power.b*Math.log10((t-time(d.genesis))/DAY)))
-    }else points=dailyLine(d,key,from,now)
-    domain.push(...points.map(p=>p[1]))
+      points=smoothModel(Math.max(full,time(d.genesis)+DAY),t=>10**(d.power.a+d.power.b*Math.log10((t-time(d.genesis))/DAY)))
+    }else points=dailyLine(d,key,full,now)
+    domain.push(...points.filter(p=>p[0]>=from).map(p=>p[1]))
     lines.push({name,color,points,model:key==='power',overlay:key})
   }
   const cost=state.cost
   if(positive(cost?.avg)){
-    lines.push({name:'Your average cost',color:COST,points:[[from,cost.avg],[to,cost.avg]],model:true,cost:true})
+    lines.push({name:'Your average cost',color:COST,points:[[full,cost.avg],[to,cost.avg]],model:true,cost:true})
     domain.push(cost.avg)
   }
   const projection=projectionFor(d)
@@ -183,16 +183,17 @@ function chartData(d,state){
   const events=history.flatMap(c=>[
     {t:time(c.top),v:c.top_price,name:'Cycle peak',color:'#e6ded3',side:-1,up:true},
     ...(c.bottom_set?[{t:time(c.bottom),v:c.bottom_price,name:'Cycle bottom',color:MINT,side:1,up:false}]:[])
-  ]).filter(e=>e.t>=from && e.t<=now && !(d.now.bottom_set && e.t===time(d.now.low)))
-  if(!d.now.bottom_set && d.now.low)events.push({t:time(d.now.low),v:d.now.low_price,name:'Post-peak low',color:'#e6ded3',side:-1,up:false})
+  ]).filter(e=>e.t>=full && e.t<=now && !(d.now.bottom_set && e.t===time(d.now.low)))
+  if(!d.now.bottom_set && d.now.low)events.push({t:time(d.now.low),v:d.now.low_price,name:'Lowest close',color:'#e6ded3',side:-1,up:false,
+    note:'Lowest daily close since the peak (today at the latest quote).'})
   const era=d.bottom_era,provisional=provisionalBottom(d),reading=provisional || (!d.now.bottom_set && era?.low)
   if(reading){
     const t=time(reading.date)
-    const duplicate=events.findIndex(e=>e.t===t && e.name==='Post-peak low' && Math.abs(e.v-reading.price)<1)
+    const duplicate=events.findIndex(e=>e.t===t && e.name==='Lowest close' && Math.abs(e.v-reading.price)<1)
     if(duplicate>=0)events.splice(duplicate,1)
-    const note=provisional?'Provisional until a lower price is observed.':'Lowest observed price inside the bottom era.'
-    events.push({t,v:reading.price,name:provisional?'The bottom':'Era low so far',color:MINT,side:-1,up:false,
-      note:note+' '+(reading.source==='spot'?'Hourly spot quote.':'Daily close.')})
+    const note=provisional?'Provisional until a lower price is observed.':'Lowest price inside the bottom era.'
+    events.push({t,v:reading.price,name:provisional?'The bottom':reading.source==='trade'?'Lowest trade':'Era low so far',color:MINT,side:-1,up:false,
+      note:note+' '+({spot:'Spot quote.',trade:'Coinbase, from its hourly candles.',live:'Live, Coinbase.'}[reading.source]||'Daily close.')})
   }
   for(const item of eras){
     if(time(item.window.end)+DAY>from)domain.push(item.window.lo,item.window.hi)
@@ -207,7 +208,7 @@ function chartData(d,state){
   }
   for(const e of events)if(e.t>=from && e.t<=to)domain.push(e.v)
   const log=state.scale!=='linear'
-  return {from,to,now,log,lines:[...lines,price],targets,events,models,eras,projection,domain,axis:shortUSD,value:usd,unit:log?'USD · logarithmic':'USD · linear',kind:'price'}
+  return {from:full,home:from,to,now,log,lines:[...lines,price],targets,events,models,eras,projection,domain,axis:shortUSD,value:usd,unit:log?'USD · logarithmic':'USD · linear',kind:'price'}
 }
 // what your bitcoin would be up or down at a price, from its average cost (and in dollars when the amount is known)
 function gainText(cost,v){
@@ -226,27 +227,72 @@ function paths(points,X,Y,defined){
   if(segment.length)segments.push(segment)
   return segments.map(seg=>seg.map(([x,y],i)=>(i?'L':'M')+x.toFixed(1)+' '+y.toFixed(1)).join(''))
 }
+// the points of a line from just before a to just after b (it stays drawn to the edges), found by halving
+function slice(points,a,b){
+  if(!points.length)return points
+  let i=0,j=points.length
+  for(let lo=0,hi=points.length;lo<hi;){const m=(lo+hi)>>1;if(points[m][0]<a)lo=m+1;else hi=m;i=lo}
+  for(let lo=i,hi=points.length;lo<hi;){const m=(lo+hi)>>1;if(points[m][0]<=b)lo=m+1;else hi=m;j=lo}
+  return points.slice(Math.max(0,i-1),Math.min(points.length,j+1))
+}
+// a chart host's pointer handling, kept across redraws: a drag or pinch goes on while the chart is drawn again under it
+const CONTROLS=new WeakMap()
+function controls(host){
+  let c=CONTROLS.get(host)
+  if(c)return c
+  c={api:null,change:null,gesture:null,pointers:new Map(),frame:0,next:undefined}
+  for(const type of ['pointerdown','pointermove','pointerup','pointercancel','pointerleave','dblclick'])host.addEventListener(type,e=>c.api?.[type]?.(e))
+  host.addEventListener('wheel',e=>c.api?.wheel?.(e),{passive:false})
+  CONTROLS.set(host,c)
+  return c
+}
 function drawChart(host,d,state,changeView){
   const graph=chartData(d,state)
-  const [from,to]=state.view || [graph.from,graph.to]
+  const ctl=controls(host)
+  ctl.change=changeView
+  const home=[graph.home??graph.from,graph.to]
+  const [from,to]=state.view || home
   const {now,kind}=graph, W=Math.max(240,Math.floor(host.clientWidth)),mobile=W<620,H=mobile?330:Math.round(clamp(W*.32,370,480))
   const L=mobile?48:66,R=W-(mobile?7:19),T=32,B=H-35,plotW=R-L
   const unit=kind==='compare'?1:DAY
-  const minSpan=Math.min(graph.to-graph.from,14*unit)
+  const full=graph.to-graph.from,minSpan=Math.min(full,10*unit)
+  // a view inside the data, at least minSpan wide; all of it once zoomed out that far
+  const fit=(a,b)=>{
+    const span=clamp(b-a,minSpan,full)
+    if(span>=full)return [graph.from,graph.to]
+    const start=clamp(a,graph.from,graph.to-span)
+    return [start,start+span]
+  }
+  // draw again at most once a frame, whatever the wheel or a drag asks for in between
+  const schedule=view=>{
+    ctl.next=view
+    if(!ctl.frame)ctl.frame=requestAnimationFrame(()=>{ctl.frame=0;const v=ctl.next;ctl.next=undefined;ctl.change(v)})
+  }
+  const current_view=()=>ctl.frame && ctl.next!==undefined?(ctl.next||home):[from,to]
   graph.zoom=(factor,anchor=(from+to)/2)=>{
-    const span=clamp((to-from)*factor,minSpan,graph.to-graph.from)
-    const start=clamp(anchor-(anchor-from)/(to-from)*span,graph.from,graph.to-span)
-    changeView(span>=graph.to-graph.from?null:[start,start+span])
+    const [a,b]=current_view(),span=clamp((b-a)*factor,minSpan,full)
+    schedule(fit(anchor-(anchor-a)/(b-a)*span,anchor-(anchor-a)/(b-a)*span+span))
   }
   graph.canZoom=to-from>minSpan
   graph.canPanLeft=from>graph.from
   graph.canPanRight=to<graph.to
-  graph.pan=direction=>{
-    const span=to-from,start=clamp(from+direction*span/2,graph.from,graph.to-span)
-    changeView([start,start+span])
+  graph.pan=direction=>{const span=to-from;schedule(fit(from+direction*span/2,from+direction*span/2+span))}
+  // the price axis fits what is in view (and its model windows, targets and marks), unless you stretched it
+  const seen=[]
+  for(const l of graph.lines)if(!l.hidden && !l.cost)for(const [,v] of slice(l.points,from,to))seen.push(v)
+  if(kind==='price'){
+    for(const curve of graph.models)for(const [,v] of slice(curve,from,to))seen.push(v)
+    for(const q of graph.targets)if(q.t>=from && q.t<=to && q.price)seen.push(q.v,q.price.lo,q.price.hi)
+    for(const item of graph.eras)if(time(item.window.start)<=to && time(item.window.end)+DAY>=from)seen.push(item.window.lo,item.window.hi)
+    for(const e of graph.events)if(e.t>=from && e.t<=to)seen.push(e.v)
   }
-  const [lo,hi]=extent(graph.domain,graph.log)
-  const transform=graph.log?Math.log:v=>v
+  if(kind==='w200')seen.push(0)
+  let [lo,hi]=extent(seen.some(v=>graph.log?positive(v):valid(v))?seen:graph.domain,graph.log)
+  const transform=graph.log?Math.log:v=>v,untransform=graph.log?Math.exp:v=>v
+  if(state.yScale && state.yScale!==1){
+    const mid=(transform(lo)+transform(hi))/2,half=(transform(hi)-transform(lo))/2*state.yScale
+    lo=untransform(mid-half);hi=untransform(mid+half)
+  }
   const X=t=>L+(t-from)/(to-from)*plotW, Y=v=>B-(transform(v)-transform(lo))/(transform(hi)-transform(lo))*(B-T)
   const defined=graph.log?positive:valid
   const root=svg('svg',{viewBox:`0 0 ${W} ${H}`,height:H,role:'img','aria-label':kind==='price'?'Bitcoin price history, top and bottom eras, and a projected path based on past cycles':kind==='compare'?'Returns by days elapsed since each Bitcoin cycle peak':'Historical '+graph.unit})
@@ -275,7 +321,7 @@ function drawChart(host,d,state,changeView){
   if(kind==='price'){
     const shades=['#e47475','#e99167','#e8b975','#dccd85','#c2d19c','#94cbb1','#72bcc3','#7f9fc7','#a18fcf']
     for(let j=1;j<graph.models.length;j++){
-      const a=graph.models[j-1],b=graph.models[j]
+      const a=slice(graph.models[j-1],from,to),b=slice(graph.models[j],from,to)
       const path=paths([...a,...b.slice().reverse()],X,Y,positive)[0]
       if(path)add('path',{d:path+'Z',fill:shades[j-1],opacity:.16},null,body)
     }
@@ -323,9 +369,9 @@ function drawChart(host,d,state,changeView){
   }
   for(const l of graph.lines){
     if(l.hidden)continue
-    const p=paths(l.points,X,Y,defined)
+    const pts=slice(l.points,from,to),p=paths(pts,X,Y,defined)
     if(kind==='price' && l.name==='BTC / USD' && p.length===1){
-      const first=l.points.find(([t,v])=>defined(v)),last=l.points.findLast(([t,v])=>defined(v))
+      const first=pts.find(([t,v])=>defined(v)),last=pts.findLast(([t,v])=>defined(v))
       add('path',{d:`${p[0]}L${X(last[0])} ${B}L${X(first[0])} ${B}Z`,fill:'url(#price-wash)'},null,body)
     }
     add('path',{d:p.join(''),fill:'none',stroke:l.color,'stroke-width':l.color===GOLD || l.projection?2:1.5,'stroke-linejoin':'round','stroke-dasharray':l.model?'4 4':'none'},null,body)
@@ -398,7 +444,7 @@ function drawChart(host,d,state,changeView){
     for(const e of graph.events.slice().reverse()){
       const hit=hotspot(e.t,[`${e.name} · ${usd(e.v)}`,e.note].filter(Boolean),e.v)
       marker(e.t,e.v,e.color,false,hit)
-      if(!mobile || state.range!=='all' || ['The bottom','The top','Post-peak low','Era low so far','Era high so far'].includes(e.name))annotate(e.t,e.v,e.name,shortUSD(e.v),e.color,e.side,e.up,'',hit)
+      if(!mobile || state.range!=='all' || ['The bottom','The top','Lowest close','Lowest trade','Era low so far','Era high so far'].includes(e.name))annotate(e.t,e.v,e.name,shortUSD(e.v),e.color,e.side,e.up,'',hit)
     }
     if(positive(d.price) && now>=from && now<=to){
       add('circle',{cx:X(now),cy:Y(d.price),r:8,fill:GOLD,opacity:.16})
@@ -442,15 +488,27 @@ function drawChart(host,d,state,changeView){
   const overlay=add('g',{'pointer-events':'none'})
   const selection=add('rect',{y:T,height:B-T,fill:IRIS,'fill-opacity':.15,stroke:IRIS,visibility:'hidden'},null,overlay)
   const cross=line(L,T,L,B,{stroke:'#dad5df',opacity:.65,visibility:'hidden','stroke-dasharray':'2 3'},overlay)
+  const hline=line(L,T,R,T,{stroke:'#dad5df',opacity:.5,visibility:'hidden','stroke-dasharray':'2 3'},overlay)
   const dots=add('g',{},null,overlay)
+  // the crosshair's price on the price axis and its date on the time axis
+  const axisTag=()=>{const g=add('g',{visibility:'hidden',class:'axis-tag'},null,overlay);return {g,box:add('rect',{rx:4,height:20},null,g),text:add('text',{},'',g)}}
+  const yTag=axisTag(),xTag=axisTag()
+  function tag(t,x,y,text,anchor){
+    t.text.textContent=text
+    const w=text.length*7.2+12,left=anchor==='end'?x-w:anchor==='middle'?clamp(x-w/2,L,R-w):x
+    t.box.setAttribute('x',left);t.box.setAttribute('y',y);t.box.setAttribute('width',w)
+    t.text.setAttribute('x',left+w/2);t.text.setAttribute('y',y+14);t.text.setAttribute('text-anchor','middle')
+    t.g.setAttribute('visibility','visible')
+  }
+  const valueAtY=y=>untransform(transform(lo)+(B-y)/(B-T)*(transform(hi)-transform(lo)))
   const tip=document.createElement('div');tip.className='chart-tip';tip.hidden=true
   const live=document.createElement('span');live.className='sr';live.setAttribute('aria-live','polite')
-  let current=clamp(valid(now)?now:from,from,to), pinned=false, gesture=null, activeHit=null
+  let current=clamp(valid(now)?now:from,from,to), pinned=false, activeHit=null
   const snap=t=>clamp(Math.round(t/unit)*unit,from,to)
   const atX=x=>snap(from+(clamp(x,L,R)-L)/plotW*(to-from))
   function clear(){
     pinned=false;tip.hidden=true;dots.replaceChildren()
-    cross.setAttribute('visibility','hidden')
+    for(const el of [cross,hline,yTag.g,xTag.g])el.setAttribute('visibility','hidden')
   }
   function valueAt(points,t){
     if(!points.length || t<points[0][0] || t>points.at(-1)[0])return null
@@ -486,60 +544,126 @@ function drawChart(host,d,state,changeView){
     tip.style.left=`${clamp(x+12+tip.offsetWidth<=W?x+12:x-tip.offsetWidth-12,2,W-tip.offsetWidth-2)}px`
     tip.style.top=`${clamp((pointerY??T)-tip.offsetHeight/2,T+3,Math.max(T+3,B-tip.offsetHeight))}px`
     cross.setAttribute('x1',x);cross.setAttribute('x2',x);cross.setAttribute('visibility','visible')
+    tag(xTag,x,B+5,kind==='compare'?`Day ${Math.round(current)}`:fmtDate(current,{month:'short',day:'numeric',year:'2-digit'}),'middle')
+    if(pointerY!=null && pointerY>=T && pointerY<=B && !pinned){
+      hline.setAttribute('y1',pointerY);hline.setAttribute('y2',pointerY);hline.setAttribute('visibility','visible')
+      tag(yTag,L-4,pointerY-10,(graph.fmtAxis||graph.value)(valueAtY(pointerY)),'end')
+    }else{hline.setAttribute('visibility','hidden');yTag.g.setAttribute('visibility','hidden')}
     return [title,...rows].join('. ')
   }
   function locationOf(e){
     const rect=root.getBoundingClientRect()
     const x=(e.clientX-rect.left)*W/rect.width,y=(e.clientY-rect.top)*H/rect.height
     const id=e.target.closest?.('[data-inspect]')?.getAttribute('data-inspect')
-    return {x,y,t:atX(x),hit:id==null?null:hotspots[Number(id)],inside:x>=L && x<=R && y>=T && y<=B}
+    return {x,y,t:atX(x),hit:id==null?null:hotspots[Number(id)],inside:x>=L && x<=R && y>=T && y<=B,axis:x<L && y>=T && y<=B,
+      px:rect.width/W}
   }
   function show(p){return inspect(p.t,p.hit,p.y)}
-  root.addEventListener('pointermove',e=>{
-    const p=locationOf(e)
-    if(gesture){
-      if(gesture.id!==e.pointerId)return
-      const end=clamp(p.x,L,R)
-      if(Math.abs(end-gesture.x)>8)gesture.drag=true
-      if(gesture.drag){
-        clear()
-        selection.setAttribute('visibility','visible')
-        selection.setAttribute('x',Math.min(gesture.x,end));selection.setAttribute('width',Math.abs(end-gesture.x))
+  // a drag pans, a shift-drag picks a range to zoom to, a drag on the price axis stretches it, two fingers pinch; a
+  // gesture keeps its starting view and pointer, so it carries on across the redraws it causes
+  const yStretch=v=>{state.yScale=clamp(v,.05,20);schedule(state.view||null)}
+  const pinch=()=>{const [a,b]=[...ctl.pointers.values()];return {d:Math.hypot(a.x-b.x,a.y-b.y)||1,x:(a.x+b.x)/2}}
+  ctl.api={
+    pointerdown(e){
+      const p=locationOf(e)
+      if(e.pointerType==='mouse' && e.button!==0)return
+      if(!p.inside && !p.hit && !p.axis)return
+      ctl.pointers.set(e.pointerId,{x:e.clientX,y:e.clientY})
+      host.setPointerCapture?.(e.pointerId)
+      host.focus({preventScroll:true})
+      const view=current_view()
+      if(ctl.pointers.size===2){
+        const m=pinch(),rect=root.getBoundingClientRect()
+        ctl.gesture={mode:'pinch',view,d:m.d,anchor:view[0]+((m.x-rect.left)*W/rect.width-L)/plotW*(view[1]-view[0])};clear();return
       }
-    }else if(!pinned){if(p.inside || p.hit)show(p);else clear()}
-  })
-  root.addEventListener('pointerdown',e=>{
-    const p=locationOf(e)
-    if(!e.isPrimary || e.button!==0 || (!p.inside && !p.hit))return
-    gesture={...p,id:e.pointerId,drag:false}
-    root.setPointerCapture(e.pointerId)
-    host.focus({preventScroll:true})
-  })
-  root.addEventListener('pointerup',e=>{
-    if(gesture?.id!==e.pointerId)return
-    const start=gesture,p=locationOf(e)
-    gesture=null
-    selection.setAttribute('visibility','hidden')
-    if(start.drag){
-      const span=Math.min(to-from,Math.max(minSpan,Math.abs(start.t-p.t)))
-      const left=clamp(Math.min(start.t,p.t),from,to-span)
-      changeView([left,left+span]);return
+      ctl.gesture={mode:p.axis?'axis':'press',id:e.pointerId,x:e.clientX,y:e.clientY,sx:p.x,view,shift:e.shiftKey,
+        scale:state.yScale||1,start:p,plot:plotW*p.px}
+    },
+    pointermove(e){
+      const g=ctl.gesture
+      if(ctl.pointers.has(e.pointerId))ctl.pointers.set(e.pointerId,{x:e.clientX,y:e.clientY})
+      if(!g){
+        const p=locationOf(e)
+        host.style.cursor=p.axis?'ns-resize':p.inside?'crosshair':''
+        if(!pinned){if(p.inside || p.hit)show(p);else clear()}
+        return
+      }
+      if(g.mode==='pinch'){
+        if(ctl.pointers.size<2)return
+        const m=pinch(),span=(g.view[1]-g.view[0])*g.d/m.d,rect=root.getBoundingClientRect()
+        const at=((m.x-rect.left)*W/rect.width-L)/plotW
+        schedule(fit(g.anchor-at*span,g.anchor-at*span+span));return
+      }
+      if(g.id!==e.pointerId)return
+      const dx=e.clientX-g.x,dy=e.clientY-g.y
+      if(g.mode==='axis'){yStretch(g.scale*Math.exp(dy*.006));return}
+      if(g.mode==='press'){
+        if(Math.hypot(dx,dy)<5)return
+        g.mode=g.shift?'box':'pan';clear()
+        if(g.mode==='pan')host.classList.add('panning')
+      }
+      if(g.mode==='pan'){
+        const shift=-dx/g.plot*(g.view[1]-g.view[0])
+        schedule(fit(g.view[0]+shift,g.view[1]+shift))
+      }else if(g.mode==='box'){
+        const end=clamp(locationOf(e).x,L,R)
+        selection.setAttribute('visibility','visible')
+        selection.setAttribute('x',Math.min(g.sx,end));selection.setAttribute('width',Math.abs(end-g.sx))
+      }
+    },
+    pointerup(e){
+      ctl.pointers.delete(e.pointerId)
+      const g=ctl.gesture
+      if(!g)return
+      if(g.mode==='pinch'){if(!ctl.pointers.size)ctl.gesture=null;return}
+      if(g.id!==e.pointerId)return
+      ctl.gesture=null;host.classList.remove('panning')
+      selection.setAttribute('visibility','hidden')
+      if(g.mode==='box'){
+        const a=g.view[0]+(clamp(g.sx,L,R)-L)/plotW*(g.view[1]-g.view[0]),b=g.view[0]+(clamp(locationOf(e).x,L,R)-L)/plotW*(g.view[1]-g.view[0])
+        schedule(fit(Math.min(a,b),Math.max(a,b)));return
+      }
+      if(g.mode!=='press')return
+      const start=g.start
+      const same=pinned && current===(start.hit?.t??start.t) && activeHit===start.hit
+      if(same){clear();return}
+      pinned=true;live.textContent=show(start)
+    },
+    pointercancel(e){
+      ctl.pointers.delete(e.pointerId)
+      if(!ctl.pointers.size){ctl.gesture=null;host.classList.remove('panning')}
+      selection.setAttribute('visibility','hidden');if(!pinned)clear()
+    },
+    pointerleave(){if(!ctl.gesture && !pinned)clear()},
+    // a double click puts the view back where the range starts it, and the price axis back to fitting it
+    dblclick(e){
+      const p=locationOf(e)
+      if(p.axis){state.yScale=null;schedule(state.view||null);return}
+      if(p.inside){state.yScale=null;schedule(null)}
+    },
+    // the wheel zooms around the pointer; sideways (a trackpad swipe, or shift) it pans; over the price axis it stretches it
+    wheel(e){
+      const p=locationOf(e)
+      if(!p.inside && !p.axis)return
+      e.preventDefault()
+      const k=e.deltaMode===1?16:e.deltaMode===2?400:1,dx=e.deltaX*k,dy=e.deltaY*k
+      if(p.axis){yStretch((state.yScale||1)*Math.exp(dy*.002));return}
+      const [a,b]=current_view(),span=b-a
+      if(e.shiftKey || Math.abs(dx)>Math.abs(dy)){
+        const move=(e.shiftKey && !dx?dy:dx)/(plotW*p.px)*span
+        schedule(fit(a+move,b+move));return
+      }
+      const factor=Math.exp(dy*(e.ctrlKey?.01:.0016)),next=clamp(span*factor,minSpan,full)
+      const anchor=a+(clamp(p.x,L,R)-L)/plotW*span
+      schedule(fit(anchor-(anchor-a)/span*next,anchor-(anchor-a)/span*next+next))
     }
-    const same=pinned && current===(start.hit?.t??start.t) && activeHit===start.hit
-    if(same){clear();return}
-    pinned=true;live.textContent=show(start)
-  })
-  root.addEventListener('pointercancel',()=>{gesture=null;selection.setAttribute('visibility','hidden');if(!pinned)clear()})
-  root.addEventListener('pointerleave',()=>{if(!gesture && !pinned)clear()})
-  root.addEventListener('wheel',e=>{
-    if(!e.ctrlKey || !e.deltaY)return
-    e.preventDefault();graph.zoom(e.deltaY<0?.7:1/.7,locationOf(e).t)
-  },{passive:false})
+  }
+  // keys: arrows walk the crosshair (shift: 30 at a time), + and - zoom, 0 resets, Enter pins, Escape lets go
   host.onkeydown=e=>{
     if(e.key==='Escape'){clear();return}
     if(['+','=','-','0'].includes(e.key)){
       e.preventDefault()
-      if(e.key==='0')changeView(null);else graph.zoom(e.key==='-'?2:.5,current)
+      if(e.key==='0'){state.yScale=null;schedule(null)}else graph.zoom(e.key==='-'?2:.5,current)
       return
     }
     if(e.key==='Enter' || e.key===' '){
@@ -553,7 +677,7 @@ function drawChart(host,d,state,changeView){
     const hit=hotspots.find(h=>h.t===t && valid(h.v)) || hotspots.find(h=>h.t===t)
     live.textContent=inspect(t,hit)
   }
-  host.onblur=clear
+  host.onblur=()=>{if(!ctl.gesture)clear()}
   host.replaceChildren(root,tip,live)
   return graph
 }
