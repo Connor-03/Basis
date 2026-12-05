@@ -11,6 +11,7 @@ import io
 import json
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -1105,6 +1106,15 @@ def main():
     mock = subprocess.Popen([PY, '-B', '-X', 'utf8', os.path.join(ROOT, 'tools', 'mock_snaptrade.py'), '--port', str(MOCK)], stdout=subprocess.DEVNULL)
     gh = ThreadingHTTPServer(('127.0.0.1', GH), GitHub)
     threading.Thread(target=gh.serve_forever, daemon=True).start()
+    # the server tests before used this port: wait until it is free, or the program picks another one and is never found
+    for _ in range(60):
+        try:
+            with socket.socket() as probe:
+                probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)     # as the server binds it
+                probe.bind(('127.0.0.1', APP))
+            break
+        except OSError:
+            time.sleep(0.5)
     launcher = subprocess.Popen([PY, '-B', '-X', 'utf8', os.path.join(app, 'basis.pyw'), '--no-window', '--port', str(APP)], env=env, cwd=tmp)
     try:
         st = wait(lambda: call('/api/status')[1].get('app') == 'basis' and call('/api/status')[1], 120, 'the program to start')
