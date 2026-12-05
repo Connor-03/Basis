@@ -184,8 +184,10 @@ function chartData(d,state){
     {t:time(c.top),v:c.top_price,name:'Cycle peak',color:'#e6ded3',side:-1,up:true},
     ...(c.bottom_set?[{t:time(c.bottom),v:c.bottom_price,name:'Cycle bottom',color:MINT,side:1,up:false}]:[])
   ]).filter(e=>e.t>=full && e.t<=now && !(d.now.bottom_set && e.t===time(d.now.low)))
-  if(!d.now.bottom_set && d.now.low)events.push({t:time(d.now.low),v:d.now.low_price,name:'Lowest close',color:'#e6ded3',side:-1,up:false,
-    note:'Lowest daily close since the peak (today at the latest quote).'})
+  // the lowest finished daily close: the era's when there is one (today's quote is not a close until the day ends)
+  const lowClose=d.bottom_era?.close || (d.now.low && !(d.now.low===d.as_of && d.spot)?{date:d.now.low,price:d.now.low_price}:null)
+  if(!d.now.bottom_set && lowClose)events.push({t:time(lowClose.date),v:lowClose.price,name:'Lowest close',color:'#e6ded3',side:-1,up:false,
+    note:'Lowest daily close since the peak (Coin Metrics, end of day UTC).'})
   const era=d.bottom_era,provisional=provisionalBottom(d),reading=provisional || (!d.now.bottom_set && era?.low)
   if(reading){
     const t=time(reading.date)
