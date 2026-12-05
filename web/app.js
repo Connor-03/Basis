@@ -2277,7 +2277,7 @@
   function openRecord(rec) {
     if (!rec || !rec.mornings) return null;
     const rows = (rec.last || []).map((r) => h('div', { class: 'kv' }, h('span', { text: `${shortDate(r.day)} ${r.symbol}: est. ${price(r.s, 2)}, opened ${price(r.s_open, 2)}` }),
-      h('span', { text: r.orders.map((o) => `${strikeTxt(o.strike)} ${o.filled ? '\u2713' : '\u2717'} bid ${price(o.open_bid, 2)}`).join(', ') })));
+      h('span', { text: r.orders.map((o) => `${strikeTxt(o.strike)} ${o.filled == null ? 'no quote' : `${o.filled ? '\u2713' : '\u2717'} bid ${price(o.open_bid, 2)}`}`).join(', ') })));
     return h('details', { class: 'orec' }, h('summary', { text: `How these have done: the bid reached ${rec.filled} of ${rec.orders} limits just after the open, over ${rec.mornings} morning${rec.mornings === 1 ? '' : 's'}${isNum(rec.miss) ? `; the open came in ${pct(rec.miss, 1)} from the estimate on average` : ''}` }), ...rows);
   }
   // what to sell today on each holding's rhythm, with the strike and about what it pays

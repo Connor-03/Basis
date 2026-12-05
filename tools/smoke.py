@@ -715,8 +715,13 @@ def goal_math():
     class YO:
         def options(self, sym, epoch):
             return {'quote': {'regularMarketPrice': 28.9}, 'calls': [{'strike': 30.0, 'bid': 0.06, 'ask': 0.08}, {'strike': 29.5, 'bid': 0.11, 'ask': 0.13}]}
+    class YN:
+        def options(self, sym, epoch):
+            return {'quote': {'regularMarketPrice': 28.9}, 'calls': [{'strike': 30.0, 'bid': 0, 'ask': 0}, {'strike': 29.5, 'bid': 0, 'ask': 0}]}
     db = DB()
     goal.remember(db, pl)
+    ok(goal.check(db, YN(), '2026-12-04') is None and not db.s['open_orders']['2026-12-04'].get('checked'),
+       'open orders: no bids yet just after the open is not a miss: it is tried again')
     e = goal.check(db, YO(), '2026-12-04')
     r = goal.record(db)
     filled = [o['filled'] for o in e['rows'][0]['orders']]

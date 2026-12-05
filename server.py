@@ -1218,9 +1218,9 @@ def alerts(m, session, et):
     minutes = et.hour * 60 + et.minute
     # a few minutes after the open: how last night's orders did against the real opening prices
     night = (db.setting('open_orders', {}) or {}).get(today)
-    if minutes >= 9 * 60 + 33 and night and not night.get('checked'):
+    if minutes >= 9 * 60 + 35 and night and not night.get('checked'):
         try:
-            goal.check(db, sync.YH, today)
+            goal.check(db, sync.YH, today, final=minutes >= 10 * 60 + 30)
         except Exception as e:
             log('open orders check:', e)
     # Monday (or the first trading day of the week) after 9:45: the options menu

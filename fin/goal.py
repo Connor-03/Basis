@@ -590,14 +590,16 @@ def remember(db, pl, alerted=False):
     db.set_setting('open_orders', log)
 
 
-def check(db, yahoo, day):
+def check(db, yahoo, day, final=False):
     """A few minutes after the open: the real share price and each contract's bid and ask, whether each limit would have
-    filled, how far the open came from the estimate, and the session volatility the opening prices imply."""
+    filled, how far the open came from the estimate, and the session volatility the opening prices imply. Yahoo can show
+    no bids at all for the first minutes: then nothing is kept and it is tried again, until `final`, when a contract with
+    no quote is kept as unknown."""
     log = db.setting('open_orders', {}) or {}
     e = log.get(day)
     if not e or e.get('checked'):
         return None
-    now = time.time()
+    now, quoted, rows = time.time(), False, []
     for row in e['rows']:
         exp = date.fromisoformat(row['expiry'])
         try:
@@ -607,19 +609,22 @@ def check(db, yahoo, day):
         s = (ch.get('quote') or {}).get('regularMarketPrice')
         by = {o['strike']: o for o in ch.get('calls') or ()}
         yrs = max(theta.unix(datetime(exp.year, exp.month, exp.day, 16)) - now, 600) / (365 * 86400)
-        vols = []
+        vols, seen = [], []
         for o in row['orders']:
             q = by.get(o['strike']) or {}
             bid, ask = q.get('bid') or 0, q.get('ask') or 0
-            o['open_bid'], o['open_ask'] = bid, ask
-            o['filled'] = bool(bid and bid >= o['limit'] - 1e-9)
+            quoted = quoted or bool(bid or ask)
+            seen.append({**o, 'open_bid': bid, 'open_ask': ask, 'filled': bool(bid >= o['limit'] - 1e-9) if bid or ask else None})
             v = implied((bid + ask) / 2, s, o['strike'], yrs) if bid and ask and s else None
             if v:
                 vols.append(v)
-        row['s_open'] = s
-        row['iv_open'] = sorted(vols)[len(vols) // 2] if vols else None
-        if row['iv_open'] and row.get('iv_base') and row['same_day']:
-            row['factor_seen'] = round(row['iv_open'] / row['iv_base'], 3)
+        rows.append((row, seen, s, sorted(vols)[len(vols) // 2] if vols else None))
+    if not quoted and not final:
+        return None
+    for row, seen, s, iv in rows:
+        row['orders'], row['s_open'], row['iv_open'] = seen, s, iv
+        if iv and row.get('iv_base') and row['same_day']:
+            row['factor_seen'] = round(iv / row['iv_base'], 3)
     e['checked'] = datetime.now().isoformat(timespec='seconds')
     db.set_setting('open_orders', log)
     return e
@@ -639,7 +644,7 @@ def record(db):
     """How the night's orders did: mornings checked, limits that would have filled, how far the open came from the
     estimate."""
     days = [(d, e) for d, e in sorted((db.setting('open_orders', {}) or {}).items()) if e.get('checked')]
-    orders = [o for _, e in days for row in e['rows'] if row.get('s_open') for o in row['orders']]
+    orders = [o for _, e in days for row in e['rows'] if row.get('s_open') for o in row['orders'] if o.get('filled') is not None]
     misses = [abs(row['s_open'] / row['s'] - 1) for _, e in days for row in e['rows'] if row.get('s_open') and row.get('s')]
     last = []
     for d, e in days[-10:][::-1]:
