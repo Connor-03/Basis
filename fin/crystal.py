@@ -27,7 +27,8 @@ Data, all free and keyless:
 
 refresh() fetches into a folder; analyze() reads only that folder. eras() then follows the bottom and top eras: each
 era is the model's price and date window, locked the first time price enters it, and its lowest (or highest)
-reading from daily closes and the spot quotes seen on each run. It keeps what it saw in the folder.
+reading from daily closes and the spot quotes seen on each run. It keeps what it saw in the folder, with the day the
+bottom era's window was locked ('set'), so the call can be checked against what happened.
 """
 import json
 import math
@@ -1709,6 +1710,9 @@ def _bottom_era(data, folder, closes):
     result = _era_scan(data, saved, closes, window, max(peak, window['start']), next_halving, 'bottom')
     if result['entered']:
         saved['window'] = window            # new hourly estimates cannot move an era price has already entered
+        if 'set' not in saved:              # the day the window was locked and the price then: the call, for the record
+            saved['set'], saved['set_price'] = data['as_of'][:10], data['price']
+    result['set'], result['set_price'] = saved.get('set'), saved.get('set_price')
     _save(folder, 'bottom-era', saved)
     return result
 

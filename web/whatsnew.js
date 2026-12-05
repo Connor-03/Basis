@@ -50,6 +50,7 @@ export const NOTES = {
     ],
     small: [
       'Income leads with dividends; dividends, option premium and margin interest together follow under All income.',
+      'Crystal Ball: the bottom call (the window it locked against the low since), its reading as six tiles, overlay switches with each line labeled on the chart, and a log or linear price axis.',
       'Crystal Ball: a 200-week average chart, every weekly close since 2014 against it, with how rare today’s reading is. The 50 and 100-week averages are new layers.',
       'Option trades moved into the Options tab, as its Trading page, so the sidebar has one entry for options.',
       'Saying you’ll keep the shares under a covered call is remembered, and carries to the call you roll into.',

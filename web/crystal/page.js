@@ -64,6 +64,62 @@ function forecastSummary(d){
   }
   return section
 }
+// the bottom call: the window the model locked the day price entered it, against the lowest price since
+function scorecard(d){
+  const era=d.bottom_era,w=era?.window
+  if(!w || !era.entered)return null
+  const low=provisionalBottom(d) || era.bottom || era.low
+  if(!low)return null
+  const box=el('section','call'),final=Boolean(provisionalBottom(d) || era.bottom)
+  const inPrice=low.price>=w.lo && low.price<=w.hi,inTime=low.date>=w.start && low.date<=w.end
+  const head=el('div','call-head')
+  head.append(el('span','call-kicker','The bottom call'),
+    el('span','call-verdict '+(inPrice && inTime?'hit':'miss'),inPrice && inTime?'Inside the window':inPrice?'Outside the dates':'Outside the range'))
+  const said=el('div','call-side'),got=el('div','call-side')
+  said.append(el('small',null,era.set?`Called ${fmtDate(era.set)}${era.set_price?', Bitcoin at '+usd(era.set_price):''}`:'The call'),
+    el('strong',null,`${approx(w.lo)} – ${approx(w.hi)}`),el('p',null,`between ${fmtDate(w.start)} and ${fmtDate(w.end)}`))
+  const off=low.price<w.lo?` · ${percent(low.price/w.lo-1)} under the floor`:` · ${percent(low.price/w.lo-1)} over the floor`
+  got.append(el('small',null,final?'The bottom':'Low so far'),el('strong',null,usd(low.price)),el('p',null,fmtDate(low.date)+off))
+  const bar=(lo,hi,marks,labels)=>{
+    const track=el('div','call-bar'),fill=el('i','call-span')
+    track.append(fill)
+    for(const [v,cls,text] of marks){
+      const at=Math.max(0,Math.min(1,(v-lo)/(hi-lo))),dot=el('b',cls)
+      dot.style.left=(at*100).toFixed(2)+'%';dot.title=text
+      const tag=el('em',cls,text);tag.style.left=(at*100).toFixed(2)+'%'
+      track.append(dot,tag)
+    }
+    const ends=el('div','call-ends');ends.append(el('span',null,labels[0]),el('span',null,labels[1]))
+    const wrap=el('div','call-scale');wrap.append(track,ends);return wrap
+  }
+  const marks=[[low.price,'low',(final?'Bottom ':'Low ')+approx(low.price)]]
+  if(Number.isFinite(d.price) && Math.abs(d.price/low.price-1)>.004)marks.push([d.price,'now','Now '+approx(d.price)])
+  const day=t=>Date.parse(t+'T00:00:00Z')
+  const dates=[[day(low.date),'low',fmtDate(low.date,{month:'short',day:'numeric'})]]
+  if(d.as_of!==low.date)dates.push([day(d.as_of),'now','Today'])
+  const bars=el('div','call-bars')
+  bars.append(bar(w.lo,w.hi,marks,[approx(w.lo),approx(w.hi)]),bar(day(w.start),day(w.end),dates,[fmtDate(w.start,{month:'short',day:'numeric'}),fmtDate(w.end,{month:'short',day:'numeric'})]))
+  const body=el('div','call-body');body.append(said,got)
+  box.append(head,body,bars)
+  if(!final)box.append(el('p','call-note','The bottom is set once Bitcoin leaves the window. A lower price inside it would replace this low.'))
+  return box
+}
+// the reading at a glance: the phase, the fall, the 200-week average, realized price, bottom signals, the halving
+function readings(d){
+  const n=d.now,w=d.weeks200,rows=d.signals?.bottom?.rows||[],mv=rows.find(r=>r.key==='mvrv')
+  const box=el('div','readings')
+  const tile=(label,value,note,cls)=>{const t=el('div','reading'+(cls?' '+cls:''));t.append(el('span',null,label),el('strong',null,value));if(note)t.append(el('small',null,note));box.append(t)}
+  tile('Cycle phase',d.phase?.label||'Unavailable',Number.isFinite(n.days_since_top)?`${n.days_since_top} days since the peak`:'')
+  if(Number.isFinite(n.from_top))tile('From the peak',percent(n.from_top),`${approx(n.top_price)} on ${fmtDate(n.top)}`)
+  if(w?.weeks && Number.isFinite(w.now)){
+    const since=fmtDate(w.since,{month:'short',year:'numeric'}),record=w.now<0 && !w.lower
+    tile('Vs 200-week average',percent(w.now),record?`no weekly close since ${since} was lower`:`${w.lower} of ${w.weeks} weekly closes were lower`,record?'record':'')
+  }
+  if(mv && Number.isFinite(mv.now))tile('Price / realized price',mv.now.toFixed(2)+'×',`past bottoms ${Math.min(...mv.then).toFixed(2)}–${Math.max(...mv.then).toFixed(2)}×`)
+  if(rows.length && !n.bottom_set)tile('Bottom signals',`${rows.filter(r=>r.met).length} of ${rows.length}`,'at past bottom levels')
+  if(n.halving)tile('Next halving',fmtDate(n.halving,{month:'short',year:'numeric'}),n.halving_est?'estimated':'')
+  return box
+}
 function interpretation(d){
   const n=d.now,p=el('p','interpretation'),rows=d.signals?.bottom?.rows||[],era=d.bottom_era
   p.append(el('strong',null,(provisionalBottom(d)?'Provisional bottom':n.bottom_set?'Confirmed cycle bottom':era?.entered?'Bottom era':d.phase?.label||'Cycle reading')+'. '))
@@ -171,7 +227,7 @@ function methodology(d){
     source])
 }
 function mount(d){
-  const state={mode:'price',range:'cycle',indicator:'mvrv',layers:new Set(),view:null,cost:mine()}
+  const state={mode:'price',range:'cycle',indicator:'mvrv',layers:new Set(['realized','w200']),scale:'log',view:null,cost:mine()}
   const panel=el('section','instrument'),toolbar=el('div','toolbar'),modes=el('div','modes'),tools=el('div','tools')
   panel.setAttribute('aria-label','Bitcoin cycle analysis')
   modes.setAttribute('role','group');modes.setAttribute('aria-label','Chart view')
@@ -199,32 +255,37 @@ function mount(d){
   })
   const range=makeSelect('Time range',[['cycle','This cycle'],['drop','Since latest peak'],['all','All history']],state.range,v=>{state.range=v;setView(null)})
   const metric=makeSelect('Historical indicator',indicators,state.indicator,v=>{state.indicator=v;render()})
-  const layerBox=el('div','layer-control'),toggle=el('button','tool','Layers'),menu=el('div','layer-menu')
-  toggle.insertAdjacentHTML('afterbegin','<svg class="tool-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="m2 7 8-4 8 4-8 4zM2 11l8 4 8-4M2 15l8 4 8-4"/></svg>')
-  toggle.type='button';menu.hidden=true;menu.id='chart-layers';toggle.setAttribute('aria-controls',menu.id)
-  function menuOpen(open){menu.hidden=!open;toggle.setAttribute('aria-expanded',String(open))}
-  menuOpen(false)
-  toggle.onclick=()=>menuOpen(menu.hidden)
+  // overlays: every model line as a chip that switches it on and off, in its own color
+  const overlays=el('div','overlays'),chips=[]
+  overlays.setAttribute('role','group');overlays.setAttribute('aria-label','Chart overlays')
+  overlays.append(el('span','overlays-label','Overlays'))
   for(const [key,label,color] of layers){
-    const row=el('label'),check=el('input');check.type='checkbox'
-    check.onchange=()=>{if(check.checked)state.layers.add(key);else state.layers.delete(key);render()}
-    row.append(check,swatch(label,color));menu.append(row)
+    const b=el('button','chip');b.type='button';b.style.setProperty('--ink',color)
+    b.append(el('i'),label);b.onclick=()=>{state.layers.has(key)?state.layers.delete(key):state.layers.add(key);refreshChips();render()}
+    chips.push([key,b]);overlays.append(b)
   }
-  layerBox.append(toggle,menu)
-  document.addEventListener('pointerdown',e=>{if(!layerBox.contains(e.target))menuOpen(false)})
-  layerBox.addEventListener('focusout',e=>{if(!layerBox.contains(e.relatedTarget))menuOpen(false)})
-  layerBox.addEventListener('keydown',e=>{if(e.key==='Escape'){menuOpen(false);toggle.focus()}})
+  const none=el('button','chip plain','None');none.type='button';none.onclick=()=>{state.layers.clear();refreshChips();render()}
+  overlays.append(none)
+  function refreshChips(){for(const [key,b] of chips)b.setAttribute('aria-pressed',String(state.layers.has(key)));none.disabled=!state.layers.size}
+  refreshChips()
+  // the price axis: logarithmic (equal room for equal percentage moves) or linear
+  const scale=el('div','modes scale')
+  scale.setAttribute('role','group');scale.setAttribute('aria-label','Price scale')
+  const scaleButtons=[['log','Log'],['linear','Linear']].map(([key,label])=>{
+    const b=el('button',null,label);b.type='button';b.onclick=()=>{state.scale=key;scaleButtons.forEach(([k,x])=>x.setAttribute('aria-pressed',String(k===key)));render()}
+    b.setAttribute('aria-pressed',String(key===state.scale));scale.append(b);return [key,b]
+  })
   function refreshControls(){
     buttons.forEach((b,i)=>b.setAttribute('aria-pressed',String(names[i][0]===state.mode)))
-    range.hidden=state.mode==='compare' || state.mode==='w200';metric.hidden=state.mode!=='indicators';layerBox.hidden=state.mode!=='price';menuOpen(false)
+    range.hidden=state.mode==='compare' || state.mode==='w200';metric.hidden=state.mode!=='indicators';scale.hidden=overlays.hidden=state.mode!=='price'
     tools.hidden=state.mode==='compare' || state.mode==='w200'
   }
-  tools.append(metric,range,layerBox);toolbar.append(modes,tools)
-  panel.append(toolbar,figure)
+  tools.append(metric,range,scale);toolbar.append(modes,tools)
+  panel.append(toolbar,overlays,figure)
   const stamp=el('p','stamp')
   const dateTime=value=>new Date(value).toLocaleString('en-US',{month:'short',day:'numeric',year:'numeric',hour:'numeric',minute:'2-digit',timeZoneName:'short'})
-  const evidence=el('div')
-  app.replaceChildren(panel,evidence,stamp)
+  const evidence=el('div','cb-evidence'),call=el('div','cb-call')
+  app.replaceChildren(call,panel,evidence,stamp)
   function applySnapshot(next){
     if(next.now.top!==d.now.top)state.view=null
     d=next
@@ -233,9 +294,10 @@ function mount(d){
     quote.replaceChildren(el('small',null,d.spot?'BTC / USD · Spot':'BTC / USD · Close'),el('strong',null,usd(d.price)),change)
     panel.querySelector('.forecasts')?.remove()
     panel.append(forecastSummary(d))
+    call.replaceChildren(...[scorecard(d)].filter(Boolean))
     const open=Array.from(evidence.querySelectorAll('details'),node=>node.open)
     const selects=Array.from(evidence.querySelectorAll('select'),node=>node.value)
-    evidence.replaceChildren(interpretation(d),pathMethod(d),forecastEvidence(d),records(d),signals(d),methodology(d))
+    evidence.replaceChildren(readings(d),pathMethod(d),forecastEvidence(d),records(d),signals(d),methodology(d))
     evidence.querySelectorAll('details').forEach((node,i)=>{node.open=Boolean(open[i])})
     evidence.querySelectorAll('select').forEach((node,i)=>{if(selects[i]){node.value=selects[i];node.dispatchEvent(new Event('change'))}})
     stamp.textContent=`Daily data through ${fmtDate(d.cm_last)}. ${d.spot && d.spot_at?'Spot quote '+dateTime(d.spot_at*1000)+'. ':''}Built ${dateTime(d.built)}. Refreshes hourly.`
@@ -254,20 +316,19 @@ function mount(d){
         ...(state.cost?.avg>0?[swatch('Your average cost',COST,'replay')]:[]),
         ...layers.filter(([key])=>state.layers.has(key)).map(([,name,color])=>swatch(name,color)))
       const recovery=graph.projection.legs.at(-1)
-      caption.textContent=(recovery?`The dashed estimate follows the shape of the ${recovery.source.split(' to ').map(date=>date.slice(0,4)).join('–')} recovery. Its pullbacks illustrate one route to the top target. `:graph.projection.reason+' ')+
-        'After price exits an era, the chart marks its observed high or low until a more extreme price replaces it.'
+      caption.textContent=recovery?`Dashed: one route to the top, shaped like the ${recovery.source.split(' to ').map(date=>date.slice(0,4)).join('–')} recovery.`:graph.projection.reason
     }else if(state.mode==='w200'){
       title.textContent='Price against its 200-week average'
       legend.replaceChildren(swatch('Weekly close against the average',GOLD),swatch('Under the average',UNDER,'era'))
-      caption.textContent='Each point is a weekly close (Monday to Sunday, UTC) against the mean of the last 200 weekly closes; the week in progress is at the latest price. Readings over +100% are drawn at +100%. '+weeksText(d)
+      caption.textContent='Each weekly close against the mean of the last 200. This week is at the latest price; readings over +100% are drawn at +100%.'
     }else if(state.mode==='compare'){
       title.textContent='Performance from each cycle peak'
       legend.replaceChildren(...graph.lines.map(l=>swatch(l.name,l.color)))
-      caption.textContent='Day zero is each cycle’s peak. The lines show percentage returns through the following peak, or through the latest quote for the current cycle.'
+      caption.textContent='Day zero is each cycle’s peak.'
     }else{
       title.textContent=graph.unit
       legend.replaceChildren(swatch('Historical reading',GOLD))
-      caption.textContent='Inspect daily readings along the timeline. Vertical halving markers put each reading in cycle context.'
+      caption.textContent='Daily readings. Dashed lines mark halvings.'
     }
   }
   refreshControls();applySnapshot(d)

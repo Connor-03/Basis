@@ -28,6 +28,7 @@ const layers = [
   ['terminal','Terminal price','#c68ae7'],['balanced','Balanced price','#7fc5ac'],
   ['cvdd','CVDD','#d0bf74'],['power','Power law','#92bee2'],['rainbow','Rainbow bands','#d58e96']
 ]
+const OVERLAY_TAG = {realized:'Realized',w200:'200W',w100:'100W',w50:'50W',terminal:'Terminal',balanced:'Balanced',cvdd:'CVDD',power:'Power law'}
 const indicators = [
   ['mvrv','Market / realized value'],['z','MVRV Z-score'],['puell','Puell multiple'],
   ['mayer','Mayer multiple'],['hash','30-day hash rate (EH/s)'],['diff','Difficulty (trillions)']
@@ -165,7 +166,7 @@ function chartData(d,state){
       points=smoothModel(from,t=>10**(d.power.a+d.power.b*Math.log10((t-time(d.genesis))/DAY)))
     }else points=dailyLine(d,key,from,now)
     domain.push(...points.map(p=>p[1]))
-    lines.push({name,color,points,model:key==='power'})
+    lines.push({name,color,points,model:key==='power',overlay:key})
   }
   const cost=state.cost
   if(positive(cost?.avg)){
@@ -205,7 +206,8 @@ function chartData(d,state){
       note:(marked?'Provisional until a higher price is observed. ':'Highest observed price inside the top era. ')+(high.source==='spot'?'Hourly spot quote.':'Daily close.')})
   }
   for(const e of events)if(e.t>=from && e.t<=to)domain.push(e.v)
-  return {from,to,now,log:true,lines:[...lines,price],targets,events,models,eras,projection,domain,axis:shortUSD,value:usd,unit:'USD · logarithmic',kind:'price'}
+  const log=state.scale!=='linear'
+  return {from,to,now,log,lines:[...lines,price],targets,events,models,eras,projection,domain,axis:shortUSD,value:usd,unit:log?'USD · logarithmic':'USD · linear',kind:'price'}
 }
 // what your bitcoin would be up or down at a price, from its average cost (and in dollars when the amount is known)
 function gainText(cost,v){
@@ -401,6 +403,26 @@ function drawChart(host,d,state,changeView){
     if(positive(d.price) && now>=from && now<=to){
       add('circle',{cx:X(now),cy:Y(d.price),r:8,fill:GOLD,opacity:.16})
       add('circle',{cx:X(now),cy:Y(d.price),r:3.8,fill:GOLD,stroke:'#271d16','stroke-width':1.4,...hotspot(now,[d.spot?'Latest spot quote':'Latest daily close'],d.price)})
+    }
+    // each overlay named with today's value just right of the latest price, so every line on the chart says what it is
+    if(now>=from && now<=to && R-X(now)>70){
+      const x=X(now)+9,tags=[]
+      for(const l of graph.lines){
+        if(!l.overlay || l.overlay==='rainbow')continue
+        const v=valueAt(l.points,now)
+        if(defined(v))tags.push({y:Y(v)+4,text:`${OVERLAY_TAG[l.overlay]||l.name} ${shortUSD(v)}`,color:l.color})
+      }
+      tags.sort((a,b)=>a.y-b.y)
+      let prev=-Infinity
+      for(const tag of tags){
+        const w=tag.text.length*6.9+6
+        for(let y=Math.max(tag.y,prev+15),k=0;k<6;k++,y+=15){
+          const box={l:x-2,r:x+w,t:y-12,b:y+3}
+          if(y>B-4 || y<T+10 || labels.some(o=>box.l<o.r && box.r>o.l && box.t<o.b && box.b>o.t))continue
+          add('text',{x,y,class:'endtag',style:`--ink:${tag.color}`},tag.text)
+          labels.push(box);prev=y;break
+        }
+      }
     }
   }
   if(kind==='w200'){
