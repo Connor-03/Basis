@@ -348,7 +348,7 @@ function mount(d){
   // quote follows every trade, a new low inside the bottom era shows as it happens, and the chart's latest point moves
   // every half minute while the pointer is off it
   const page=app
-  let ws=null,wait=1500,shown=0,drawn=Date.now(),stopped=false
+  let ws=null,wait=1500,shown=0,drawn=Date.now(),carded=Date.now(),stopped=false
   const stop=()=>{stopped=true;try{ws?.close()}catch(e){}}
   function tick(price,at){
     if(!page.isConnected){stop();return}
@@ -358,8 +358,9 @@ function mount(d){
     const era=d.bottom_era
     if(era?.entered && !era.exited && era.low && price<era.low.price){
       era.low={date:day,price,source:'live',at:new Date(at).toISOString()}
-      call.replaceChildren(...[scorecard(d)].filter(Boolean))
+      carded=0
     }
+    if(at-carded>15000){carded=at;call.replaceChildren(...[scorecard(d)].filter(Boolean))}     // the call's Now follows the price
     if(at-shown>250){
       shown=at
       const q=quoteEl?.querySelector('strong'),label=quoteEl?.querySelector('small'),b=quoteEl?.querySelector('.change b')
