@@ -424,7 +424,7 @@ function drawChart(host,d,state,changeView){
       add('rect',{x:X(left),y:Y(window.hi),width:Math.max(.7,X(right)-X(left)),height:Math.max(.7,Y(window.lo)-Y(window.hi)),
         fill:q.color,'fill-opacity':.20,stroke:q.color,'stroke-width':1.2,...hit},null,body)
       const medianInside=!q.fixed && q.t>=start && q.t<end && q.v>=window.lo && q.v<=window.hi
-      annotate(t,top?window.hi:window.lo,title,medianInside?'Est. '+shortUSD(q.v):'',q.color,top?-1:1,top,top&&medianInside?fmtDate(q.t,{month:'short',year:'numeric'}):'',hit)
+      annotate(t,top?window.hi:window.lo,title,medianInside?'Average Est. '+shortUSD(q.v):'',q.color,top?-1:1,top,top&&medianInside?fmtDate(q.t,{month:'short',year:'numeric'}):'',hit)
     }
     for(const q of graph.targets){
       if(!valid(q.t) || !positive(q.v) || q.t<from || q.t>to)continue
