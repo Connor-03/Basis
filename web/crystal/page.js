@@ -78,7 +78,7 @@ function scorecard(d){
   head.append(el('span','call-kicker','The bottom call'),el('span','call-verdict '+((inPrice || atFloor) && inTime?'hit':'miss'),verdict))
   const said=el('div','call-side'),got=el('div','call-side')
   said.append(el('small',null,era.set?`Called ${fmtDate(era.set)}${era.set_price?', Bitcoin at '+usd(era.set_price):''}`:'The call'),
-    el('strong',null,`${approx(w.lo)} – ${approx(w.hi)}`),el('p',null,`between ${fmtDate(w.start)} and ${fmtDate(w.end)}`))
+    el('strong',null,`${usd(w.lo)} – ${usd(w.hi)}`),el('p',null,`between ${fmtDate(w.start)} and ${fmtDate(w.end)}`))
   const source={trade:' · Coinbase',live:' · live, Coinbase',spot:' · spot quote',close:' · daily close'}[low.source]||''
   const gap=`${Math.abs(off*100).toFixed(off>-.01 && off<.01?2:1)}% ${off<0?'under':'over'} the floor`
   got.append(el('small',null,(final?'The bottom':low.source==='trade' || low.source==='live'?'Lowest trade':'Low so far')+source),
@@ -99,13 +99,13 @@ function scorecard(d){
     const wrap=el('div','call-scale');wrap.append(track,ends);return wrap
   }
   const axisLo=Math.min(w.lo,low.price*.996)
-  const marks=[[low.price,'low',(final?'Bottom ':'Low ')+approx(low.price)]]
-  if(Number.isFinite(d.price) && Math.abs(d.price/low.price-1)>.004)marks.push([d.price,'now','Now '+approx(d.price)])
+  const marks=[[low.price,'low',(final?'Bottom ':'Low ')+usd(low.price)]]
+  if(Number.isFinite(d.price) && Math.abs(d.price/low.price-1)>.004)marks.push([d.price,'now','Now '+usd(d.price)])
   const day=t=>Date.parse(t+'T00:00:00Z')
   const dates=[[day(low.date),'low',fmtDate(low.date,{month:'short',day:'numeric'})]]
   if(d.as_of!==low.date)dates.push([day(d.as_of),'now','Today'])
   const bars=el('div','call-bars')
-  bars.append(bar(axisLo,w.hi,[w.lo,w.hi],marks,[(axisLo<w.lo?'Floor ':'')+approx(w.lo),approx(w.hi)]),
+  bars.append(bar(axisLo,w.hi,[w.lo,w.hi],marks,[(axisLo<w.lo?'Floor ':'')+usd(w.lo),usd(w.hi)]),
     bar(day(w.start),day(w.end),[day(w.start),day(w.end)],dates,[fmtDate(w.start,{month:'short',day:'numeric'}),fmtDate(w.end,{month:'short',day:'numeric'})]))
   const body=el('div','call-body');body.append(said,got)
   box.append(head,body,bars)
