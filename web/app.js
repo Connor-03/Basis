@@ -930,7 +930,7 @@
       'Basis gets stock prices from Yahoo Finance, live on weekdays from 4:00 AM to 8:00 PM Eastern: pre-market from 4:00, the regular session from 9:30 to 4:00, after hours until 8:00. Crypto is live around the clock.',
       'Outside that window stock prices stay at the last trade before 8:00 PM. Robinhood’s 24 Hour Market keeps trading overnight (Sunday 8 PM to Friday 8 PM Eastern), so your broker’s numbers can move while these stay put. The two line up again when pre-market opens at 4:00 AM. With Overnight estimates on (Data and settings), Basis estimates the paused prices instead.'],
     'Estimated prices': [
-      'While stock prices are paused, each holding is estimated from what still trades: S&P 500, Nasdaq-100 and Russell 2000 futures, Bitcoin and Ether. Basis measures how each holding moved with them over the last year (its daily moves against theirs) and picks the index that fits it best, adding Bitcoin or Ether when the stock moves with crypto too, as Bitcoin treasury companies and miners do. The estimate is the last real trade moved by what those did since.',
+      'While stock prices are paused, each holding is estimated from what still trades: S&P 500, Nasdaq-100 and Russell 2000 futures, Bitcoin and Ether. Basis measures how each holding moved with them over the last year (its daily moves against theirs) and picks the index that fits it best, adding Bitcoin or Ether when the stock moves with crypto too, as Bitcoin treasury companies and miners do. The estimate is the last real trade moved by what those did since. A spot Bitcoin or Ether fund (IBIT, FBTC) starts from its 4 PM close instead, since it trades at what its coins are worth and a thin after-hours trade can sit off that. While estimates show, the page reads them again every minute.',
       'Net worth, the margin buffer, the holdings and the Live chart use the estimate, marked as one, and a real price replaces it as soon as the holding trades again (pre-market from 4 AM). Partial estimate means some holdings are live or have nothing to move them: futures close from Friday 5 PM to Sunday 6 PM, so on a weekend only the crypto part moves. Futures show 10 minutes late. An estimate is a best guess; a stock’s own news (earnings, a filing) is not in it.'],
     'Your margin rate': ['The yearly rate on the loan. Basis works it out from the last interest charge and the average loan in the 30 days before it, or uses the rate you enter.'],
     Options: [
@@ -2027,7 +2027,7 @@
       const priceCell = (p) => {
         const d = h('div', {}, h('div', { text: price(p.price) }), h('div', { class: tone(p.change_pct) + ' faint', style: 'font-size:12px', text: spct((p.change_pct || 0) / 100, 2) }),
           isNum(p.ext_pct) && Math.abs(p.ext_pct) >= 0.01 ? h('div', { class: tone(p.ext_pct), style: 'font-size:11.5px', text: `${spct(p.ext_pct / 100, 2)} ${(m.extended || {}).session === 'pre' ? 'pre' : 'after'}` }) : null,
-          p.est ? h('div', { class: tone(p.est.pct), style: 'font-size:11.5px', title: `Estimated from ${estFrom(p.est)} since the last trade at ${price(p.est.last)}`, text: `${spct(p.est.pct, 2)} est.` }) : null);
+          p.est ? h('div', { class: tone(p.est.pct), style: 'font-size:11.5px', title: p.est.close ? `A spot fund, at what its coins are worth: its close at ${price(p.est.close)} moved by ${estFrom(p.est)} since. Last trade ${price(p.est.last)}` : `Estimated from ${estFrom(p.est)} since the last trade at ${price(p.est.last)}`, text: `${spct(p.est.pct, 2)} est.` }) : null);
         if (isNum(p.from_ath)) {
           d.addEventListener('pointermove', (ev) => showTip(ev.clientX, ev.clientY, p.symbol, athRows(p)));
           d.addEventListener('pointerleave', hideTip);
@@ -6743,7 +6743,7 @@
     timer = setTimeout(async () => {
       if (!document.hidden && sheet.hidden && ['home', 'positions', 'tax'].includes(ST.page) && !document.activeElement.matches('input,select,textarea')) { await load(); render(); }
       schedule();
-    }, session === 'regular' || (['Live', '1D'].includes(ST.range) && session !== 'closed') ? 30000 : 300000);
+    }, session === 'regular' || (['Live', '1D'].includes(ST.range) && session !== 'closed') ? 30000 : ST.model && ST.model.estimate ? 60000 : 300000);
   }
   document.addEventListener('visibilitychange', () => { if (!document.hidden) { load().then(() => { if (sheet.hidden && ['home', 'positions'].includes(ST.page)) render(); }); } schedule(); });
   let rz; window.addEventListener('resize', () => { clearTimeout(rz); rz = setTimeout(() => { if (sheet.hidden && !['settings', 'activity', 'customize'].includes(ST.page)) render(); }, 200); });

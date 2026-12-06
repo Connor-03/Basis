@@ -376,6 +376,7 @@ function mount(d){
       if(q)q.textContent=usd(price)
       if(label){label.textContent='BTC / USD · Live';label.classList.add('live')}
       if(b && Number.isFinite(d.now.top_price))b.textContent=percent(price/d.now.top_price-1)
+      page.dispatchEvent(new CustomEvent('cb-price',{bubbles:true,detail:{price,at}}))     // for a page around this one (Basis)
     }
     if(at-drawn>30000 && !host.matches(':hover') && !host.classList.contains('panning')){drawn=at;render()}
   }

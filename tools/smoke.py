@@ -146,6 +146,18 @@ def estimates():
     ok(lp['est'] and lp['live'] == e['price'] and lp['real'] == 100.0, 'the model uses it, and keeps the last trade')
     lp = live_price({**quotes['XYZ'], 'postMarketPrice': 101.0, 'postMarketTime': t0 + 60, 'est': e})
     ok(not lp['est'] and lp['live'] == 101.0, 'a newer real trade replaces it')
+    # a spot fund starts from its 4 PM close, not a thin after-hours trade under it
+    t1 = t0 + 3600
+    estimate._BARS['bars']['BTC-USD'] = [(t0 - 600, 60000.0), (t1 - 600, 58000.0)]
+    quotes['FND'] = {'regularMarketPrice': 40.0, 'regularMarketTime': t0, 'postMarketPrice': 37.0, 'postMarketTime': t1}
+    db.s['est_models']['models']['FND'] = {'factors': [['ES=F', 0.0], ['BTC-USD', 1.0]], 'r2': 0.999}
+    estimate.session = lambda et=None: 'closed'
+    try:
+        e = estimate.compute(db, quotes, ['FND'])['quotes'].get('FND')
+    finally:
+        estimate.session = real
+    ok(bool(e) and abs(e['price'] - 40 * 57000 / 60000) < 1e-6 and e['close'] == 40.0 and e['base'] == 37.0,
+       f"a spot fund is estimated from its close and Bitcoin since ({e and round(e['price'], 2)})")
     estimate.CURRENT.update(quotes={}, meta=None)
 
 
