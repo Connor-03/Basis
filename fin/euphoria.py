@@ -1,7 +1,7 @@
 """Euphoria score: the mirror of the Doom score. How hard greed is pushing prices up, 0 to 100, scored the same way for
 every trading day since 2010 so today can be lined up against past tops and against your own portfolio's highs.
 
-Thirteen readings in four groups, from the data the Doom score already keeps (fin/doom.py). Each becomes 0-100, where
+Fourteen readings in four groups, from the data the Doom score already keeps (fin/doom.py). Each becomes 0-100, where
 100 is the most greed: CNN Fear & Greed and Crypto Fear & Greed are already on that scale; every other reading is
 ranked against every trading day of its own history since 2010 (a VIX lower than on 95% of those days scores 95).
 - Greed (40%): CNN Fear & Greed; VIX (low means nobody expects big swings); VIX against the 3-month VIX (well under 1
@@ -10,7 +10,8 @@ ranked against every trading day of its own history since 2010 (a VIX lower than
 - Price heat (30%): S&P 500 and Nasdaq-100 against their 200-day averages; S&P 500 one-year return; how many of the
   last 21 trading days closed at a new 52-week high.
 - Valuation (15%): S&P 500 and Nasdaq-100 P/E against their own 10-year median.
-- Crypto (15%): Crypto Fear & Greed and Bitcoin against its 200-day average.
+- Crypto (15%): Crypto Fear & Greed from alternative.me and from CoinMarketCap, and Bitcoin against its 200-day
+  average.
 A group with nothing on a day is left out that day and the others are reweighted, as in the Doom score.
 
 The hindsight this page is for: a euphoria cycle is followed by a doom cycle. Each past cycle is paired with the next
@@ -34,7 +35,8 @@ COMPONENTS = [
     ('spx_highs', 'heat', 'New 52-week highs, last 21 days', 'high', 'count'),
     ('spx_pe', 'value', 'S&P 500 P/E vs its 10-year median', 'high', 'pe'),
     ('ndx_pe', 'value', 'Nasdaq-100 P/E vs its 10-year median', 'high', 'pe'),
-    ('cfg', 'crypto', 'Crypto Fear & Greed', 'direct', 'index'),
+    ('cfg', 'crypto', 'Crypto Fear & Greed (alternative.me)', 'direct', 'index'),
+    ('cmc_fg', 'crypto', 'Crypto Fear & Greed (CoinMarketCap)', 'direct', 'index'),
     ('btc_200', 'crypto', 'Bitcoin vs 200-day average', 'high', 'pct'),
 ]
 # past market tops to compare against: the highest reading inside each window
@@ -77,7 +79,7 @@ def compute(db, c=None):
         return None
     days, spx, ndx, raw = c['days'], c['spx'], c['ndx'], c['raw']
     n, first = len(days), c['first']
-    e = {k: raw[k] for k in ('fg', 'cfg', 'vix', 'vix_ratio', 'pc', 'junk', 'spx_200', 'spx_pe', 'ndx_pe')}
+    e = {k: raw[k] for k in ('fg', 'cfg', 'cmc_fg', 'vix', 'vix_ratio', 'pc', 'junk', 'spx_200', 'spx_pe', 'ndx_pe')}
     nd, run, cnt = [None] * n, 0.0, 0
     for i in range(n):                                   # Nasdaq-100 against its own 200-day average
         v = ndx[i]

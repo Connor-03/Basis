@@ -31,8 +31,10 @@ const layers = [
 const OVERLAY_TAG = {realized:'Realized',w200:'200W',w100:'100W',w50:'50W',terminal:'Terminal',balanced:'Balanced',cvdd:'CVDD',power:'Power law'}
 const indicators = [
   ['mvrv','Market / realized value'],['z','MVRV Z-score'],['puell','Puell multiple'],
-  ['mayer','Mayer multiple'],['hash','30-day hash rate (EH/s)'],['diff','Difficulty (trillions)']
+  ['mayer','Mayer multiple'],['hash','30-day hash rate (EH/s)'],['diff','Difficulty (trillions)'],
+  ['cmc_fg','Fear & Greed (CoinMarketCap)'],['alt_fg','Fear & Greed (alternative.me)']
 ]
+const FEAR_GREED = {cmc_fg:'cmc',alt_fg:'alt'}
 function svg(tag, attrs, content){
   const el=document.createElementNS('http://www.w3.org/2000/svg',tag)
   for(const [name,value] of Object.entries(attrs)) name==='style'?el.style.cssText=value:el.setAttribute(name,value)
@@ -139,7 +141,11 @@ function chartData(d,state){
   if(state.mode==='indicators'){
     const label=indicators.find(([k])=>k===state.indicator)[1]
     const points=dailyLine(d,state.indicator,full,now)
-    return {from:full,home:from,to:now,now,log:false,lines:[{points,color:GOLD,name:label}],targets:[],events:[],domain:points.map(p=>p[1]),
+    // a fear and greed index sits on its 0 to 100 scale, with its extremes shaded and its lowest reading marked
+    const fg=FEAR_GREED[state.indicator],sent=fg?d.sentiment?.[fg]:null,events=[]
+    if(sent?.low)events.push({t:time(sent.low.date),v:sent.low.v,name:sent.record?'Record low':'Lowest',color:UNDER,side:-1,up:false})
+    return {from:full,home:from,to:now,now,log:false,lines:[{points,color:GOLD,name:label}],targets:[],events,domain:points.map(p=>p[1]),
+      fixedY:fg?[0,100]:null,zones:fg?[[0,25,UNDER,'EXTREME FEAR'],[75,100,MINT,'EXTREME GREED']]:null,
       axis:v=>String(+v.toPrecision(3)),value:v=>v.toLocaleString('en-US',{maximumFractionDigits:3}),unit:label,kind:'indicator'}
   }
   const ends=targets.flatMap(q=>[q.t,time(q.date?.hi)]).filter(valid)
@@ -291,6 +297,7 @@ function drawChart(host,d,state,changeView){
   if(kind==='w200')seen.push(0)
   let [lo,hi]=extent(seen.some(v=>graph.log?positive(v):valid(v))?seen:graph.domain,graph.log)
   const transform=graph.log?Math.log:v=>v,untransform=graph.log?Math.exp:v=>v
+  if(graph.fixedY && !state.yScale)[lo,hi]=graph.fixedY
   if(state.yScale && state.yScale!==1){
     const mid=(transform(lo)+transform(hi))/2,half=(transform(hi)-transform(lo))/2*state.yScale
     lo=untransform(mid-half);hi=untransform(mid+half)
@@ -320,6 +327,10 @@ function drawChart(host,d,state,changeView){
   }
   line(L,B,R,B,{stroke:'#47414f'})
   const body=add('g',{'clip-path':'url(#plot-clip)'})
+  for(const [a,b,color,label] of graph.zones||[]){
+    add('rect',{x:L,y:Y(b),width:plotW,height:Math.max(0,Y(a)-Y(b)),fill:color,'fill-opacity':.1},null,body)
+    add('text',{x:R-8,y:b>50?Y(b)+16:Y(a)-8,'text-anchor':'end',class:'zone-label'},label)
+  }
   if(kind==='price'){
     const shades=['#e47475','#e99167','#e8b975','#dccd85','#c2d19c','#94cbb1','#72bcc3','#7f9fc7','#a18fcf']
     for(let j=1;j<graph.models.length;j++){
@@ -471,6 +482,13 @@ function drawChart(host,d,state,changeView){
           labels.push(box);prev=y;break
         }
       }
+    }
+  }
+  if(kind==='indicator'){
+    for(const e of graph.events){
+      const hit=hotspot(e.t,[`${e.name} · ${graph.value(e.v)}`],e.v)
+      marker(e.t,e.v,e.color,false,hit)
+      annotate(e.t,e.v,e.name,graph.value(e.v),e.color,e.side,e.up,fmtDate(e.t),hit)
     }
   }
   if(kind==='w200'){

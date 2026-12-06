@@ -126,6 +126,14 @@ function readings(d){
   if(mv && Number.isFinite(mv.now))tile('Price / realized price',mv.now.toFixed(2)+'×',`past bottoms ${Math.min(...mv.then).toFixed(2)}–${Math.max(...mv.then).toFixed(2)}×`)
   if(rows.length && !n.bottom_set)tile('Bottom signals',`${rows.filter(r=>r.met).length} of ${rows.length}`,'at past bottom levels')
   if(n.halving)tile('Next halving',fmtDate(n.halving,{month:'short',year:'numeric'}),n.halving_est?'estimated':'')
+  // crypto fear and greed: CoinMarketCap's, with alternative.me's (longer history) beside it
+  const fg=d.sentiment||{},main=fg.cmc||fg.alt,other=fg.cmc && fg.alt
+  if(main){
+    const word=v=>v<25?'Extreme fear':v<45?'Fear':v<=55?'Neutral':v<=75?'Greed':'Extreme greed'
+    const note=`${word(main.now)}, `+(main.record?`${main.name}’s lowest since ${fmtDate(main.since,{month:'short',year:'numeric'})}`:`${main.lower} of ${main.days} days lower on ${main.name}`)+
+      (other?` · alternative.me ${Math.round(other.now)}${other.record?' (its lowest)':''}`:'')
+    tile('Fear & Greed',String(Math.round(main.now)),note,main.now<25?'record':'')
+  }
   return box
 }
 function interpretation(d){
@@ -232,6 +240,7 @@ function methodology(d){
     el('p',null,'The rules draw on up to three completed cycles, and many share the same price history. Historical replays use the information available at the time. Positive replay errors mean the estimate was higher or later than the outcome.'),
     el('p',null,'The 50, 100 and 200-week averages are means of that many weekly closes (Monday to Sunday, UTC), with the week in progress at the latest price, the way most charts draw them. The 200-week view compares each weekly close since May 2014, the first with 200 weeks behind it.'),
     el('p',null,'The logarithmic price axis gives equal vertical space to equal percentage moves. Realized price uses the price at which coins last moved. The power law fits price to Bitcoin’s age, and Rainbow bands use Blockchaincenter’s formula.'),
+    el('p',null,'Fear & Greed is CoinMarketCap’s crypto index (from the feed its own site draws on, since June 2023), with alternative.me’s (since 2018) beside it, both 0 for extreme fear to 100 for extreme greed. They are shown for context and under Indicators; neither feeds a forecast.'),
     el('p',null,'The price at the top of the page streams live from Coinbase’s public feed while the page is open. The bottom and top eras read their lows and highs from Coinbase’s hourly candles (each hour’s lowest and highest trade), so a quick dip between readings is never missed; entering and leaving an era still go by daily closes.'),
     source])
 }

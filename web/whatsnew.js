@@ -50,6 +50,7 @@ export const NOTES = {
     ],
     small: [
       'Income leads with dividends; dividends, option premium and margin interest together follow under All income.',
+      'Crypto Fear & Greed from CoinMarketCap beside alternative.me\u2019s, in the Doom and Euphoria scores and on the Crystal Ball.',
       'Crystal Ball: scroll to zoom, drag to pan through all of Bitcoin\u2019s history, a live price from Coinbase, and true lows and highs from its hourly candles.',
       'Crystal Ball: the bottom call (the window it locked against the low since), its reading as six tiles, overlay switches with each line labeled on the chart, and a log or linear price axis.',
       'Crystal Ball: a 200-week average chart, every weekly close since 2014 against it, with how rare today’s reading is. The 50 and 100-week averages are new layers.',

@@ -23,6 +23,8 @@ Data, all free and keyless:
   CVDD = the same sum / (days x 6,000,000).
 - Difficulty at every retarget from a Bitcoin node (bitcoin-cli), else derived from the hash rate. Block height and
   the next retarget from a mempool API (a local mempool backend or mempool.space).
+- Crypto fear and greed from CoinMarketCap (the no-key feed its own site draws from, since mid-2023) and alternative.me
+  (since 2018): a reading against each index's history, and daily series for the chart. Neither feeds a forecast.
 - Spot price from Coinbase, and its hourly candles (each hour's lowest and highest trade) for the eras' true lows and
   highs. Treasury companies: holdings from CoinGecko, prices from Yahoo.
 
@@ -56,6 +58,11 @@ BG_URL = 'https://bitcoin-data.com/v1/cdd'
 SPOT_URL = 'https://api.coinbase.com/v2/prices/BTC-USD/spot'
 CANDLES_URL = 'https://api.exchange.coinbase.com/products/BTC-USD/candles?granularity=3600&start={}&end={}'
 CANDLE_DAYS = 400                    # hourly candles kept: each hour's lowest and highest trade on Coinbase
+# crypto fear and greed, 0 (extreme fear) to 100 (extreme greed): CoinMarketCap's (the no-key feed its own site draws
+# from, since mid-2023) and alternative.me's (since 2018)
+FNG_CMC_URL = 'https://api.coinmarketcap.com/data-api/v3/fear-greed/chart?start={}&end={}'
+FNG_ALT_URL = 'https://api.alternative.me/fng/?limit=0&format=json'
+FNG = {'cmc': 'CoinMarketCap', 'alt': 'alternative.me'}
 GECKO_URL = 'https://api.coingecko.com/api/v3/companies/public_treasury/bitcoin'
 AGES = {'cm': 6 * 3600, 'bg': 12 * 3600, 'ce': 30 * 86400, 'chain': 900, 'diff': 6 * 3600, 'gecko': 86400,
         'tquotes': 3600, 'tweeks': 86400}
@@ -192,6 +199,48 @@ def _fetch_spot(folder):
     _save(folder, 'spot', {'price': float(d['data']['amount']), 'at': time.time()})
 
 
+def _fetch_fng(folder):
+    """Both crypto fear and greed indexes, every day of their history (one request each), and each one's latest
+    reading with its time."""
+    out = _load(folder, 'fng', {}) or {}
+    start = int(datetime(2023, 1, 1, tzinfo=timezone.utc).timestamp())
+    try:
+        rows = ((_http(FNG_CMC_URL.format(start, int(time.time())), timeout=20).get('data') or {}).get('dataList')) or []
+        rows = [(int(r['timestamp']), float(r['score'])) for r in rows if r.get('score') is not None]
+        if rows:
+            out['cmc'] = {datetime.fromtimestamp(t, timezone.utc).date().isoformat(): v for t, v in sorted(rows)}
+            out['cmc_now'] = list(max(rows))
+    except Exception:
+        pass
+    try:
+        rows = [(int(r['timestamp']), float(r['value'])) for r in _http(FNG_ALT_URL, timeout=20).get('data') or []]
+        if rows:
+            out['alt'] = {datetime.fromtimestamp(t, timezone.utc).date().isoformat(): v for t, v in sorted(rows)}
+            out['alt_now'] = list(max(rows))
+    except Exception:
+        pass
+    _save(folder, 'fng', out)
+
+
+def _sentiment(folder):
+    """Each index now, against every day of its own history: the lowest and highest readings, and how many days were
+    lower."""
+    f = _load(folder, 'fng', {}) or {}
+    out = {}
+    for key, name in FNG.items():
+        hist, now = f.get(key) or {}, f.get(key + '_now')
+        if not hist or not now:
+            continue
+        vals = sorted(hist.values())
+        lo = min(hist.items(), key=lambda kv: (kv[1], kv[0]))
+        hi = max(hist.items(), key=lambda kv: (kv[1], kv[0]))
+        out[key] = {'name': name, 'now': now[1], 'at': datetime.fromtimestamp(now[0], timezone.utc).isoformat()[:19],
+                    'since': min(hist), 'days': len(vals), 'lower': sum(1 for v in vals if v < now[1]),
+                    'low': {'date': lo[0], 'v': lo[1]}, 'high': {'date': hi[0], 'v': hi[1]},
+                    'record': now[1] <= vals[0]}
+    return out
+
+
 def _fetch_candles(folder):
     """Coinbase's hourly candles, each hour's lowest and highest trade: the eras' true lows and highs, so a dip between
     two runs is never missed. 300 hours a request (Coinbase's most), from the last hour kept (read again, since it was
@@ -281,6 +330,10 @@ def refresh(folder, log=print, yahoo=None, node=None, mempool='https://mempool.s
         _fetch_candles(folder)
     except Exception as e:
         log('crystal: candles', e)
+    try:
+        _fetch_fng(folder)
+    except Exception as e:
+        log('crystal: fear and greed', e)
     if yahoo:
         try:
             _fetch_treasury(folder, log, yahoo, meta, force)
@@ -1579,11 +1632,20 @@ def _treasury(folder, s, k, levels):
 
 
 # ---- the analysis ------------------------------------------------------------------------------------------------------
-def _series_out(s):
+def _series_out(s, folder=None):
     keep = {'p': s.p, 'realized': s.realized, 'terminal': s.terminal, 'balanced': s.balanced, 'cvdd': s.cvdd,
             'w200': s.w200, 'w100': s.w100, 'w50': s.w50, 'mvrv': s.mvrv, 'z': s.z, 'puell': s.puell, 'mayer': s.mayer, 'hash': s.h30,
             'diff': s.diff, 'thermo': s.thermo}
-    return {k: [_sig(x, 5) for x in v] for k, v in keep.items()}
+    out = {k: [_sig(x, 5) for x in v] for k, v in keep.items()}
+    fng = (_load(folder, 'fng', {}) or {}) if folder else {}
+    for key in FNG:                                  # each fear and greed index on the same days (none before it began)
+        hist = fng.get(key) or {}
+        if hist:
+            out[key + '_fg'] = [hist.get(d) for d in s.dates]
+            now = fng.get(key + '_now')
+            if now and out[key + '_fg'] and s.dates[-1] >= datetime.fromtimestamp(now[0], timezone.utc).date().isoformat():
+                out[key + '_fg'][-1] = now[1]
+    return out
 
 
 def analyze(folder):
@@ -1671,7 +1733,8 @@ def analyze(folder):
         'elections': [d.isoformat() for d in elections(2012, 2032)],
         'midterms': [d.isoformat() for d in elections(2014, 2030, midterm=True)],
         'families': FAMILIES,
-        'series': _series_out(s),
+        'series': _series_out(s, folder),
+        'sentiment': _sentiment(folder),
         'treasury': _treasury(folder, s, k, levels),
     }
 

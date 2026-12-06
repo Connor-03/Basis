@@ -1,7 +1,7 @@
 """Doom score: how hard fear is pressing on prices, 0 to 100, scored the same way for every trading day since 2010 so
 today can be lined up against past bottoms (April 8, 2025 and others).
 
-Thirteen readings in four groups. Each becomes 0-100, where 100 is the most fear: readings already on a 0-100
+Fourteen readings in four groups. Each becomes 0-100, where 100 is the most fear: readings already on a 0-100
 fear/greed scale are flipped (100 - score); the rest are ranked against every trading day of their own history since
 2010 (a VIX higher than on 95% of those days scores 95).
 - Fear (40%): CNN Fear & Greed; VIX; VIX against the 3-month VIX (above 1 means protection for the next month costs
@@ -10,11 +10,13 @@ fear/greed scale are flipped (100 - score); the rest are ranked against every tr
   S&P 500 one-month return.
 - Valuation (15%): S&P 500 and Nasdaq-100 P/E against their own 10-year median (the daily P/E is the latest monthly
   reading moved with the index since that reading, so it is an estimate between readings).
-- Crypto (15%): Crypto Fear & Greed (alternative.me) and Bitcoin's drop from its 52-week high.
+- Crypto (15%): Crypto Fear & Greed from alternative.me and from CoinMarketCap, and Bitcoin's drop from its 52-week
+  high.
 A group with nothing on a day (CNN's feed starts in 2021) is left out that day and the others are reweighted.
 
 Sources, no keys: Yahoo daily bars (^VIX, ^VIX3M, ^GSPC, ^NDX, BTC-USD since 2009), CNN's Fear & Greed data feed
-(since January 2021; it answers 418 to a bare user agent), alternative.me (since 2018), and the valuation table
+(since January 2021; it answers 418 to a bare user agent), alternative.me (since 2018), CoinMarketCap's fear and greed
+(since mid-2023, the feed its own site draws from), and the valuation table
 (multpl.com S&P 500 P/E, worldperatio.com Nasdaq-100 P/E, both monthly).
 """
 import bisect
@@ -31,6 +33,7 @@ CNN_UA = {'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWe
                         'Chrome/124.0 Safari/537.36', 'Accept': '*/*', 'Referer': 'https://edition.cnn.com/',
           'Origin': 'https://edition.cnn.com'}
 CRYPTO_FG = 'https://api.alternative.me/fng/?limit={}&format=json'
+CMC_FG = 'https://api.coinmarketcap.com/data-api/v3/fear-greed/chart?start={}&end={}'
 SCORE_FROM = '2010-01-01'
 
 GROUPS = [('fear', 'Fear', 0.40), ('damage', 'Price damage', 0.30), ('value', 'Valuation', 0.15), ('crypto', 'Crypto', 0.15)]
@@ -47,7 +50,8 @@ COMPONENTS = [
     ('spx_1m', 'damage', 'S&P 500 one-month return', 'low', 'pct'),
     ('spx_pe', 'value', 'S&P 500 P/E vs its 10-year median', 'low', 'pe'),
     ('ndx_pe', 'value', 'Nasdaq-100 P/E vs its 10-year median', 'low', 'pe'),
-    ('cfg', 'crypto', 'Crypto Fear & Greed', 'flip', 'index'),
+    ('cfg', 'crypto', 'Crypto Fear & Greed (alternative.me)', 'flip', 'index'),
+    ('cmc_fg', 'crypto', 'Crypto Fear & Greed (CoinMarketCap)', 'flip', 'index'),
     ('btc_dd', 'crypto', 'Bitcoin from 52-week high', 'low', 'pct'),
 ]
 # recent bottoms to compare against (dates checked against the price data and the news of each day)
@@ -150,6 +154,17 @@ def refresh(db, yahoo, log=print):
         n += len(pts)
     except Exception as e:
         log(f'doom crypto fear: {e}')
+    try:
+        last = _last(db, 'cmc_fg')
+        start = datetime(2023, 1, 1, tzinfo=timezone.utc) if not last else datetime.fromisoformat(last).replace(tzinfo=timezone.utc) - timedelta(days=5)
+        d = json.loads(urllib.request.urlopen(urllib.request.Request(CMC_FG.format(int(start.timestamp()), int(time.time())),
+                                                                     headers={'User-Agent': 'Mozilla/5.0', 'Accept': 'application/json'}), timeout=30).read())
+        pts = sorted(((d.get('data') or {}).get('dataList')) or [], key=lambda p: int(p['timestamp']))
+        _store(db, 'cmc_fg', [(datetime.fromtimestamp(int(p['timestamp']), timezone.utc).date().isoformat(), float(p['score']))
+                              for p in pts if p.get('score') is not None])
+        n += len(pts)
+    except Exception as e:
+        log(f'doom cmc fear: {e}')
     return n
 
 
@@ -235,7 +250,7 @@ def compute(db):
         v, v3 = vix_at(d), v3_at(d)
         raw['vix'][i] = v
         raw['vix_ratio'][i] = v / v3 if v and v3 else None
-    for k in ('fg', 'pc', 'junk', 'cfg'):
+    for k in ('fg', 'pc', 'junk', 'cfg', 'cmc_fg'):
         f = _asof(by.get(k, {}))
         raw[k] = [f(d, max_age=5) for d in days]
     # Bitcoin trades every day: its 52-week high comes from its own calendar
