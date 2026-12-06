@@ -329,7 +329,7 @@ function drawChart(host,d,state,changeView){
   const body=add('g',{'clip-path':'url(#plot-clip)'})
   for(const [a,b,color,label] of graph.zones||[]){
     add('rect',{x:L,y:Y(b),width:plotW,height:Math.max(0,Y(a)-Y(b)),fill:color,'fill-opacity':.1},null,body)
-    add('text',{x:R-8,y:b>50?Y(b)+16:Y(a)-8,'text-anchor':'end',class:'zone-label'},label)
+    add('text',{x:L+8,y:b>50?Y(b)+16:Y(a)-8,class:'zone-label'},label)          // left, clear of today's reading
   }
   if(kind==='price'){
     const shades=['#e47475','#e99167','#e8b975','#dccd85','#c2d19c','#94cbb1','#72bcc3','#7f9fc7','#a18fcf']
