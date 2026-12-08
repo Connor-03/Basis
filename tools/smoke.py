@@ -1201,6 +1201,22 @@ def main():
         code, adv = call('/api/advice', timeout=180)
         ok(code == 200 and adv.get('on') and isinstance(adv.get('takes'), list) and adv.get('verdict'), f"Basis Advising answers ({len(adv.get('takes') or [])} takes: {adv.get('verdict')})")
         call('/api/nfa-advising', {'on': False})
+        # the Bitcoin tab: off by default, nothing read; on, the page answers (lite: no option chains)
+        ok(call('/api/bitcoin')[1] == {'on': False} and not call('/api/model', timeout=90)[1].get('bitcoin_on'), 'the Bitcoin tab starts off and reads nothing')
+        ok(call('/api/bitcoin-on', {'on': True})[0] == 200 and call('/api/model', timeout=90)[1].get('bitcoin_on') is True, 'the Bitcoin tab is switched on')
+        code, btp = call('/api/bitcoin?lite=1', timeout=180)
+        ok(code == 200 and btp.get('on') is not False and (isinstance(btp.get('rows'), list) or btp.get('error')),
+           f"the Bitcoin page answers ({len(btp.get('rows') or [])} holdings{', ' + btp['error'] if btp.get('error') else ''})")
+        ok(call('/api/bitcoin-on', {'on': False})[0] == 200 and call('/api/bitcoin')[1] == {'on': False}, 'and is switched off again')
+        # Congress's trades: on by default; off, nothing is downloaded or shown and the grade is the insiders alone
+        ok(call('/api/model', timeout=90)[1].get('congress_on') is True, 'Congress trades start on')
+        ok(call('/api/congress-on', {'on': False})[0] == 200 and call('/api/congress', timeout=60)[1] == {'off': True}, 'Congress trades are switched off')
+        ok(call('/api/stocks', timeout=120)[0] == 200, 'the graded list answers without them')
+        call('/api/congress-on', {'on': True})
+        # pages taken out of the menu: only the ones that may be
+        ok(call('/api/menu-pages', {'hidden': ['doom', 'settings', 'nope']})[1].get('hidden') == ['doom']
+           and call('/api/model', timeout=90)[1].get('menu_hidden') == ['doom'], 'a page comes out of the menu, core pages stay')
+        call('/api/menu-pages', {'hidden': []})
         code, pk = call('/api/week-peek', timeout=60)
         ok(code == 200 and 'show' in pk, 'the week just ended answers for Home')
         if pk.get('show'):

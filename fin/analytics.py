@@ -376,6 +376,8 @@ def build(db, quotes, today=None, pending=True, hidden=False):
     if transit_hist:
         hist_by_acct.append(transit_hist)
     hist = _combine(hist_by_acct, prices)
+    btc_syms = {sym for sym, c in combined.items() if c['type'] == BITCOIN} | BTC_KNOWN | {sym for sym, g in groups.items() if g == BITCOIN}
+    btc_held = _held_by_day(hist['dates'], hist_by_acct, prices, lambda sym: sym in btc_syms or sym.startswith('BTC-'))
     glory = _glory(hist, hist_by_acct, prices)
     if glory:
         hist['glory'], hist['glory_effect'] = glory['line'], glory['effect']
@@ -484,6 +486,7 @@ def build(db, quotes, today=None, pending=True, hidden=False):
         'symbols_needed': sorted(s for s in all_syms if s),
         'opening_count': sum(len(db.q('SELECT id FROM opening WHERE account_id=?', (a['id'],))) for a in accounts),
         'hidden_accounts': [] if hidden else db.q('SELECT id, name FROM accounts WHERE hidden ORDER BY sort, id'),
+        'btc_held': btc_held,
     }
 
 
@@ -1019,6 +1022,31 @@ def _history(a, rp, evs, prices, opening, today, acct):
         flows.append(f)
     return {'dates': days, 'value': vals, 'flow': flows, 'loan': loans, 'held': held, 'held_prev': held_prev,
             'account': a['name'], '_glory': glory, '_gflows': gflows}
+
+
+def _held_by_day(dates, hists, prices, keep):
+    """Shares and coins of the symbols `keep` picks, held across all accounts each day, in today's share terms (after
+    every split since): {symbol: [[date, qty], ...]}, a row each time the count changes. For the Bitcoin page's stack."""
+    per = defaultdict(lambda: defaultdict(float))
+    for h in hists:
+        gd = h.get('_glory')
+        if not gd:
+            continue
+        for d, (hold, _, _) in zip(h['dates'], gd):
+            for sym, q in hold.items():
+                if q and keep(sym):
+                    per[sym][d] += q * prices._factor(sym, d)
+    out = {}
+    for sym, by in per.items():
+        rows, last = [], 0.0
+        for d in dates:
+            q = round(by.get(d, 0.0), 8)
+            if q != last:
+                rows.append([d, q])
+                last = q
+        if rows:
+            out[sym] = rows
+    return out
 
 
 def _glory(hist, hists, prices):

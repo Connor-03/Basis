@@ -15,6 +15,17 @@ export const NOTES = {
     from: '1.0.7',
     groups: [
       {
+        title: 'Switch on what you use',
+        items: [
+          { title: 'Bitcoin tab', on: 'bitcoin_on', card: 'Bitcoin tab', href: '/bitcoin', label: 'Check out the Bitcoin tab',
+            text: 'Every sat you hold, as coins, in spot funds like IBIT and through companies like Strategy, with your stack over time, a buying guide, the Crystal Ball\u2019s next top in your sats and covered calls on the bitcoin you hold in shares.' },
+          { title: 'Features, in one place', card: 'Selling options', label: 'Check out Features',
+            text: 'Data and settings opens with every switch together: Selling options, Trading options, Margin, Overnight estimates, the Bitcoin tab, the Crystal Ball, Congress trades and Basis Advising reads.' },
+          { title: 'Pages in the menu', card: 'Pages in the menu', label: 'Choose your pages',
+            text: 'Untick pages you don\u2019t use to take them out of the menu. Congress trades has a switch of its own now too.' },
+        ],
+      },
+      {
         title: 'On your phone',
         items: [
           { title: 'Basis on your phone', card: 'Basis on your phone', label: 'Set it up', need: 'desktop',
@@ -49,6 +60,7 @@ export const NOTES = {
       },
     ],
     small: [
+      'Spot Bitcoin and Ether funds like IBIT are estimated overnight from their 4 PM close moved by the coin since, not from a thin after-hours trade. Home and Positions read estimates every minute.',
       'Income leads with dividends; dividends, option premium and margin interest together follow under All income.',
       'Crypto Fear & Greed from CoinMarketCap beside alternative.me\u2019s, in the Doom and Euphoria scores and on the Crystal Ball.',
       'Crystal Ball: scroll to zoom, drag to pan through all of Bitcoin\u2019s history, a live price from Coinbase, and true lows and highs from its hourly candles.',

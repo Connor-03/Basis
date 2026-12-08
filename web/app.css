@@ -291,6 +291,7 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent); ou
   .tabbar a, .tabbar button { background: none; border: 0; text-decoration: none; text-align: center; padding: 12px 0 10px; font-size: 13px; color: var(--dim); }
   .tabbar .on { color: var(--accent-hi); font-weight: 600; }
   .hero { grid-template-columns: 1fr; }
+  .btchero .g3 > :last-child { grid-column: span 2; }
   .g4, .g3 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .g6 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .g2 { grid-template-columns: 1fr; }
@@ -1424,6 +1425,41 @@ img.qr { display: block; border-radius: 8px; background: #fff; image-rendering: 
 @media (max-width: 600px) { .psaddr { flex-direction: column; align-items: flex-start; } .ps-modal { padding: 16px 16px 14px; } }
 
 
+/* Bitcoin tab: sats held, the stack, the next top, how hard to buy, calls on the funds */
+.btchero .big .unit { font-size: 0.45em; font-weight: 500; color: var(--dim); letter-spacing: 0; }
+.btchero .g3 .tile { display: flex; flex-direction: column; justify-content: center; }
+.btcsplit { display: flex; flex-wrap: wrap; gap: 4px 16px; margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line-soft); font-size: 13px; color: var(--dim); }
+.btcsplit b { font-family: var(--mono); font-weight: 500; color: var(--text); }
+.satbar { height: 4px; margin: 5px 0 1px auto; width: 96px; border-radius: 2px; background: var(--line-soft); overflow: hidden; }
+.satbar i { display: block; height: 100%; border-radius: 2px; background: var(--gold); }
+.btccost { margin-top: 4px; font-size: 13px; color: var(--dim); }
+.btcsrc .nw { white-space: nowrap; }
+.btcsrc .tag { margin-left: 8px; vertical-align: 1px; }
+.btcout { margin-top: 14px; border-top: 1px solid var(--line-soft); padding-top: 10px; }
+.btcout h3 { margin: 0 0 2px; font-size: 13.5px; color: var(--dim); font-weight: 600; }
+.btcout .row:first-of-type { border-top: 0; }
+.btctop { padding: 2px 0 12px; }
+.btctop .mid { font-size: 26px; }
+.kv .kvsub { display: block; font-style: normal; font-size: 12px; color: var(--faint); margin-top: 1px; }
+.btcpace { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; padding: 12px 14px; border-radius: 10px; border: 1px solid var(--line); background: var(--card-hi); }
+.btcpace b { font-size: 18px; font-weight: 600; color: var(--text); }
+.btcpace span { font-family: var(--mono); font-size: 14px; color: var(--dim); }
+.btcpace.max, .btcpace.heavy { border-color: #1F6A4E; }
+.btcpace.max b, .btcpace.heavy b { color: var(--up); }
+.btcpace.stop { border-color: #6A2A36; }
+.btcpace.stop b { color: var(--down); }
+.dcain { display: flex; align-items: center; gap: 10px; margin: 14px 0 6px; font-size: 13.5px; color: var(--body); }
+.dcabox { display: inline-flex; align-items: center; gap: 4px; padding: 0 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); font-family: var(--mono); color: var(--dim); }
+.dcabox input { width: 84px; border: 0; background: transparent; color: var(--text); font: inherit; padding: 7px 0; }
+.dcabox input:focus { outline: none; }
+.dcabox:focus-within { border-color: var(--accent); }
+.dcaout { font-size: 13.5px; }
+.btch3 { margin: 18px 0 4px; font-size: 14px; font-weight: 600; color: var(--text); }
+.btccall + .btccall { margin-top: 18px; padding-top: 4px; border-top: 1px solid var(--line-soft); }
+.btccall .osub { margin-top: 6px; }
+.btcinc { margin-top: 6px; align-items: start; }
+.btcinc .btch3:first-child { margin-top: 12px; }
+
 /* the weekly premium goal (app.js goalCard, dueCard, rhythmCard) */
 .goalc .gbig { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; margin: 2px 0 12px; }
 .goalc .gbig b { font-size: 28px; font-weight: 500; }
@@ -1459,3 +1495,66 @@ td.rtoday { background: var(--accent-soft); }
 .orec { margin-top: 10px; font-size: 12.5px; color: var(--dim); }
 .orec summary { cursor: pointer; }
 .orec .kv { font-size: 12px; }
+
+/* Bitcoin tab, one page with the Crystal Ball, in Bitcoin's orange */
+.btcpage { --btc: #F7931A; --btc-soft: rgba(247, 147, 26, 0.07); --btc-line: rgba(247, 147, 26, 0.45); }
+.bthead { align-items: flex-end; gap: 16px; flex-wrap: wrap; }
+.bthead h1 { display: flex; align-items: center; }
+.btcmark { display: inline-grid; place-items: center; width: 30px; height: 30px; margin-right: 10px; border-radius: 50%; background: var(--btc); color: #1E1100; font: 700 18px/1 var(--sans); }
+.bthead-r { display: flex; align-items: flex-end; gap: 16px; margin-left: auto; }
+.bthead-r .cbx .quote { text-align: right; }
+.bthero { display: grid; grid-template-columns: 1.3fr 1fr 1fr 1fr; padding: 0; overflow: hidden; border-top: 2px solid var(--btc); margin-top: 6px; }
+.bthero .bcell { padding: 16px 20px 18px; border-left: 1px solid var(--line-soft); min-width: 0; }
+.bthero .bcell:first-child { border-left: 0; background: var(--btc-soft); }
+.bthero .label { font-size: 12.5px; color: var(--dim); }
+.bthero .bbig { font-family: var(--mono); font-size: 23px; font-weight: 500; margin: 6px 0 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.bthero .me .bbig { font-size: 29px; color: var(--btc); }
+.bthero .bbig small { margin-left: 7px; font-size: 0.45em; color: var(--dim); font-weight: 500; }
+.bthero .bbig.btcgo { font-family: var(--sans); font-weight: 600; }
+.bthero .bbig.btcgo.max, .bthero .bbig.btcgo.heavy { color: var(--btc); }
+.bthero .bbig.btcgo.stop { color: var(--down); }
+.bthero .bsub { font-size: 12.5px; color: var(--dim); line-height: 1.5; }
+.bthero .bcell.warn { background: var(--down-soft); }
+@media (max-width: 1150px) { .bthero { grid-template-columns: 1fr 1fr; } .bthero .bcell:nth-child(3) { border-left: 0; } .bthero .bcell:nth-child(n+3) { border-top: 1px solid var(--line-soft); } }
+@media (max-width: 600px) {
+  .bthero .bcell { padding: 13px 14px 14px; }
+  .bthero .me, .bthero .bcell:last-child { grid-column: 1 / -1; }
+  .bthero .bcell:nth-child(2) { border-left: 0; border-top: 1px solid var(--line-soft); }
+  .bthero .bcell:nth-child(3) { border-left: 1px solid var(--line-soft); }
+  .bthero .bcell:last-child { border-left: 0; }
+  .bthero .bbig { font-size: 20px; }
+  .bthero .me .bbig { font-size: 26px; }
+}
+.btcpage .btcycle { margin-top: 16px; }
+.btcpage .satbar i { background: var(--btc); }
+.btcpage .btestnote { margin: -2px 0 10px; }
+.btcpage .btcpace.max, .btcpage .btcpace.heavy { border-color: var(--btc-line); background: var(--btc-soft); }
+.btcpage .btcpace.max b, .btcpage .btcpace.heavy b { color: var(--btc); }
+.btcpage .dcabox:focus-within { border-color: var(--btc-line); }
+.btwhy { font-size: 13px; margin: 8px 0 0; line-height: 1.5; }
+.btrow { margin-top: 16px; align-items: start; }
+.btmore { margin-top: 10px; border-top: 1px solid var(--line-soft); padding-top: 8px; }
+.btmore > summary { cursor: pointer; font-size: 13px; color: var(--dim); padding: 2px 0; }
+.btmore > summary:hover { color: var(--body); }
+.btmore[open] > summary { margin-bottom: 6px; color: var(--body); }
+.btmore .row:first-of-type { border-top: 0; }
+.btcpage .mstrip.btstrip { margin-bottom: 10px; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+@media (max-width: 600px) { .btcpage .mstrip.btstrip > div { padding: 10px; } .btcpage .mstrip.btstrip b { font-size: 14px; } }
+.btccall .chead { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; margin: 2px 0 6px; }
+.btccall .chead b { font-family: var(--mono); font-size: 15px; }
+.btccall .chead span { font-size: 12.5px; }
+.cleg { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 12px; align-items: center; padding: 7px 0; border-top: 1px solid var(--line-soft); font-size: 13.5px; }
+.cleg > .r { text-align: right; min-width: 74px; }
+.cleg.chdr { padding: 2px 0 4px; border-top: 0; font-size: 11.5px; color: var(--faint); text-transform: uppercase; letter-spacing: 0.04em; }
+.btccall + .btccall { margin-top: 16px; padding-top: 10px; border-top: 1px solid var(--line); }
+.btdeep .stamp { margin-top: 18px; }
+
+/* Your stack (Bitcoin page): day and week live, month and longer daily, with what moved it */
+.btstack .panel-head { align-items: flex-start; }
+.btstack-now { margin-top: 4px; font-size: 13.5px; color: var(--dim); }
+.btstack-now .mono { color: var(--btc); font-size: 15px; }
+.btlegend { margin: 2px 0 6px; font-size: 12.5px; }
+.btmoved { margin-top: 12px; }
+.btcpage .mstrip.btmovedstrip { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
+.pagechk { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 8px 16px; font-size: 13.5px; }
+.pagechk .check { display: flex; align-items: center; gap: 8px; color: var(--body); }

@@ -119,7 +119,12 @@ unless you add `--purge`). Your phone hears when the server shuts down and when 
   doom and euphoria since 2010, with a doom-era value (what it would cost if it fell the way it has in eras of doom)
   and a euphoria target (what it would cost in the next euphoric market). Your holdings are graded in the background.
 - Congress and insiders: the trades members of Congress report and company insiders' open-market trades on every
-  stock, each member's full record against VOO, and a grade for it.
+  stock, each member's full record against VOO, and a grade for it. Congress's trades have a switch (on by default).
+- Bitcoin tab (a switch in Data and settings, off by default): every sat you hold as coins, in spot funds and through
+  bitcoin treasury companies (a company's after its debt and preferred stock), Verified from iShares, Strategy and
+  Twenty One where they publish it, else Calculated; your stack over time, a buying guide, what a whole bitcoin costs
+  each way, option income on your bitcoin holdings, and with Selling options on, a ladder of covered calls on the
+  bitcoin you hold in shares.
 - Crystal Ball (a switch in Data and settings): where Bitcoin is in its four-year cycle, as a crowd of takes (realized
   and terminal price, the power law, the Rainbow chart, the halving clock, mining) with each take's record on past
   cycles, the bottom and top eras they agree on, and one path to the next top.
@@ -130,6 +135,8 @@ unless you add `--purge`). Your phone hears when the server shuts down and when 
 - A button that hides every dollar amount and leaves the percentages, for showing someone your screen.
 - A switch per account (Data and settings, Accounts) that leaves it out of every page as if it did not exist, while it
   keeps syncing in the background.
+- Features (Data and settings): every switch in one place, and a list of pages to take out of the menu if you don't
+  use them.
 
 ## Your data
 

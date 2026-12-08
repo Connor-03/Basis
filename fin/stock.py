@@ -82,6 +82,9 @@ GRADES = [
      'A at +2 or more, B +1, C 0, D -1, F -2 or less. A member trading under $15,000 net either way is left out unless you '
      'follow them. Only graded when there is such a trade.', [2, 1, 0, -1], False),
 ]
+# the same grade with Congress's trades switched off (Data and settings): the insiders alone
+INSIDERS_ONLY = ('Insiders', 'The company\'s own insiders buying shares on the open market in the last 6 months: B. Only graded '
+                 'when they did. Congress\'s trades count too when they are switched on.')
 SMART_DAYS = 180
 POINTS = {'A': 4, 'B': 3, 'C': 2, 'D': 1, 'F': 0}
 
@@ -665,7 +668,7 @@ def analyze(db, sym, ctx):
                        'surprises': summ.get('surprises') or []}
 
     # -- Congress and insiders
-    out['smart'] = smart(db, sym, summ, today, ctx.get('follow') or [], ctx.get('voo'))
+    out['smart'] = smart(db, sym, summ, today, ctx.get('follow') or [], ctx.get('voo'), ctx.get('congress', True))
 
     # -- grades (a stock with no expected profit, or growth of 2% or less, gets an F without a number)
     rev_g = (tr.get('+1y') or {}).get('rev_growth')
@@ -681,6 +684,8 @@ def analyze(db, sym, ctx):
         v = vals.get(key)
         g = 'F' if fails.get(key) else _grade(v, cuts, lower)
         if g:
+            if key == 'smart' and not ctx.get('congress', True):
+                label, rule = INSIDERS_ONLY
             grades.append({'key': key, 'label': label, 'grade': g, 'value': None if fails.get(key) else v, 'rule': rule,
                            'sales': key == 'growth' and g_next is None})
     pts = [POINTS[g['grade']] for g in grades]
@@ -717,10 +722,11 @@ def _relevant(news, sym, summ):
     return out[:8]
 
 
-def smart(db, sym, summ, today, follow, voo=None):
+def smart(db, sym, summ, today, follow, voo=None, with_congress=True):
     """Congress's trades in this stock (fin/congress.py) and its insiders' open-market buying and selling, with the
-    points the grade gives them (None when there is nothing in the last six months)."""
-    trades = congress.for_symbol(db, sym)
+    points the grade gives them (None when there is nothing in the last six months). with_congress False (switched off
+    in Data and settings) leaves the insiders alone."""
+    trades = congress.for_symbol(db, sym) if with_congress else []
     since = (date.fromisoformat(today) - timedelta(days=SMART_DAYS)).isoformat()
     rc = congress.recent(trades, today, SMART_DAYS, follow)
     rows = congress.members(trades, follow)
@@ -746,7 +752,7 @@ def smart(db, sym, summ, today, follow, voo=None):
     return {'points': pts if graded else None, 'recent': {**rc, 'buyer_names': [by_id[k]['name'] for k in rc['buyers'] if k in by_id],
                                                           'seller_names': [by_id[k]['name'] for k in rc['sellers'] if k in by_id],
                                                           'followed_buy': fb, 'followed_sell': fs},
-            'members': rows, 'trades': trades[:300], 'state': congress.state(db),
+            'members': rows, 'trades': trades[:300], 'state': congress.state(db), 'congress': with_congress,
             'insiders': {'rows': ins, 'buys': len(ib), 'buy_value': sum(x['value'] or 0 for x in ib), 'sells': len(isl),
                          'sell_value': sum(x['value'] or 0 for x in isl), 'since': since}}
 

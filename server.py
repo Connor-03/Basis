@@ -22,7 +22,7 @@ sys.path.insert(0, HERE)
 from fin import paths  # noqa: E402
 
 paths.ensure()
-from fin import advice, agent, analytics, bands, briefing, buyback, congress, crystal, dip, doom, estimate, euphoria, goal, imports, intraday, m2, macro, market, moves, options, phone, push, qr, reconcile, region, sellfirst, servermode, snaptrade, stock, sync, tax, theta, update, valuation, warchest, week, wheel  # noqa: E402
+from fin import advice, agent, analytics, bands, bitcoin, briefing, buyback, congress, crystal, dip, doom, estimate, euphoria, goal, imports, intraday, m2, macro, market, moves, options, phone, push, qr, reconcile, region, sellfirst, servermode, snaptrade, stock, sync, tax, theta, update, valuation, warchest, week, wheel  # noqa: E402
 from fin.db import DB  # noqa: E402
 
 DESKTOP = paths.MODE == 'desktop'
@@ -51,7 +51,7 @@ db.x('CREATE TABLE IF NOT EXISTS live_points(ts REAL PRIMARY KEY, value REAL NOT
 if 'loan' not in {r['name'] for r in db.q('PRAGMA table_info(live_points)')}:
     db.x('ALTER TABLE live_points ADD COLUMN loan REAL')     # the margin loan at that moment, for the Assets chart
 ALERT_DEFAULTS = {'monday_menu': True, 'margin': True, 'margin_threshold': 2000, 'big_move_pct': 5.0, 'doom': True, 'called_away': True,
-                  'weekly': True, 'news': True, 'bands': True, 'roll': True, 'computer': True, 'calls_today': True,
+                  'weekly': True, 'news': True, 'bands': True, 'roll': True, 'computer': True, 'btc_calls': True, 'calls_today': True,
                   'open_orders': True, 'open_orders_hour': 22.0}
 STATE = {'started': time.time(), 'data_v': 1, 'quote_v': 0, 'model': None, 'model_key': None, 'model_at': 0, 'menu': None, 'menu_at': 0,
          'sync': {}, 'errors': [], 'seen': time.time()}
@@ -62,6 +62,10 @@ MAX_UPLOAD = 25 * 1024 * 1024
 
 def log(*a):
     print(datetime.now().strftime('%Y-%m-%d %H:%M:%S'), *a, flush=True)
+
+
+# pages anyone can take out of the menu (Data and settings, Features); the rest have a switch of their own or are core
+MENU_PAGES = ('advice', 'market', 'briefing', 'tax', 'assets', 'doom', 'euphoria', 'stock', 'week')
 
 
 def bump():
@@ -108,6 +112,9 @@ def model(force=False, stale_ok=False):
         m['estimate'] = estimate.summary(m)
         m['trades_options'] = bool(db.setting('trades_options', False))
         m['crystal_on'] = bool(db.setting('crystal_on', False))
+        m['bitcoin_on'] = bool(db.setting('bitcoin_on', False))
+        m['congress_on'] = bool(db.setting('congress_on', True))
+        m['menu_hidden'] = [x for x in db.setting('menu_hidden', []) or [] if x in MENU_PAGES]
         m['country'], m['country_how'] = region.country(db)
         m['desktop_alerts'] = push.desktop_on(db)
         m['margin_on'], m['margin_how'] = margin_state(m)
@@ -142,7 +149,11 @@ def menu(force=False):
     syms = set(watch) | {p['symbol'] for p in m['positions'] if p['class'] != 'Crypto' and not p['symbol'].endswith('-USD')}
     built = MENU.build(m, q, prices, rules, back, bands=band_readings(syms, prices), band_test=band_test())
     try:
-        built['plan'] = goal.plan(MENU, built, m, q, rules, m['premium_goal'], prices, calib=goal.calibration(db))
+        btc_on = m.get('bitcoin_on')
+        spot = btc_spot() if btc_on and market.session_now() != 'regular' else None
+        built['plan'] = goal.plan(MENU, built, m, q, rules, m['premium_goal'], prices, calib=goal.calibration(db), spot=spot)
+        if btc_on:
+            btc_ladders(built['plan'])
         goal.remember(db, built['plan'])
         built['plan']['record'] = goal.record(db)
     except Exception as e:
@@ -151,6 +162,40 @@ def menu(force=False):
     if STATE.get('menu_v', 0) == v:                  # not when a buy-back answer came in while the chains were read
         STATE['menu'], STATE['menu_at'] = built, time.time()
     return built
+
+
+def btc_spot():
+    """Spot bitcoin funds at Bitcoin's price now, for orders left overnight (fin/goal.py): {symbol: (price, bitcoin a
+    share)}. Bitcoin trades all night, so this is closer to the open than the fund's last trade. The overnight estimate
+    (fin/estimate.py) when the fund has one, so the orders and the pages use one price."""
+    try:
+        d = bitcoin_state(lite=True)
+    except Exception as e:
+        log('bitcoin spot:', e)
+        return {}
+    btc = d.get('btc')
+    return {r['symbol']: (r['price'] if r.get('est') and r.get('price') else btc * r['bps'], r['bps'])
+            for r in d.get('rows') or () if r['symbol'] in bitcoin.SPOT and r.get('bps') and btc}
+
+
+def btc_ladders(plan):
+    """Bitcoin funds with calls every weekday (IBIT): the Bitcoin tab's ladder of strikes in place of one strike in the
+    calls due today, so the two pages say the same, and the week's pace with it."""
+    try:
+        calls = {c['symbol']: c for c in bitcoin_state().get('calls') or () if c.get('picks') and c.get('daily')}
+    except Exception as e:
+        log('bitcoin ladders:', e)
+        return
+    for row in plan.get('due') or ():
+        c = calls.get(row['symbol'])
+        if not c or c['expiry'] != row['expiry'] or row.get('open'):
+            continue
+        legs = [{'strike': x['strike'], 'n': x['n'], 'premium': x['premium'], 'delta': x.get('delta')} for x in c['picks']]
+        credit = round(sum(x['premium'] * 100 * x['n'] for x in legs), 2)
+        plan['today_credit'] = round(plan['today_credit'] + credit - (row.get('credit') or 0), 2)
+        plan['pace'] = round(plan['pace'] + credit - (row.get('credit') or 0), 2)
+        row.update(ladder=legs, credit=credit, contracts=sum(x['n'] for x in legs))
+    plan['on_pace'] = bool(plan['goal']) and plan['pace'] >= plan['goal']
 
 
 def price_now(sym):
@@ -626,7 +671,8 @@ def stock_ctx(m=None):
             'voo': stock.Series(vd, vc, va, voo_now) if vd else None, 'spx': ([r[0] for r in spx], [r[1] for r in spx]),
             'm2': m2.M2(db), 'positions': {p['symbol']: p for p in m['positions']}, 'index_pe': index_pe,
             'rates': {r['symbol']: r['pct'] for r in mg.get('rows', []) if r.get('pct') is not None},
-            'base_rate': 0.25 * (mg.get('scale') or 1) if mg else None, 'follow': congress.followed(db)}
+            'base_rate': 0.25 * (mg.get('scale') or 1) if mg else None, 'follow': congress.followed(db),
+            'congress': bool(m.get('congress_on', True))}
 
 
 def stock_quote(sym, ctx):
@@ -777,6 +823,8 @@ def congress_member(pid):
 
 
 def congress_lately():
+    if not db.setting('congress_on', True):
+        return {'off': True}
     d = congress.lately(db, date.today().isoformat(), 90, congress.followed(db))
     d['state'] = congress.state(db)
     d['follow'] = congress.followed(db)
@@ -1003,6 +1051,34 @@ def crystal_state():
     return {**d, 'on': True}
 
 
+def bitcoin_state(force=False, lite=False):
+    """The Bitcoin page (fin/bitcoin.py), kept a minute: sats held, the stack, the Crystal Ball's top and bottom in your
+    sats, a buying guide, and covered calls on the bitcoin held in shares. Refresh reads the published figures again.
+    Only while the Bitcoin tab is switched on (setting bitcoin_on)."""
+    if not db.setting('bitcoin_on', False):
+        return {'on': False}
+    hit = STATE.get('bitcoin') or (STATE.get('bitcoin_lite') if lite else None)
+    if hit and not force and time.time() - hit[0] < 60 and hit[1] == STATE['data_v']:
+        return hit[2]
+    m = model()
+    rules = dict(db.setting('option_rules', {}) or {})
+    line = float({**ALERT_DEFAULTS, **(db.setting('alerts', {}) or {})}['margin_threshold'])
+    if force:
+        MENU.cache.clear()
+        bitcoin.forget()
+    d = bitcoin.state(db, sync.YH, m, quotes_now(), crystal_state(), MENU, rules, line, lite=lite)
+    try:
+        bitcoin.record_stack(db, d)                  # a reading of the stack for the page's day and week views
+    except Exception as e:
+        log('stack reading:', e)
+    if lite:
+        STATE['bitcoin_lite'] = (time.time(), STATE['data_v'], d)
+        return d
+    d['btc_calls_alert'] = {**ALERT_DEFAULTS, **(db.setting('alerts', {}) or {})}.get('btc_calls', True)
+    STATE['bitcoin'] = (time.time(), STATE['data_v'], d)
+    return d
+
+
 def start_stock_refresh(m):
     syms = ['VOO'] + [s for s, _ in stock_symbols(m)]
     if STATE.get('stock_running'):
@@ -1116,9 +1192,17 @@ def worker():
                 start_dip_refresh(m)
             # trades Congress reported (Capitol Trades): the full history once (resumed every 10 minutes until it is all
             # in), then new reports every 6 hours
-            if now - STATE.get('congress_at', 0) > (6 * 3600 if congress.state(db)['full'] else 600):
+            if now - STATE.get('congress_at', 0) > (6 * 3600 if congress.state(db)['full'] else 600) and db.setting('congress_on', True):
                 STATE['congress_at'] = now
                 start_congress_refresh()
+            # the Bitcoin page's stack: a reading every few minutes, so its day and week views move as holdings and a
+            # company's bitcoin per share do
+            if now - STATE.get('btcstack_at', 0) > bitcoin.STACK_EVERY and db.setting('bitcoin_on', False):
+                STATE['btcstack_at'] = now
+                try:
+                    bitcoin_state(lite=True)
+                except Exception as e:
+                    log('stack reading:', e)
             # Crystal Ball: once it has been opened, its data every hour (each source only when it is due)
             if now - STATE.get('crystal_at', 0) > 3600 and os.path.exists(os.path.join(CRYSTAL, 'cm.json')) and db.setting('crystal_on', False):
                 STATE['crystal_at'] = now
@@ -1247,6 +1331,24 @@ def alerts(m, session, et):
         if want_menu and mn:
             push.once(db, 'menu:' + week, {'title': f"Options for Friday {mn['expiry'][5:].replace('-', '/')}",
                                             'body': body or 'Nothing passes your rules this week.', 'url': '/options', 'tag': 'menu'}, log=log)
+    # covered calls on a bitcoin fund with calls expiring every weekday (IBIT): each trading morning from 9:45, the
+    # ladder for the day (fin/bitcoin.py calls_alert)
+    if cfg.get('btc_calls', True) and m.get('sells_options') and m.get('bitcoin_on') and minutes >= 9 * 60 + 45 and not sent('btccalls:' + today):
+        try:
+            daily = [c for c in bitcoin_state().get('calls') or () if c.get('daily') and (c.get('expiries') or [''])[0] == today]
+            g = m.get('premium_goal') or {}
+            for c in daily:
+                if c.get('picks'):
+                    note = bitcoin.calls_alert(c)
+                    if night:
+                        note['body'] = 'If last night\u2019s orders filled, those are done. ' + note['body']
+                    if g.get('goal'):
+                        note['body'] += f" This week ${g['so_far']:,.0f} of your ${g['goal']:,.0f} premium goal."
+                    push.once(db, f"btccalls:{today}:{c['symbol']}", note, log=log)
+            if daily or minutes >= 11 * 60:
+                db.x('INSERT OR IGNORE INTO push_sent(key) VALUES(?)', ('btccalls:' + today,))
+        except Exception as e:
+            log('bitcoin call alerts:', e)
     # covered calls due today on each holding's rhythm (fin/goal.py): each trading morning from 9:45, with the week
     # against the premium goal
     if cfg.get('calls_today', True) and m.get('sells_options') and minutes >= 9 * 60 + 45 and not sent('calls:' + today):
@@ -1255,6 +1357,8 @@ def alerts(m, session, et):
             skip = set()
             if cfg['monday_menu']:
                 skip |= {x['symbol'] for x in pl['due'] if x.get('from_menu')}       # already on the Monday menu's alert
+            if cfg.get('btc_calls', True) and m.get('bitcoin_on'):
+                skip |= {c['symbol'] for c in bitcoin_state().get('calls') or () if c.get('daily')}   # their own ladder alert
             note = goal.alert(pl, skip, night=bool(night))
             if note:
                 push.once(db, 'calls:' + today, note, log=log)
@@ -1361,7 +1465,7 @@ def dip_state():
         for r in rows:
             if stock.fetched(db, r['symbol']):
                 buy, sell = stock.smart_note(stock.smart(db, r['symbol'], stock._cached(db, r['symbol'], 'stock')[0] or {},
-                                                         ctx['today'], ctx['follow']))
+                                                         ctx['today'], ctx['follow'], with_congress=ctx['congress']))
                 if buy:
                     r['reasons'].insert(0, buy)
                 if sell:
@@ -1731,7 +1835,7 @@ class H(BaseHTTPRequestHandler):
         if p != '/api/status':
             STATE['seen'] = time.time()                 # the launcher reads this to tell an open window from a closed one
         try:
-            if p == '/' or p in ('/positions', '/income', '/analysis', '/risk', '/options', '/activity', '/settings', '/market', '/doom', '/euphoria', '/assets', '/customize', '/stock', '/crystal', '/tax', '/briefing', '/week', '/trade', '/advice'):
+            if p == '/' or p in ('/positions', '/income', '/analysis', '/risk', '/options', '/activity', '/settings', '/market', '/doom', '/euphoria', '/assets', '/customize', '/stock', '/crystal', '/tax', '/briefing', '/week', '/trade', '/advice', '/bitcoin'):
                 return self._file('index.html')
             if p == '/recover':
                 return self._file('recover.html')
@@ -1775,6 +1879,8 @@ class H(BaseHTTPRequestHandler):
                 return self._send(200, qr.svg(text), 'image/svg+xml', {'Cache-Control': 'private, max-age=3600'})
             if p == '/api/buyback':
                 return self._send(200, buyback_state(model(stale_ok=True)))
+            if p == '/api/btc-stack':
+                return self._send(200, {'points': bitcoin.stack_points(db, float(qs.get('since') or 0))})
             if p == '/api/briefing':
                 return self._send(200, briefing_state((qs.get('s') or '').upper()[:20] or None))
             if p == '/api/week-peek':
@@ -1857,6 +1963,9 @@ class H(BaseHTTPRequestHandler):
                 return self._send(200, stock_state(qs.get('s')))
             if p == '/api/crystal':
                 return self._send(200, crystal_state())
+            if p == '/api/bitcoin':
+                qs = (self.path.split('?', 1) + [''])[1]
+                return self._send(200, bitcoin_state(force='refresh=1' in qs, lite='lite=1' in qs))
             if p == '/api/stocks':
                 return self._send(200, stocks_state())
             if p == '/api/congress':
@@ -2347,7 +2456,7 @@ def post_action(p, b):
         return {'sent': n}
     if p == '/api/alerts':
         cur = {**ALERT_DEFAULTS, **(db.setting('alerts', {}) or {})}
-        for k in ('monday_menu', 'margin', 'called_away', 'weekly', 'news', 'bands', 'roll', 'computer', 'calls_today', 'open_orders'):
+        for k in ('monday_menu', 'margin', 'called_away', 'weekly', 'news', 'bands', 'roll', 'computer', 'btc_calls', 'calls_today', 'open_orders'):
             if k in b:
                 cur[k] = bool(b[k])
         for k in ('margin_threshold', 'big_move_pct'):
@@ -2582,6 +2691,26 @@ def post_action(p, b):
         if on and not os.environ.get('BASIS_TEST'):
             start_crystal_refresh()
         return {'on': on}
+    if p == '/api/bitcoin-on':
+        on = bool(b.get('on'))
+        db.set_setting('bitcoin_on', on)
+        db.log('Bitcoin tab turned ' + ('on' if on else 'off'))
+        STATE['bitcoin'] = STATE['bitcoin_lite'] = None
+        bump()
+        return {'on': on}
+    if p == '/api/congress-on':
+        on = bool(b.get('on'))
+        db.set_setting('congress_on', on)
+        db.log('Congress trades turned ' + ('on' if on else 'off'))
+        STATE['stocks'] = STATE['dip'] = None
+        STATE['congress_at'] = 0                      # on again: catch up with the trades reported meanwhile
+        bump()
+        return {'on': on}
+    if p == '/api/menu-pages':
+        hide = [x for x in b.get('hidden') or [] if x in MENU_PAGES]
+        db.set_setting('menu_hidden', hide)
+        bump()
+        return {'hidden': hide}
     if p == '/api/trades-options':
         on = bool(b.get('on'))
         db.set_setting('trades_options', on)
