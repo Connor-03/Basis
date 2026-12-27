@@ -58,14 +58,19 @@ def read(data):
         raise ValueError('not a Robinhood activity export (header: ' + ', '.join(header[:9]) + ')')
     rows, seen = [], {}
     for rec in rd:
-        if len(rec) < 9 or not any(c.strip() for c in rec[:9]):
-            continue                                  # blank lines and the closing disclaimer row
-        if not mdy(rec[0]):
+        if not any(c.strip() for c in rec[:9]):
             continue
+        if not mdy(rec[0]):
+            if not any(c.strip() for c in rec[5:9]) and not rec[0].strip()[:1].isdigit():
+                continue                              # closing disclaimer
+            raise ValueError(f'Invalid activity date on line {rd.line_num}.')
+        if len(rec) < 9 or any(c.strip() for c in rec[9:]):
+            raise ValueError(f'Check the columns on line {rd.line_num}.')
         r = dict(zip(FIELDS, (c.strip() for c in rec[:9])))
         fp = hashlib.sha1('\x1f'.join(r[f] for f in FIELDS).encode()).hexdigest()
         seen[fp] = seen.get(fp, 0) + 1
         r['fp'], r['occ'] = fp, seen[fp]
+        r['_line'] = rd.line_num
         rows.append(r)
     return rows
 
@@ -89,6 +94,8 @@ def normalize(r):
     removed = qty_raw.upper().endswith('S')       # SPR / OCA rows: "100S" = shares or contracts taken away
 
     if code in ('Buy', 'Sell'):
+        if not ev['qty'] or money(r.get('Amount')) is None:
+            raise ValueError('A buy or sale needs a quantity and an amount.')
         ev['kind'] = 'trade'
         ev['side'] = 'buy' if code == 'Buy' else 'sell'
         cusip = re.search(r'CUSIP: (\w+)', desc)
@@ -102,8 +109,7 @@ def normalize(r):
     if code in ('BTO', 'STO', 'BTC', 'STC', 'OEXP', 'OASGN', 'OEXCS', 'OCA'):
         opt = parse_option(first)
         if not opt:
-            ev['note'] = 'option row without a readable contract'
-            return ev
+            raise ValueError('Cannot read the option contract. Check the symbol, expiry, type and strike.')
         ev['option'] = opt
         if code == 'OCA':
             ev['kind'] = 'option_ca'

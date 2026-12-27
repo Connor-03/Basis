@@ -10,12 +10,13 @@ import re
 from bisect import bisect_left, bisect_right
 from collections import defaultdict
 from datetime import date, datetime, timedelta
+from functools import lru_cache
 
-from . import fx, snaptrade
+from . import fx, market, snaptrade
 from .m2 import M2
-from .engine import Replay
-from .imports import account_events
-from .wheel import sells_options
+from .engine import Replay, closes
+from .util import SHELTERED
+from .imports import account_events, crypto_sources
 
 BENCH = ['VOO', 'QQQM']
 EXTRA = ['^IRX', 'BTC-USD']
@@ -54,6 +55,7 @@ class Prices:
         for r in db.q('SELECT symbol, d, ratio FROM splits ORDER BY d'):
             self.splits[r['symbol']].append((r['d'], r['ratio']))
         self.trade_px = defaultdict(list)
+        self.statement_px = defaultdict(list)
         self.split_list = {k: list(v) for k, v in self.splits.items()}
         self.live, self.live_day = {}, None
 
@@ -78,8 +80,27 @@ class Prices:
         for e in events:
             if e.get('kind') == 'trade' and e.get('price'):
                 self.trade_px[e['symbol']].append((e['date'], e['price']))
-        for s in self.trade_px:
-            self.trade_px[s].sort()
+            elif e.get('sub') == 'snapshot' and e.get('symbol') and e.get('price') is not None:
+                self.statement_px[e['symbol']].append((e['date'], e['price']))
+        for series in (self.trade_px, self.statement_px):
+            for rows in series.values():
+                rows.sort()
+
+    def statement(self, s, d):
+        # Use only when there is no market close, live quote or more recent fill.
+        rows = self.statement_px.get(s)
+        if not rows or rows[0][0] > d or (self.live_day and d >= self.live_day and s in self.live):
+            return None
+        bars = self.bars.get(s)
+        if bars and bars[0] and bars[0][0] <= d:
+            return None
+        day, price = rows[bisect_right(rows, (d, math.inf)) - 1]
+        trades = self.trade_px.get(s)
+        if trades:
+            i = bisect_right(trades, (d, math.inf)) - 1
+            if i >= 0 and trades[i][0] >= day:
+                return None
+        return day, price * self._factor(s, d) / self._factor(s, day)
 
     def _factor(self, s, d):
         f = 1.0
@@ -96,6 +117,11 @@ class Prices:
             i = bisect_right(b[0], d) - 1
             if i >= 0:
                 return b[1][i] * self._factor(s, d)
+        if s.endswith('=X'):
+            return None                      # never convert earlier cash at a later rate
+        fallback = self.statement(s, d)
+        if fallback:
+            return fallback[1]
         t = self.trade_px.get(s)
         if t:
             i = bisect_right([x[0] for x in t], d) - 1
@@ -106,6 +132,9 @@ class Prices:
 
     def on(self, s, d):
         """The price on d, or None when the symbol had no price yet by then (listed later)."""
+        fallback = self.statement(s, d)
+        if fallback:
+            return fallback[1]
         b = self.bars.get(s)
         if b and b[0]:
             return self.px(s, d) if b[0][0] <= d else None
@@ -127,15 +156,52 @@ class Prices:
         return [d for d in b[0][max(i, 0):] if start <= d <= end]
 
     def returns(self, s, start):
+        """Daily returns by date. A move across a missed session is not one day's return, so it is left out."""
         b = self.bars.get(s)
         if not b:
             return {}
-        out, prev = {}, None
+        out, prev, last = {}, None, None
         for d, a in zip(b[0], b[2]):
-            if d >= start and prev:
+            if d >= start and prev and not skipped(last, d):
                 out[d] = a / prev - 1
-            prev = a
+            prev, last = a, d
         return out
+
+
+# ---- gaps in the prices (fin/advice.py uses these too) --------------------------------------------------------------
+@lru_cache(maxsize=30000)
+def skipped(a, b):
+    """Whether a trading session lies between two dates, so the move from one to the other is not one day's."""
+    a, b = date.fromisoformat(a), date.fromisoformat(b)
+    return any(market.trading_day(a + timedelta(days=i)) for i in range(1, (b - a).days))
+
+
+def gap_returns(px, dates):
+    """(moves, daily). moves[i] is the move into day i since the last price there was, None on a day without one: a
+    missing price is not a 0% day, and the next one carries the whole move. daily[i] says it is one session's move, the
+    only kind that counts in volatility, Sharpe, Sortino, beta, and best and worst days."""
+    moves, daily, last = [None] * len(px), [False] * len(px), None
+    for i, v in enumerate(px):
+        if not v:
+            continue
+        if last is not None:
+            moves[i] = v / px[last] - 1
+            daily[i] = last == i - 1 and market.trading_day(date.fromisoformat(dates[i])) and not skipped(dates[last], dates[i])
+        last = i
+    return moves, daily
+
+
+def gap_money(px, flow, i0, i1):
+    """Whether money moved on a day without a price between i0 and i1: what it bought is unknown, so the comparison
+    is incomplete. Money that came in on the last day has earned nothing yet either way."""
+    return not px[i0] or any(not px[i] and abs(flow[i] or 0.0) > 0.005 for i in range(i0 + 1, i1))
+
+
+def beta_of(pairs):
+    """Beta of the first of each pair of daily returns against the second."""
+    mx, my = _mean([p[1] for p in pairs]), _mean([p[0] for p in pairs])
+    var = sum((p[1] - mx) ** 2 for p in pairs)
+    return sum((p[0] - my) * (p[1] - mx) for p in pairs) / var if var else None
 
 
 # ---- helpers -------------------------------------------------------------------------------------------------------
@@ -262,31 +328,50 @@ def build(db, quotes, today=None, pending=True, hidden=False):
     """The whole model. pending=False leaves out the share counts the broker shows that the activity rows do not
     explain yet (_pending): the first matching with a broker compares against the rows alone. Accounts turned off in
     Settings are left out as if they did not exist; hidden=True keeps them (matching with the broker needs every one)."""
-    today = today or date.today().isoformat()
+    today = today or market.today().isoformat()
     accounts = db.q('SELECT * FROM accounts' + ('' if hidden else ' WHERE NOT hidden') + ' ORDER BY sort, id')
     for a in accounts:
-        a['_balances'] = db.q('SELECT d, kind, value, note FROM balances WHERE account_id=? ORDER BY d', (a['id'],))
+        a['_balances'] = db.q('SELECT d, kind, value, note FROM balances WHERE account_id=? AND d<=? ORDER BY d, id', (a['id'], today))
         sa = db.q('SELECT meta FROM snap_accounts WHERE account_id=?', (a['id'],))
         a['_linked'] = bool(sa)
-        nets = [json.loads(x['meta'] or '{}').get('net_value') or {} for x in sa]
-        a['_broker_value'] = fx.in_dollars([(n.get('amount') or 0, fx.code(n.get('currency'))) for n in nets],
-                                           {fx.code(n.get('currency')): fx.rate_now(db, fx.code(n.get('currency'))) for n in nets})[0] or None
-        # the broker's own cash and buying power from the last sync (what can secure a cash-secured put)
-        snap = db.one('SELECT at, balances FROM snap_snapshots WHERE account_id=? ORDER BY id DESC LIMIT 1', (a['id'],)) if sa else None
+        nets = [json.loads(x['meta'] or '{}').get('net_value') for x in sa]
+
+        def dollars(values):
+            pairs = [(v, c) for v, c in values if v is not None]
+            rates = {c: fx.rate_now(db, c) for c in {c for _, c in pairs}}
+            total, missing = fx.in_dollars(pairs, rates)
+            return total if pairs and not missing else None
+
+        a['_broker_value'] = dollars(fx.money(n) for n in nets)
+        snap = snaptrade.latest_snapshot(db, a['id']) if sa else None
         bal = json.loads((snap or {}).get('balances') or '[]')
-        rates = {fx.code(b.get('currency')): fx.rate_now(db, fx.code(b.get('currency'))) for b in bal}
-        a['_snapbal'] = {'at': snap['at'], 'cash': fx.in_dollars([(b.get('cash') or 0, fx.code(b.get('currency'))) for b in bal], rates)[0],
-                         'buying_power': fx.in_dollars([(b.get('buying_power') or 0, fx.code(b.get('currency'))) for b in bal], rates)[0]
-                         if any(b.get('buying_power') is not None for b in bal) else None} if bal else None
+        a['_snapbal'] = {'at': snap['at'], **{
+            k: dollars(fx.money(b.get(k), b.get('currency')) for b in bal)
+            for k in ('cash', 'buying_power')}} if bal else None
     profiles = {r['symbol']: json.loads(r['profile']) for r in db.q('SELECT symbol, profile FROM symbols WHERE profile IS NOT NULL')}
-    maint_over = db.setting('maintenance', {}) or {}
+    maint_over = db.setting('maintenance_by_account', {}) or {}
     groups = type_groups(db)
     margin_rates = db.setting('margin_rates', {}) or {}
 
-    per = []
+    per, notes = [], []
+    funding = crypto_sources(db)
+    questions = db.setting('rename_questions', []) or []
+    active_questions = []
+    for a in db.q('SELECT id, name FROM accounts'):
+        if snaptrade.has_positions(db, a['id']) and snaptrade.has_broker_history(db, a['id']):
+            notes.append(f"{a['name']} (account {a['id']}) has positions statements and broker history. "
+                         "Shares may be counted twice. Review the imports in Settings before relying on totals.")
     all_syms = set(BENCH + EXTRA)
     for a in accounts:
+        all_syms.update(r['symbol'] for r in db.q('SELECT symbol FROM opening WHERE account_id=?', (a['id'],)))
         evs, basis_snap = account_events(db, a['id'])
+        if a['id'] in funding and funding[a['id']] is None and any(e['kind'] == 'trade' and e['date'] <= today for e in evs):
+            notes.append(f"{a['name']} (account {a['id']}) has no selected Robinhood funding account. "
+                         "No transfer was inferred. Check the taxable accounts in Settings.")
+        evs = [e for e in evs if e['date'] <= today]
+        for e in evs:
+            if e.get('code') == 'INVALID':
+                notes.append(f"{a['name']} (account {a['id']}), {e['date']}, import {e['import_id']}. {e['desc']}")
         all_syms |= {e['symbol'] for e in evs if e.get('symbol') and e['kind'] in ('trade', 'transfer_sec', 'split', 'split_units')}
         all_syms |= {e['option']['underlying'] for e in evs if e.get('option')}
         per.append((a, evs, basis_snap))
@@ -295,9 +380,36 @@ def build(db, quotes, today=None, pending=True, hidden=False):
     curs = {e['currency'] for _, evs, _ in per for e in evs if e.get('currency')}
     all_syms |= {fx.pair(c) for c in curs}
     prices = Prices(db, all_syms)
-    for _, evs, _ in per:
+    for a, evs, _ in per:
         _in_dollars(evs, prices)
+        for e in evs:
+            if e.get('sub') == 'return_of_capital' and not e.get('ex_date'):
+                ex = db.tuples('SELECT DISTINCT ex FROM divs WHERE symbol=? AND pay=? AND ex<=?',
+                               (e['symbol'], e.get('pay_date') or e['date'], e['date']))
+                if len(ex) == 1:
+                    e['ex_date'] = ex[0][0]
+        for pair, day in sorted({(e['missing_fx'], e['date']) for e in evs if e.get('missing_fx')}):
+            notes.append(f"{a['name']} (account {a['id']}) has no {pair} rate for {day}. "
+                         "Amounts needing that rate are excluded from dollar totals.")
         prices.add_trade_prices(evs)
+        evs[:] = [e for e in evs if e['kind'] != 'snapshot_price']
+    # Future split announcements must not change current share counts.
+    for sym, rows in prices.splits.items():
+        prices.split_list[sym] = prices.splits[sym] = [(d, r) for d, r in rows if d <= today]
+    # A missing refresh can leave an old trade in the cache even after a newer
+    # daily close has arrived. Do not let it override the close on a rebuild.
+    quotes = dict(quotes)
+    for sym, q in quotes.items():
+        bars = prices.bars.get(sym)
+        at = live_price(q, est=False)['at'] or q.get('fetched_at')
+        if not bars or not at:
+            continue
+        i = bisect_right(bars[0], today) - 1
+        if i >= 0 and bars[0][i] > market.eastern(at).date().isoformat():
+            quotes[sym] = {**q, 'regularMarketPrice': bars[1][i] * prices._factor(sym, bars[0][i]),
+                           'regularMarketPreviousClose': None, 'regularMarketChangePercent': None,
+                           'preMarketPrice': None, 'postMarketPrice': None, 'est': None,
+                           'stale': True, 'price_date': bars[0][i]}
     prices.set_live({sym: live_price(q)['live'] for sym, q in quotes.items()}, today)
 
     # pass 1: replay each account, then add the share counts the broker shows now that the activity rows lack
@@ -306,9 +418,21 @@ def build(db, quotes, today=None, pending=True, hidden=False):
         basis = dict(basis_snap)
         for b in db.q('SELECT symbol, d, cost FROM basis WHERE account_id=?', (a['id'],)):
             basis[(b['symbol'], b['d'])] = b['cost']
-        opening = db.q('SELECT symbol, qty, cost, as_of AS date FROM opening WHERE account_id=?', (a['id'],))
+        opening = db.q('SELECT symbol, qty, cost, as_of AS date FROM opening WHERE account_id=? '
+                       'AND (as_of IS NULL OR as_of<=?)', (a['id'], today))
         rp = _replay_reconciled(db, a, evs, opening, basis, prices, quotes, today)
-        pend, pbasis = _pending(db, a, rp, prices, quotes, today) if pending else ([], {})
+        unresolved = set()
+        for q in questions:
+            if q['account_id'] == a['id'] and a['_linked'] and rp.held(q['old']) > 0:
+                reported, _ = snaptrade.broker_positions(db, a['id'])
+                if reported is not None and (q['old'] in reported or q['new'] not in reported
+                                             or reported[q['new']]['qty'] <= rp.held(q['new']) + 1e-6):
+                    continue
+                active_questions.append(q)
+                unresolved.update((q['old'], q['new']))
+                notes.append(f"{a['name']} (account {a['id']}). Did {q['old']} become {q['new']}? "
+                             "Check the broker statement. Neither symbol has been adjusted for this difference.")
+        pend, pbasis = _pending(db, a, rp, prices, quotes, today, unresolved) if pending else ([], {})
         if pend:
             prices.load(db, {e['symbol'] for e in pend})       # their price history too, for charts and correlations
             evs = evs + pend
@@ -318,19 +442,20 @@ def build(db, quotes, today=None, pending=True, hidden=False):
         ctx.append({'a': a, 'evs': evs, 'basis': basis, 'opening': opening, 'rp': rp, 'pending': pend})
     # pass 2: transfers between your own accounts (logged under Moves): carry lots across, count what is in transit
     transit, transit_hist = _transfers(db, ctx, prices, quotes, today)
-    for c in ctx:
-        if c.pop('redo', False):
-            c['rp'] = _replay_reconciled(db, c['a'], c['evs'], c['opening'], c['basis'], prices, quotes, today)
 
     out_accounts, hist_by_acct = [], []
     combined = {}
     first_date = None
     for c in ctx:
         a, evs, opening, rp = c['a'], c['evs'], c['opening'], c['rp']
-        acct = _account_now(a, rp, evs, prices, quotes, profiles, maint_over, today, opening, margin_rates)
-        acct['pending'] = [{'symbol': e['symbol'], 'qty': e['qty']} for e in c['pending']]
+        acct = _account_now(a, rp, evs, prices, quotes, profiles, maint_over.get(str(a['id']), {}),
+                            today, opening, margin_rates)
+        acct['pending'] = [{'symbol': e['symbol'], 'qty': e['qty']} for e in c['pending'] if e['kind'] == 'transfer_sec']
+        acct['pending_options'] = [{'key': e['option']['key'], 'qty': e['qty'] * (1 if e['side'] == 'buy' else -1)}
+                                   for e in c['pending'] if e['kind'] in ('option_trade', 'option_close')]
         out_accounts.append(acct)
         h = _history(a, rp, evs, prices, opening, today, acct)
+        h['account_id'] = a['id']
         hist_by_acct.append(h)
         # an account that reads zero after having money in it (moved out or closed) drops off the dashboard
         if h['value'] and abs(acct['equity']) < 1 and not acct['positions'] and not acct['options'] and \
@@ -347,7 +472,9 @@ def build(db, quotes, today=None, pending=True, hidden=False):
                                           'price': pos['price'], 'change_pct': pos['change_pct'], 'sector': pos['sector'],
                                           'income': 0.0, 'income_ttm': 0.0, 'first': pos['first'], 'lots': [],
                                           'earnings': pos.get('earnings'), 'ext_pct': pos['ext_pct'], 'last_trade': pos['last_trade'],
-                                          'est': pos['est'], 'est_move': 0.0})
+                                          'est': pos['est'], 'est_move': 0.0, 'stale': pos['stale'],
+                                          'quote_at': pos['quote_at'], 'price_date': pos['price_date'],
+                                          'price_source': pos.get('price_source')})
             c['qty'] += pos['qty']
             c['value'] += pos['value'] or 0
             c['day_change'] += pos['day_change'] or 0
@@ -355,17 +482,21 @@ def build(db, quotes, today=None, pending=True, hidden=False):
             if pos['cost'] is None:
                 c['cost_complete'] = False
             c['cost'] += pos['cost_known'] or 0
-            c['accounts'].append({'account': a['name'], 'id': a['id'], 'qty': pos['qty'], 'value': pos['value']})
-            c['lots'].extend({**l, 'account': a['name']} for l in pos['lots'])
+            c['accounts'].append({'account': a['name'], 'id': a['id'], 'qty': pos['qty'], 'value': pos['value'],
+                                  'avg_cost': pos['cost'] / pos['qty'] if pos['cost'] is not None and pos['qty'] else None})
+            c['lots'].extend({**l, 'account': a['name'], 'account_id': a['id']} for l in pos['lots'])
             c['first'] = min(filter(None, [c['first'], pos['first']]), default=None)
 
     # manual assets (crypto held elsewhere, cash, anything else)
+    unpriced = {s for s, p in combined.items() if p['qty'] and p['price'] is None}
     manual_rows, manual_total = [], 0.0
     for m in manual:
         v = m['value']
         q = quotes.get(m['symbol']) if m.get('symbol') else None
         if m.get('symbol') and m.get('qty') is not None:
             p = (q or {}).get('regularMarketPrice') or prices.px(m['symbol'], today)
+            if p is None and m['qty']:
+                unpriced.add(m['symbol'])
             v = (p or 0) * m['qty']
         v = v or 0
         sign = -1 if m['liability'] else 1
@@ -373,11 +504,20 @@ def build(db, quotes, today=None, pending=True, hidden=False):
         manual_rows.append({**m, 'value_now': v, 'price': (q or {}).get('regularMarketPrice'),
                             'change_pct': (q or {}).get('regularMarketChangePercent')})
 
+    if unpriced:
+        notes.append("Totals are incomplete. No price for " + ', '.join(sorted(unpriced)) + ".")
+    for sym, pos in sorted(combined.items()):
+        if pos.get('price_source') == 'statement':
+            notes.append(f"{sym} uses the statement price from {pos['price_date']}. No market quote is available.")
     if transit_hist:
         hist_by_acct.append(transit_hist)
     hist = _combine(hist_by_acct, prices)
     btc_syms = {sym for sym, c in combined.items() if c['type'] == BITCOIN} | BTC_KNOWN | {sym for sym, g in groups.items() if g == BITCOIN}
-    btc_held = _held_by_day(hist['dates'], hist_by_acct, prices, lambda sym: sym in btc_syms or sym.startswith('BTC-'))
+    is_btc = lambda sym: sym in btc_syms or sym.startswith('BTC-')
+    btc_held = _held_by_day(hist['dates'], hist_by_acct, prices, is_btc)
+    btc_opts = _opts_by_day(hist['dates'], hist_by_acct, prices, is_btc)
+    btc_deals = _coin_deals([c['rp'] for c in ctx], [a['name'] for a in out_accounts], is_btc, prices, hist['dates'],
+                           [a['id'] for a in out_accounts])
     glory = _glory(hist, hist_by_acct, prices)
     if glory:
         hist['glory'], hist['glory_effect'] = glory['line'], glory['effect']
@@ -387,7 +527,7 @@ def build(db, quotes, today=None, pending=True, hidden=False):
     invested = sum(p['value'] for p in positions)
     for p in positions:
         p['weight'] = p['value'] / invested if invested else 0
-        p['gain'] = p['value'] - p['cost'] if p['cost_complete'] else None
+        p['gain'] = p['value'] - p['cost'] if p['cost_complete'] and p['price'] is not None else None
         p['gain_pct'] = p['gain'] / p['cost'] if p['gain'] is not None and p['cost'] else None
         p['avg_cost'] = p['cost'] / p['qty'] if p['cost_complete'] and p['qty'] else None
     # distance from the all-time high, at the live price; a high made today (or after hours) counts at once
@@ -404,8 +544,8 @@ def build(db, quotes, today=None, pending=True, hidden=False):
             if cand and cand > high:
                 high, d = cand, today
         p['ath'], p['ath_date'], p['from_ath'] = high, d, p['price'] / high - 1
-    selling, selling_set = sells_options(db, out_accounts, today)
-    income = _income(db, out_accounts, positions, today, selling)
+    selling = db.setting('sells_options')                    # the owner's switch: off until it is turned on
+    income = _income(db, out_accounts, positions, today, bool(selling), ctx)
     for p in positions:
         inc = income['by_symbol'].get(p['symbol']) or {}
         p['income'] = inc.get('annual') or 0
@@ -442,11 +582,11 @@ def build(db, quotes, today=None, pending=True, hidden=False):
     m_eq = sum(mg['equity'] for mg in margin)
     m_debt = sum(mg['debt'] for mg in margin)
     if margin and m_eq > 0:
-        tax = [(x, a) for x, a in zip(out_accounts, accounts) if a['kind'] not in ('roth', 'ira', 'retirement', '401k')]
+        tax = [(x, a) for x, a in zip(out_accounts, accounts) if a['kind'] not in SHELTERED]
         t_eq = sum(x['equity'] for x, _ in tax)
         t_debt = sum(max(-x['cash'], 0.0) for x, _ in tax)
         lev = {'margin': (m_eq + m_debt) / m_eq, 'equity': m_eq, 'debt': m_debt, 'held': m_eq + m_debt,
-               'accounts': [mg['account'] for mg in margin],
+               'accounts': [mg['account'] for mg in margin], 'account_ids': [mg['account_id'] for mg in margin],
                'taxable': (t_eq + t_debt) / t_eq if t_eq > 0 else None, 'taxable_equity': t_eq}
 
     transit_value = sum(t['value'] for t in transit)
@@ -454,8 +594,8 @@ def build(db, quotes, today=None, pending=True, hidden=False):
     net_worth = total_accounts + manual_total
     loan_now = sum(max(-acct['cash'], 0.0) for acct in out_accounts)
     day_change = sum(acct['day_change'] for acct in out_accounts) + sum(
-        (m['value_now'] * (m['change_pct'] or 0) / (100 + (m['change_pct'] or 0))) for m in manual_rows
-        if m.get('change_pct') is not None and not m['liability'])
+        (-1 if m['liability'] else 1) * m['value_now'] * m['change_pct'] / (100 + m['change_pct'])
+        for m in manual_rows if m.get('change_pct') not in (None, -100))
     costs = _costs(out_accounts, today)
     ext_move = sum(acct.get('ext_change') or 0 for acct in out_accounts)
     ext_at = max((acct.get('ext_at') or 0 for acct in out_accounts), default=0)
@@ -472,21 +612,23 @@ def build(db, quotes, today=None, pending=True, hidden=False):
         'as_of': datetime.now().isoformat(timespec='seconds'), 'today': today,
         'net_worth': net_worth, 'day_change': day_change, 'accounts_total': total_accounts,
         'assets': net_worth + loan_now, 'loan': loan_now,
-        'glory': _glory_summary(glory, positions, prices, hist, today),
+        'glory': _glory_summary(glory, positions, prices, hist, today,
+                                [o for a in out_accounts for o in a.get('options') or () if o['qty'] > 0 and o['status'] == 'open']),
         'm2': m2.info(), 'leverage': lev,
         'type_auto': sorted(({'symbol': p['symbol'], 'group': g, 'why': w} for p in positions
                              for g, w in [auto_group(p['symbol'], p['class'], p['name'], profiles.get(p['symbol']))]
                              if g and w != 'coin'), key=lambda r: r['symbol']),
-        'manual_total': manual_total, 'invested': invested,
+        'manual_total': manual_total, 'invested': invested, 'unpriced': sorted(unpriced), 'notes': notes,
+        'rename_questions': active_questions, 'symbol_aliases': db.setting('symbol_aliases', {}) or {},
         'accounts': [{k: v for k, v in acct.items() if k not in ('positions', 'replay')} for acct in out_accounts],
         'positions': positions, 'manual': manual_rows, 'history': hist, 'performance': perf, 'income': income,
         'diversification': divers, 'margin': margin, 'grades': grades, 'grade_rules': GRADE_RULES,
-        'sells_options': selling, 'sells_options_set': selling_set,
+        'sells_options': bool(selling), 'sells_options_set': selling is not None,
         'gaps': gaps, 'options': options, 'costs': costs, 'share_counts': shares, 'extended': extended, 'estimated': estimated, 'transit': transit,
         'symbols_needed': sorted(s for s in all_syms if s),
         'opening_count': sum(len(db.q('SELECT id FROM opening WHERE account_id=?', (a['id'],))) for a in accounts),
         'hidden_accounts': [] if hidden else db.q('SELECT id, name FROM accounts WHERE hidden ORDER BY sort, id'),
-        'btc_held': btc_held,
+        'btc_held': btc_held, 'btc_deals': btc_deals, 'btc_opts': btc_opts,
     }
 
 
@@ -495,7 +637,7 @@ def _replay_reconciled(db, a, evs, opening, basis, prices, quotes, today):
     and Spending, so money can leave without a row; each confirmed balance adds the difference as an outside transfer
     on that date (it is a flow, so it never counts as a gain or loss)."""
     extra = []
-    for b in db.q('SELECT * FROM balances WHERE account_id=? ORDER BY d, id', (a['id'],)):
+    for b in db_balances(a):
         rp = Replay(a['name'], opening, 0.0, basis, prices.px).run(evs + extra, prices.split_list)
         snap = None
         for s in rp.snapshots:
@@ -522,14 +664,14 @@ def _replay_reconciled(db, a, evs, opening, basis, prices, quotes, today):
     return Replay(a['name'], opening, 0.0, basis, prices.px).run(evs + extra, prices.split_list)
 
 
-def _pending(db, a, rp, prices, quotes, today):
+def _pending(db, a, rp, prices, quotes, today, unresolved=()):
     """Share counts the broker shows now that the activity rows (a day late through SnapTrade) do not have yet: today's
     trades, transfers and crypto deposits. Added as shares moved in or out today, so values, the margin estimate and
     the holdings are right the same hour (the broker's cash is already current); the rows replace them once they land.
     Left out: a split the broker has not applied yet, dust under $1, and a broker list that looks incomplete."""
     if not a.get('_linked'):
         return [], {}
-    snap = db.one('SELECT at FROM snap_snapshots WHERE account_id=? ORDER BY id DESC LIMIT 1', (a['id'],))
+    snap = snaptrade.latest_snapshot(db, a['id'])
     if not snap or (datetime.now() - datetime.fromisoformat(snap['at'])).total_seconds() > 12 * 3600:
         return [], {}
     theirs, _ = snaptrade.broker_positions(db, a['id'])
@@ -540,6 +682,8 @@ def _pending(db, a, rp, prices, quotes, today):
     cutoff = (date.fromisoformat(today) - timedelta(days=14)).isoformat()
     rows = []
     for sym in sorted(set(ours) | set(theirs)):
+        if sym in unresolved:
+            continue
         oq, tq = ours.get(sym, 0.0), (theirs.get(sym) or {}).get('qty') or 0.0
         diff = tq - oq
         if abs(diff) <= 1e-6:
@@ -555,11 +699,10 @@ def _pending(db, a, rp, prices, quotes, today):
     gone = [r for r in rows if r[1] < 0]
     if len(gone) > max(5, 0.3 * len(ours)):
         # many holdings missing at once: trust it only when the broker says the account is empty (moved out or closed)
-        meta = db.one('SELECT meta FROM snap_accounts WHERE account_id=?', (a['id'],))
-        net = ((json.loads((meta or {}).get('meta') or '{}').get('net_value') or {}).get('amount'))
+        net = a.get('_broker_value')
         long_value = sum(q * (prices.px(s, today) or 0) for s, q in ours.items())
-        if theirs or (net is not None and net > max(50.0, 0.2 * long_value)):
-            return [], {}
+        if theirs or net is None or net > max(50.0, 0.2 * long_value):
+            return _pending_options(db, a, rp, today), {}
     evs, basis = [], {}
     for sym, diff, oq, avg in rows:
         evs.append({'date': today, 'settle': today, 'code': 'PENDING', 'symbol': sym, 'qty': diff, 'price': None,
@@ -567,7 +710,66 @@ def _pending(db, a, rp, prices, quotes, today):
                     'desc': "From the broker's positions; the activity row arrives about a day later"})
         if diff > 0 and oq <= 1e-9 and avg:
             basis[(sym, today)] = avg * diff
-    return evs, basis
+    return evs + _pending_options(db, a, rp, today), basis
+
+
+def _pending_options(db, a, rp, today):
+    """Reflect unreported opens at the broker's cost. With confirmed cash, remove closed contracts
+    from the FIFO lots without realizing a result until the broker supplies the actual fill."""
+    theirs = snaptrade.broker_options(db, a['id'])
+    if theirs is None:
+        return []
+    ours = {}
+    for o in rp.open_options():
+        if o['expiry'] >= today:
+            ours[(o['underlying'], o['expiry'], o['right'], o['strike'])] = o
+    loading = a.get('_linked') and snaptrade.still_loading(db, a['id'])
+    mine = {(t['option']['underlying'], t['option']['expiry'], t['option']['right'], t['option']['strike']): t
+            for t in theirs.values() if t['option']['expiry'] >= today}
+    out = []
+    for k in sorted(set(ours) | set(mine)):
+        o, t = ours.get(k), mine.get(k)
+        oq, tq = (o or {}).get('qty') or 0.0, (t or {}).get('qty') or 0.0
+        diff = tq - oq
+        if abs(diff) < 1e-6:
+            continue
+        opt = dict(t['option'] if t else {kk: o[kk] for kk in ('underlying', 'expiry', 'right', 'strike', 'key')})
+        if o:
+            opt['key'] = o['key']                       # keep the replay's name for the contract (a renamed ticker)
+        if o and (oq * tq <= 0 or abs(tq) < abs(oq)):
+            if not tq and loading:
+                continue                       # missing history cannot establish a close
+            # Confirmed cash already includes the proceeds. Do not invent a sale
+            # price, premium or tax result while waiting for the actual fill.
+            if (a.get('_snapbal') or {}).get('cash') is not None:
+                out.append({'date': today, 'code': 'PENDING', 'symbol': opt['underlying'], 'qty': min(abs(diff), abs(oq)),
+                            'amount': 0, 'kind': 'option_close', 'option': opt, 'side': 'buy' if diff > 0 else 'sell',
+                            'sub': 'pending', 'pos': 1, 'import_id': 10 ** 9 + 1})
+                if oq * tq < 0:                # a change of side closes the old leg and opens the new one
+                    o, oq, diff = None, 0, tq
+            if o:
+                continue
+        opening = (diff > 0 and oq >= -1e-9) or (diff < 0 and oq <= 1e-9)
+        px, avg = (t or {}).get('price'), abs((t or {}).get('avg_cost') or 0)
+        per = None
+        if opening and avg:
+            # the broker's average covers the whole position: what is new is the total less what the rows already have
+            per = (avg * 100 * abs(tq) - abs((o or {}).get('cost') or 0)) / (100 * abs(diff))
+            if per <= 0:
+                per = None
+        per = per if per is not None else px
+        if per is None:
+            if not opening or (a.get('_snapbal') or {}).get('cash') is None:
+                continue
+            # A reported short put still reserves its strike when the broker omitted its premium.
+            per = 0.0
+        side = 'buy' if diff > 0 else 'sell'
+        code = ('BTO' if side == 'buy' else 'STO') if opening else ('BTC' if side == 'buy' else 'STC')
+        out.append({'date': today, 'settle': today, 'ts': today, 'code': code, 'symbol': opt['underlying'], 'qty': abs(diff),
+                    'price': per, 'amount': (-1 if side == 'buy' else 1) * per * 100 * abs(diff), 'kind': 'option_trade',
+                    'option': opt, 'side': side, 'sub': 'pending', 'name': '', 'pos': 0, 'import_id': 10 ** 9 + 1,
+                    'desc': "From the broker's positions; the activity row arrives about a day later"})
+    return out
 
 
 def _transfers(db, ctx, prices, quotes, today):
@@ -586,17 +788,118 @@ def _transfers(db, ctx, prices, quotes, today):
     def px_now(sym):
         return live_price(quotes.get(sym) or {})['live'] or prices.px(sym, today)
 
+    # Each source has a window ending at its next distinct move date. Several destinations
+    # on the same date share that window, so allocate the outgoing rows just once.
+    windows, groups, used = defaultdict(list), defaultdict(list), set()
     for m in moves:
         t = json.loads(m['data'] or '{}')
-        A, B = by_id.get(t.get('from')), by_id.get(t.get('to'))
-        if not A or not B:
+        src, dest = t.get('from'), t.get('to')
+        if src not in by_id or dest not in by_id or m['d'] > today:
             continue
-        start = m['d']
+        m['src'], m['dest'] = src, dest
+        if not groups[src, m['d']]:
+            windows[src].append(m['d'])
+        groups[src, m['d']].append(m)
+
+    def receipts(dest, early):
+        for index, tr in enumerate(by_id[dest]['rp'].trades):
+            if (tr['side'] == 'in' and tr['sub'] in ('acat_in', 'transfer', 'pending', 'snapshot')
+                    and tr['date'] >= early and (dest, index) not in used):
+                yield index, tr
+
+    def deposits(dest, start):
+        for index, f in enumerate(by_id[dest]['rp'].flows):
+            key = (dest, 'cash', index)
+            if (key not in used and f['date'] >= start and not f.get('symbol') and f['amount'] > 0.5
+                    and f['sub'] != 'crypto_funding'):
+                yield key, f
+
+    def take_lots(pool, need):
+        lots = []
+        while need > 1e-9 and pool:
+            lot = pool[0]
+            q = min(need, lot['qty'])
+            part = None if lot['cost'] is None else lot['cost'] * q / lot['qty']
+            lots.append(dict(lot, qty=q, cost=part))
+            lot['qty'] -= q
+            if part is not None:
+                lot['cost'] -= part
+            need -= q
+            if lot['qty'] <= 1e-9:
+                pool.pop(0)
+        return lots, need
+
+    def assign(group, rp, start, early, end):
+        shares = [dict(x, lots=[dict(l) for l in x['lots']]) for x in rp.moved_out
+                  if start <= x['date'] < end and x['sub'] in ('acat_out', 'transfer', 'pending', 'snapshot')]
+        cash = sorted((f['date'], -f['amount']) for f in rp.flows
+                      if start <= f['date'] < end and not f.get('symbol') and f['amount'] < -0.5
+                      and f['sub'] in ('bank', 'transfer', 'acat_cash', 'reconcile', 'snapshot'))
+        for item in group:
+            item['deps'], item['cash'] = [], []
+        if len(group) > 1:
+            # Prefer a whole matching departure even if the moves were entered in reverse order.
+            # If one outbound row covers several receipts, split its FIFO lots at each receipt.
+            seen = set()
+            for item in group:
+                dest = item['dest']
+                for index, tr in receipts(dest, early):
+                    if (dest, index) in seen:
+                        continue
+                    seen.add((dest, index))
+                    need = tr['qty']
+                    matches = [x for x in shares if x['symbol'] == tr['symbol'] and x['qty'] > 1e-9]
+                    matches.sort(key=lambda x: abs(x['qty'] - need) > 1e-9)
+                    for x in matches:
+                        take = min(x['qty'], need)
+                        lots, _ = take_lots(x['lots'], take)
+                        item['deps'].append(dict(x, qty=take, lots=lots))
+                        x['qty'] -= take
+                        need -= take
+                        if need <= 1e-9:
+                            break
+                for key, f in deposits(dest, start):
+                    if key in seen:
+                        continue
+                    for i, (d, amt) in enumerate(cash):
+                        if f['date'] >= d and abs(f['amount'] - amt) <= max(1.0, .01 * amt):
+                            item['cash'].append(cash.pop(i))
+                            seen.add(key)
+                            break
+            # Some brokers combine two cash transfers into one debit. Only split it if the
+            # unmatched transfer credits account for every cent, with each receipt used once.
+            if len(cash) == 1:
+                d, total = cash[0]
+                credits = {}
+                for item in group:
+                    for key, f in deposits(item['dest'], d):
+                        if key not in seen and f['sub'] in ('acat_cash', 'transfer'):
+                            credits.setdefault(key, (item, f['amount']))
+                if len(credits) > 1 and abs(sum(v for _, v in credits.values()) - total) < .005:
+                    cash.clear()
+                    for item, amount in credits.values():
+                        item['cash'].append((d, amount))
+        # No receipt yet. Keep an unmatched departure in transit just once.
+        for x in shares:
+            if x['qty'] > 1e-9:
+                owner = next((item for item in group if not item['deps']), group[0])
+                owner['deps'].append(x)
+        for f in cash:
+            owner = next((item for item in group if not item['cash']), group[0])
+            owner['cash'].append(f)
+
+    for m in moves:
+        if 'src' not in m:
+            continue
+        t = json.loads(m['data'] or '{}')
+        src, dest, start = m['src'], m['dest'], m['d']
+        A, B = by_id[src], by_id[dest]
         early = (date.fromisoformat(start) - timedelta(days=3)).isoformat()
-        deps = [x for x in A['rp'].moved_out if x['date'] >= start and x['sub'] in ('acat_out', 'transfer', 'pending', 'snapshot')]
-        cash_out = sorted(((f['date'], -f['amount']) for f in A['rp'].flows
-                           if f['date'] >= start and not f.get('symbol') and f['amount'] < -0.5
-                           and f['sub'] in ('bank', 'transfer', 'reconcile', 'snapshot')))
+        if 'deps' not in m:
+            i = bisect_right(windows[src], start)
+            end = windows[src][i] if i < len(windows[src]) else '9999'
+            assign(groups[src, start], A['rp'], start, early, end)
+        deps, cash_out = m['deps'], m['cash']
         # shares that arrived in the second account, matched to what left (the leftover fraction may come as cash)
         pool = defaultdict(list)
         left_q = defaultdict(float)
@@ -604,41 +907,33 @@ def _transfers(db, ctx, prices, quotes, today):
             pool[x['symbol']].extend(dict(l) for l in x['lots'])
             left_q[x['symbol']] += x['qty']
         arrivals = []
-        for tr in sorted(B['rp'].trades, key=lambda r: r['date']):
+        for index, tr in receipts(dest, early):
             sym = tr['symbol']
-            if tr['side'] != 'in' or tr['sub'] not in ('acat_in', 'transfer', 'pending', 'snapshot') or tr['date'] < early \
-                    or left_q.get(sym, 0) <= 1e-9:
+            if left_q.get(sym, 0) <= 1e-9:
                 continue
             take = min(tr['qty'], left_q[sym])
             left_q[sym] -= take
             arrivals.append((tr['date'], sym, take, tr['sub']))
-            lots, need = [], take
-            while need > 1e-9 and pool[sym]:
-                lot = pool[sym][0]
-                q = min(need, lot['qty'])
-                part = None if lot['cost'] is None else lot['cost'] * q / lot['qty']
-                lots.append({'date': lot['date'], 'qty': q, 'cost': part})
-                lot['qty'] -= q
-                if lot['cost'] is not None:
-                    lot['cost'] -= part
-                need -= q
-                if lot['qty'] <= 1e-9:
-                    pool[sym].pop(0)
-            extra = tr['qty'] - take
+            lots, need = take_lots(pool[sym], take)
+            # A later sale may determine the tax treatment of a dividend in an earlier account.
+            for lot in lots:
+                lot['route'] = [*lot.get('route', ()), (src, tr['date'])]
+            extra = tr['qty'] - take + need
             if extra > 1e-9:
-                p = prices.px(sym, tr['date'])
-                lots.append({'date': tr['date'], 'qty': extra, 'cost': p * extra if p else None})
-            key = (sym, tr['date'])
-            prev = B['basis'].get(key)
-            B['basis'][key] = (prev if isinstance(prev, list) else []) + lots
-            B['redo'] = True
+                lots.append({'date': tr['date'], 'qty': extra, 'cost': None})
+            # Multiple receipts can share a day. The replay's trade order is stable
+            # even for derived transfers without a raw row ID.
+            B['basis'][(sym, tr['date'], index)] = lots
+            used.add((t['to'], index))
+        if arrivals:
+            # The next move may send these same lots on, even back to their original account.
+            B['rp'] = _replay_reconciled(db, B['a'], B['evs'], B['opening'], B['basis'], prices, quotes, today)
         cash_in, waiting = [], list(cash_out)
-        for f in sorted(B['rp'].flows, key=lambda r: r['date']):
-            if f['date'] < start or f.get('symbol') or f['amount'] <= 0.5 or f['sub'] == 'crypto_funding':
-                continue
+        for receipt, f in deposits(dest, start):
             for i, (d, amt) in enumerate(waiting):
                 if abs(f['amount'] - amt) <= max(1.0, 0.01 * amt) and f['date'] >= d:
                     cash_in.append((f['date'], f['amount']))
+                    used.add(receipt)
                     waiting.pop(i)
                     break
         # in transit, day by day: (left so far - arrived so far) at that day's price, plus cash on the way; a move on
@@ -699,7 +994,10 @@ def _transfers(db, ctx, prices, quotes, today):
         status = 'waiting' if not deps and not cash_out else 'in transit' if value_now > 0.5 else \
             'gone' if today >= give_up and not arrivals and not cash_in else 'arrived'
         cash_wait = max(cash_waiting, 0)
-        out.append({'move_id': m['id'], 'from': t['from'], 'to': t['to'], 'from_name': names.get(t['from']),
+        # Unsold replacement shares still count for wash sales while on the way.
+        pending_lots = [dict(lot, symbol=sym) for sym, lots in pool.items()
+                        if waiting_q.get(sym, 0) > 1e-9 and today < give_up for lot in lots]
+        out.append({'move_id': m['id'], 'pending_lots': pending_lots, 'from': t['from'], 'to': t['to'], 'from_name': names.get(t['from']),
                     'to_name': names.get(t['to']), 'start': start, 'expected': t.get('expected'), 'value': value_now, 'status': status,
                     'left_value': left_value, 'symbols_left': len({x['symbol'] for x in deps}),
                     'symbols_waiting': sum(1 for q in waiting_q.values() if q > 1e-9),
@@ -716,6 +1014,40 @@ def _account_now(a, rp, evs, prices, quotes, profiles, maint_over, today, openin
     rp_hold = rp.holdings()
     positions = {}
     day_change, lmv, ext_change, ext_at, ext_kind, est_change, est_at = 0.0, 0.0, 0.0, 0, None, 0.0, 0
+    # A sale keeps the day's gain up to its fill, including when the last share
+    # went. A purchase earns only the move from its fill to the regular price.
+    today_trades = defaultdict(list)
+    for tr in rp.trades:
+        if tr['date'] == today and tr['side'] in ('buy', 'sell'):
+            today_trades[tr['symbol']].append(tr)
+
+    def trade_move(sym, qty, reg, prev, new_day):
+        trades = today_trades.get(sym, ())
+        if not trades or any(t.get('missing_fx') for t in trades):
+            return 0.0
+        q = quotes.get(sym) or {}
+        at = q.get('regularMarketTime')
+        quoted = market.eastern(at).date().isoformat() if at else q.get('price_date')
+        if quoted and quoted < today:
+            # Yesterday's quote calls the day before yesterday its previous close.
+            prev = reg
+        if not prev or (quoted and quoted < today):
+            bars = prices.bars.get(sym)
+            i = bisect_left(bars[0], today) - 1 if bars else -1
+            if i >= 0 and (not prev or not quoted or bars[0][i] >= quoted):
+                prev = bars[1][i] * prices._factor(sym, today)
+        bought = sum(t['qty'] for t in trades if t['side'] == 'buy')
+        sold = sum(t['qty'] for t in trades if t['side'] == 'sell')
+        start = max(qty - bought + sold, 0)
+        if new_day and not quoted:
+            prev = reg
+        if (start and not prev) or (qty and not reg):
+            return 0.0
+        return qty * (reg or 0) - start * (prev or 0) + sum(t['amount'] for t in trades)
+
+    for sym in today_trades.keys() - rp_hold.keys():
+        lp = live_price(quotes.get(sym) or {})
+        day_change += trade_move(sym, 0, lp['regular'], lp['prev'], lp['new_day'])
     for sym, h in rp_hold.items():
         q = quotes.get(sym) or {}
         lp = live_price(q)
@@ -723,12 +1055,13 @@ def _account_now(a, rp, evs, prices, quotes, profiles, maint_over, today, openin
         price = lp['live'] or regular
         real = lp['real'] or regular                   # the newest real trade; price is an estimate when lp['est']
         prev = lp['prev']
-        bought_today = sum(t['qty'] for t in rp.trades if t['symbol'] == sym and t['date'] == today and
-                           (t['side'] == 'buy' or (t['side'] == 'in' and t['sub'] == 'pending')))
-        held = max(h['qty'] - bought_today, 0)
-        # "today" is the regular session against the close before it, unless a new day's pre-market has begun
-        chg = (regular - prev) if (regular is not None and prev and not lp['new_day']) else 0.0 if lp['new_day'] else None
-        dc = chg * held if chg is not None else 0
+        pending_in = sum(t['qty'] for t in rp.trades if t['symbol'] == sym and t['date'] == today
+                         and t['side'] == 'in' and t['sub'] == 'pending')
+        held = max(h['qty'] - pending_in, 0)
+        if sym in today_trades:
+            dc = trade_move(sym, held, regular, prev, lp['new_day'])
+        else:
+            dc = (regular - prev) * held if regular is not None and prev and not lp['new_day'] else 0.0
         ext = (real - regular) * h['qty'] if (lp['kind'] and regular) else 0.0
         em = (price - real) * h['qty'] if lp['est'] else 0.0
         val = (price or 0) * h['qty']
@@ -737,18 +1070,24 @@ def _account_now(a, rp, evs, prices, quotes, profiles, maint_over, today, openin
         cls = classify(sym, q, prof, name)
         ets = q.get('earningsTimestamp')
         positions[sym] = {'symbol': sym, 'qty': h['qty'], 'price': price, 'regular_price': regular, 'prev_close': prev,
-                          'earnings': datetime.utcfromtimestamp(ets).date().isoformat() if ets else None,
+                          'earnings': market.eastern(ets).date().isoformat() if ets else None,
                           'change_pct': q.get('regularMarketChangePercent') if not lp['new_day'] else 0.0,
                           'ext_change': ext, 'ext_pct': ((real / regular - 1) * 100) if (lp['kind'] and regular) else None,
                           'last_trade': real, 'est_move': em,
                           'est': {'pct': lp['est']['pct'], 'last': real, 'last_at': lp['at'], 'at': lp['est']['at'],
                                   'factors': lp['est']['factors'], 'close': lp['est'].get('close'),
-                                  'px': lp['est'].get('px')} if lp['est'] else None,
+                                  'px': lp['est'].get('px'), **{k: lp['est'].get(k) for k in ('div', 'ex', 'ex_bare')}} if lp['est'] else None,
                           'value': val, 'day_change': dc,
                           'cost': h['cost'], 'cost_known': h['cost_known'], 'avg_cost': h['avg_cost'],
                           'first': h['first'], 'name': name, 'class': cls,
                           'sector': prof.get('sector_name') or (cls if cls in ('Crypto',) else None),
-                          'lots': h['lots'], 'stale': not q}
+                          'lots': h['lots'], 'stale': not q or bool(q.get('stale')),
+                          'quote_at': lp['at'] or q.get('fetched_at'), 'price_date': q.get('price_date')}
+        statement = prices.statement(sym, today)
+        if statement and not lp['live']:
+            positions[sym].update(price_source='statement', price_date=statement[0], stale=True, quote_at=None,
+                                  last_trade=None, change_pct=None, day_change=0.0)
+            dc = 0.0
         day_change += dc
         ext_change += ext
         est_change += em
@@ -757,6 +1096,18 @@ def _account_now(a, rp, evs, prices, quotes, profiles, maint_over, today, openin
         lmv += val
         if lp['kind'] and lp['at'] and lp['at'] > ext_at:
             ext_at, ext_kind = lp['at'], lp['kind']
+    # A fill at the strike also removes the option's signed value at yesterday's close.
+    for r in rp.opt_realized:
+        if not r.get('to_basis') or r['date'] != today or r['opened'] >= today:
+            continue
+        q = quotes.get(_occ(r)) or {}
+        mark, at = q.get('regularMarketPrice'), q.get('regularMarketTime')
+        prev = q.get('regularMarketPreviousClose')
+        if at and market.eastern(at).date().isoformat() < today:
+            prev = mark
+        elif prev is None and mark is not None and q.get('regularMarketChange') is not None:
+            prev = mark - q['regularMarketChange']
+        day_change += r['pnl'] if prev is None else prev * r['qty'] * (100 if r['short'] else -100)
     # open options: expire the ones past their date that the files have not closed yet
     opts, opt_value, opt_day = [], 0.0, 0.0
     for o in rp.open_options():
@@ -772,11 +1123,13 @@ def _account_now(a, rp, evs, prices, quotes, profiles, maint_over, today, openin
             status = 'probably assigned' if itm else 'expired'
             mark = 0.0
         value = (mark if mark is not None else (o['cost'] / (o['qty'] * 100) if o['qty'] else 0)) * o['qty'] * 100
-        if mark is not None and not expired and q.get('regularMarketChange') is not None:
+        stale = mark is None or bool(q.get('stale'))
+        if not stale and not expired and q.get('regularMarketChange') is not None:
             opt_day += q['regularMarketChange'] * o['qty'] * 100
         opt_value += value
         opts.append({**o, 'occ': occ, 'mark': mark, 'value': value, 'status': status, 'underlying_price': und_px,
-                     'pnl': value - o['cost'], 'quoted': bool(q)})
+                     'pnl': None if o.get('missing_fx') else value - o['cost'], 'quoted': mark is not None and not expired,
+                     'quote_at': option_quote_at(q), 'stale': stale})
     cash = rp.cash
     equity = lmv + opt_value + cash
     acct = {
@@ -786,15 +1139,23 @@ def _account_now(a, rp, evs, prices, quotes, profiles, maint_over, today, openin
         'ext_change': ext_change, 'ext_at': ext_at or None, 'ext_kind': ext_kind, 'est_change': est_change, 'est_at': est_at or None,
         'positions': positions, 'options': opts, 'gaps': _priced_gaps(rp.gap_list(), prices, today), 'replay': rp,
         'linked': bool(a.get('_broker_value') is not None or a.get('_linked')),
+        'share_splits': dict(rp._ratios),
         'income_rows': rp.income, 'expense_rows': rp.expenses, 'flow_rows': rp.flows, 'realized': rp.realized,
         'opt_realized': rp.opt_realized, 'opt_cash': rp.opt_cash, 'trades': rp.trades,
-        'first_date': min((e['date'] for e in evs), default=None), 'last_date': max((e['date'] for e in evs), default=None),
+        'first_date': min([e['date'] for e in evs] + [o['date'] for o in opening if o.get('date')], default=None), 'last_date': max((e['date'] for e in evs), default=None),
         'rows': len(evs), 'has_opening': bool(opening),
     }
+    if not evs and not opening and a.get('_broker_value'):
+        # linked, but the broker shares only a total (Fidelity Crypto)
+        acct['equity'] = acct['cash'] = a['_broker_value']
+        acct['value_note'] = 'Total from SnapTrade; the broker does not share the holdings.'
     acct['margin'] = _margin(acct, maint_over, a.get('maint_scale'), a.get('maint_note')) if a['margin'] else None
     if acct['margin']:
         mg = acct['margin']
-        tiers = (margin_rates or {}).get(a['broker'])
+        rates = margin_rates or {}
+        tiers = rates.get(f"account:{a['id']}", rates.get(a['broker']))
+        if tiers == 'cleared':
+            tiers = None
         mg['free'] = (tiers or {}).get('free', 0)
         mg['rate_implied'] = _margin_rate(rp, mg['free'])
         if tiers:
@@ -802,7 +1163,7 @@ def _account_now(a, rp, evs, prices, quotes, profiles, maint_over, today, openin
             debt = mg['debt']
             rate = next((r for above, r in sorted(tiers['tiers'], reverse=True) if debt > above), tiers['tiers'][-1][1])
             mg['rate'], mg['rate_source'] = rate, tiers.get('note', 'broker schedule')
-            mg['interest_year'] = -rate * max(debt - tiers.get('free', 0), 0)
+            mg['interest_year'] = -rate * max(debt - mg['free'], 0)
             nxt = [(above, r) for above, r in tiers['tiers'] if above and debt > above]
             mg['rate_change_at'] = max(a2 for a2, _ in nxt) if nxt else None
             if mg['rate_change_at']:
@@ -812,10 +1173,6 @@ def _account_now(a, rp, evs, prices, quotes, profiles, maint_over, today, openin
             r = mg['rate_implied']
             mg['rate'], mg['rate_source'] = r, 'implied by the last interest charge'
             mg['interest_year'] = -(r * mg['debt']) if r else None
-    if not evs and a.get('_broker_value'):
-        # linked, but the broker shares only a total (Fidelity Crypto)
-        acct['equity'] = acct['cash'] = a['_broker_value']
-        acct['value_note'] = 'Total from SnapTrade; the broker does not share the holdings.'
     return acct
 
 
@@ -830,7 +1187,7 @@ def live_price(q, est=True):
     if q.get('preMarketPrice') and (q.get('preMarketTime') or 0) > at:
         live, kind, at = q['preMarketPrice'], 'pre', q.get('preMarketTime')
     # a pre-market trade on a later day than the last session starts a new "today"
-    new_day = bool(kind == 'pre' and rt and datetime.utcfromtimestamp(at - 5 * 3600).date() > datetime.utcfromtimestamp(rt - 5 * 3600).date())
+    new_day = bool(kind == 'pre' and rt and market.eastern(at).date() > market.eastern(rt).date())
     out = {'live': live, 'regular': reg, 'prev': q.get('regularMarketPreviousClose'), 'kind': kind, 'at': at, 'new_day': new_day,
            'real': live, 'est': None}
     e = q.get('est') if est else None
@@ -841,13 +1198,16 @@ def live_price(q, est=True):
 
 def _in_dollars(evs, prices):
     """Events a broker reported in another currency (fin/fx.py), in US dollars at that day's rate. An event from before
-    Basis has a rate stays as reported (the rate history covers every date a holding has a price for)."""
+    Basis has a rate keeps its share count, with unknown price, cash amount and cost."""
     for e in evs:
         cur = e.get('currency')
         if not cur:
             continue
         r = prices.px(fx.pair(cur), e['date'])
-        if not r:
+        if not r or r < 0:
+            if e.get('amount') or e.get('price'):
+                e['missing_fx'] = fx.pair(cur)
+                e['amount'] = e['price'] = None
             continue
         r *= fx.unit(cur)[1]
         for k in ('amount', 'price'):
@@ -867,6 +1227,14 @@ def db_balances(a):
     return a.get('_balances') or []
 
 
+def option_quote_at(q):
+    """When an option's quote is from. A bid and ask are as fresh as the download. The last trade of a quiet contract
+    can be hours old, so its time counts only when there is nothing newer."""
+    if (q.get('ask') or 0) >= (q.get('bid') or 0) > 0 and q.get('fetched_at'):
+        return q['fetched_at']
+    return q.get('regularMarketTime') or q.get('fetched_at')
+
+
 def _occ(o):
     y, m, d = o['expiry'].split('-')
     return f"{o['underlying']}{y[2:]}{m}{d}{o['right']}{int(round(o['strike'] * 1000)):08d}"
@@ -882,6 +1250,44 @@ def _maint_pct(p, over, scale=None):
     if scale:
         return min(1.0, base * scale), why + f' x{scale:.2f}'
     return base, why
+
+
+def _falls(rows, options, excess, equity):
+    """A margin account with every stock falling by the same share: the fall that uses up its buffer (0 when it is gone
+    already, None when no fall does) and the account 10% to 40% down. Options you bought are taken to lose all their
+    value, and puts you sold lose what the fall adds to their worth at expiry. Neither moves the buffer: an option you
+    bought needs exactly its own value, and the strike set aside for a put already covers all that put can lose."""
+    stocks = [r for r in rows if r['pct'] is not None and r['why'] != 'long option' and (r['value'] or 0) > 0]
+    live = [o for o in options if o['status'] == 'open']
+    bought = sum(max(o.get('value') or 0.0, 0.0) for o in live if o['qty'] > 0)
+    sold = [(-o['qty'] * (o.get('multiplier') or 100), o['strike'], o.get('underlying_price') or o['strike'],
+             abs(o.get('value') or 0)) for o in live if o['qty'] < 0 and o['right'] == 'P']
+
+    held = sum(r['value'] * r['pct'] for r in stocks)
+    value = sum(r['value'] for r in stocks)
+
+    def scenario(d):
+        # The put's current mark is already in equity. Its value cannot exceed the strike.
+        loss = sum(min(max(0, n * k - mark), n * (max(k - s * (1 - d), 0) - max(k - s, 0)))
+                   for n, k, s, mark in sold)
+        left, spare = equity - value * d - loss - bought, excess - (value - held) * d
+        return {'drop': d, 'equity': left, 'requirement': left - spare, 'excess': spare}
+
+    def buffer(d):
+        return scenario(d)['excess']
+
+    if excess < -0.005:
+        call = 0.0
+    elif buffer(1.0) >= -0.005:
+        call = None
+    elif buffer(0.0) <= 0:
+        call = 0.0
+    else:
+        lo, call = 0.0, 1.0
+        for _ in range(50):
+            mid = (lo + call) / 2
+            lo, call = (mid, call) if buffer(mid) > 0 else (lo, mid)
+    return call, [scenario(d) for d in (0.10, 0.20, 0.30, 0.40)]
 
 
 def _margin(acct, over, scale=None, scale_note=''):
@@ -900,24 +1306,28 @@ def _margin(acct, over, scale=None, scale_note=''):
             hold = o['strike'] * 100 * -o['qty']
             puts += hold
             rows.append({'symbol': o['key'], 'value': o['value'], 'pct': None, 'why': 'short put held as cash',
-                         'req': hold})
+                         'req': hold, 'collateral': hold})
+    # Keep the full conservative strike reserve. When cash covers every put,
+    # cap its charge against equity at the cash left after marking those puts.
+    # Otherwise the mark alone can put a fully secured account into a call.
+    if 0 < puts <= acct['cash']:
+        net = max(0, acct['cash'] + sum(r['value'] or 0 for r in rows if r['pct'] is None))
+        if net < puts:
+            for row in rows:
+                if row['pct'] is None:
+                    row['req'] *= net / puts
+            puts = net
     lmv = acct['long_value'] + max(acct['options_value'], 0)
     debt = max(-acct['cash'], 0.0)
     equity = acct['equity']
     excess = equity - req - puts
     avg_m = (req / lmv) if lmv else 0
-    drop = 1 - (debt + puts) / (lmv * (1 - avg_m)) if lmv and avg_m < 1 else None
-    drop = max(drop, 0.0) if drop is not None else None
+    drop, stress = _falls(rows, acct['options'], excess, equity)
     for r in rows:
         v, m = r['value'] or 0, r['pct']
         r['solo_drop'] = (excess / (v * (1 - m))) if v > 0 and m is not None and m < 1 else None
     rows.sort(key=lambda r: -(r['req'] or 0))
-    stress = []
-    for d in (0.10, 0.20, 0.30, 0.40):
-        e2 = lmv * (1 - d) - debt
-        r2 = req * (1 - d) + puts
-        stress.append({'drop': d, 'equity': e2, 'requirement': r2, 'excess': e2 - r2})
-    return {'account': acct['name'], 'debt': debt, 'equity': equity, 'long_value': lmv, 'requirement': req + puts,
+    return {'account': acct['name'], 'account_id': acct['id'], 'debt': debt, 'equity': equity, 'long_value': lmv, 'requirement': req + puts,
             'excess': excess, 'cushion': excess / lmv if lmv else None, 'drop_to_call': drop, 'avg_maint': avg_m,
             'leverage': lmv / equity if equity > 0 else None, 'rows': rows, 'stress': stress,
             'cash_confirmed': acct['cash_confirmed'], 'scale': scale, 'scale_note': scale_note,
@@ -952,7 +1362,7 @@ def _margin_rate(rp, free=0):
 def _history(a, rp, evs, prices, opening, today, acct):
     """Daily value of one account from its first event to today."""
     snaps = rp.snapshots
-    if not snaps:
+    if not snaps and not opening:
         if acct.get('value_note') and acct['equity']:
             # the broker shares only a total (Fidelity Crypto): held flat from the day it was linked, arriving as money in
             days = prices.dates('VOO', (a.get('created') or today)[:10], today)
@@ -962,7 +1372,7 @@ def _history(a, rp, evs, prices, opening, today, acct):
             return {'dates': days, 'value': [v] * len(days), 'flow': [v] + [0.0] * (len(days) - 1),
                     'loan': [0.0] * len(days), 'account': a['name'], '_gflows': [(days[0], None, None, v, 'total')]}
         return {'dates': [], 'value': [], 'flow': [], 'loan': []}
-    start = snaps[0][0]
+    start = snaps[0][0] if snaps else today
     if opening:
         start = min(start, min((o['date'] or start) for o in opening))
     days = prices.dates('VOO', start, today)
@@ -981,29 +1391,28 @@ def _history(a, rp, evs, prices, opening, today, acct):
     open_hold = defaultdict(float)
     for o in opening:
         open_hold[o['symbol']] += o['qty']
-    cur = (start, dict(open_hold), rp.snapshots and (snaps[0][2] - sum(0 for _ in ())) or 0, 0.0, 0.0)
-    base_cash = None
+    # The first future snapshot can already include a deposit.
+    cur = (start, dict(open_hold), 0.0, 0.0, 0.0, ())
     for d in days:
         f = 0.0
         while si < len(snaps) and snaps[si][0] <= d:
             cur = snaps[si]
             f += snaps[si][4]
             si += 1
-        if cur[0] > d:
-            hold, cash, oc = dict(open_hold), None, 0.0
-        else:
-            hold, cash, oc = cur[1], cur[2], cur[3]
-        if cash is None:
-            cash = _opening_cash(rp, evs)
+        hold, cash, oc, longs = cur[1], cur[2], cur[3], cur[5]
         hv = sum(q * (prices.px(s, d) or 0) for s, q in hold.items())
+        # long contracts go to Glory Days on their own (at their worth back at the high-day price), so they come out of
+        # the rest: at cost on past days, at today's value today
         if d == today:
             v = acct['equity']
             loans.append(max(-acct['cash'], 0.0))
-            glory.append((hold, acct['cash'], v - hv - acct['cash']))
+            lo = tuple((o['key'], o['underlying'], o['right'], o['strike'], o['expiry'], o['qty'], o['value'] or 0.0)
+                       for o in acct.get('options') or () if o['qty'] > 0 and o['status'] == 'open')
+            glory.append((hold, acct['cash'], v - hv - acct['cash'] - sum(x[6] for x in lo), lo))
         else:
             v = hv + cash + oc
             loans.append(max(-cash, 0.0))
-            glory.append((hold, cash, oc))
+            glory.append((hold, cash, oc - sum(x[6] for x in longs), longs))
         # holdings at that day's prices, and the day before's holdings at that day's prices (in that day's share terms
         # after any split): the gap between the two is what was bought or sold, which drives the asset units
         held.append(hv)
@@ -1025,14 +1434,14 @@ def _history(a, rp, evs, prices, opening, today, acct):
 
 
 def _held_by_day(dates, hists, prices, keep):
-    """Shares and coins of the symbols `keep` picks, held across all accounts each day, in today's share terms (after
+    """Shares and coins of the symbols selected by `keep`, held across all accounts each day, in today's share terms (after
     every split since): {symbol: [[date, qty], ...]}, a row each time the count changes. For the Bitcoin page's stack."""
     per = defaultdict(lambda: defaultdict(float))
     for h in hists:
         gd = h.get('_glory')
         if not gd:
             continue
-        for d, (hold, _, _) in zip(h['dates'], gd):
+        for d, (hold, *_) in zip(h['dates'], gd):
             for sym, q in hold.items():
                 if q and keep(sym):
                     per[sym][d] += q * prices._factor(sym, d)
@@ -1049,11 +1458,114 @@ def _held_by_day(dates, hists, prices, keep):
     return out
 
 
+def _opts_by_day(dates, hists, prices, keep):
+    """Contracts you bought on the stocks selected by `keep`, held across all accounts each day, for the Bitcoin stack's sats
+    through options: {key: {'underlying', 'right', 'strike', 'expiry', 'held': [[date, contracts], ...] (a row each time
+    the count changes), 'px': [[date, the stock's close], ...] (each day one was held)}}."""
+    per, info = defaultdict(lambda: defaultdict(float)), {}
+    for h in hists:
+        gd = h.get('_glory')
+        if not gd:
+            continue
+        for d, (hold, cash, other, *more) in zip(h['dates'], gd):
+            for key, und, right, strike, exp, q, carry in (more[0] if more else ()):
+                if q > 0 and d <= exp and keep(und):
+                    per[key][d] += q
+                    info[key] = {'underlying': und, 'right': right, 'strike': strike, 'expiry': exp}
+    out = {}
+    for key, by in per.items():
+        rows, last, px = [], 0.0, []
+        for d in dates:
+            q = round(by.get(d, 0.0), 8)
+            if q != last:
+                rows.append([d, q])
+                last = q
+            if q > 0:
+                px.append([d, prices.px(info[key]['underlying'], d)])
+        if rows:
+            out[key] = {**info[key], 'held': rows, 'px': px}
+    return out
+
+
+def _coin_deals(rps, names, keep, prices, dates, ids=None):
+    """What changed the count of the symbols selected by `keep`, account by account, for the Bitcoin stack's hover box:
+    {symbol: {day: [deal, ...]}} on the history's days (a weekend change counts on the next one), quantities in today's
+    share terms. A deal's kind: 'buy' / 'sell' (the day's total in that account), 'in' / 'out' (a transfer; 'note' is a
+    wallet's label for it), 'move' (out of one of your accounts and into another within three days: 'from', 'to', 'qty'
+    sent and 'got', what arrived), 'broker' (today's count from the broker's positions, the trade record not in yet)
+    and 'fix' (a count correction)."""
+    legs = []
+    for aid, name, rp in zip(ids if ids is not None else names, names, rps):
+        for t in rp.trades if rp else ():
+            sym = t['symbol']
+            if not sym or not keep(sym) or not t['qty']:
+                continue
+            q = t['qty'] * prices._factor(sym, t['date']) * (1 if t['side'] in ('buy', 'in') else -1)
+            sub = t.get('sub')
+            kind = ('buy' if q > 0 else 'sell') if t['side'] in ('buy', 'sell') else 'broker' if sub == 'pending' else \
+                'fix' if sub in ('adjust', 'snapshot', 'reconcile', 'reorg') else 'in' if q > 0 else 'out'
+            legs.append({'date': t['date'], 'sym': sym, 'account': name, 'account_id': aid, 'qty': q, 'kind': kind, 'note': t.get('note') or ''})
+    # a transfer out of one account and into another, 0 to 3 days later, with 70% to 101% of it arriving (network and
+    # withdrawal fees; a broker can round a deposit up), is one move between your own accounts: nearest pairs first
+    pairs = []
+    for i, a in enumerate(legs):
+        if a['kind'] != 'in':
+            continue
+        for j, b in enumerate(legs):
+            if b['kind'] != 'out' or b['sym'] != a['sym'] or b['account_id'] == a['account_id']:
+                continue
+            gap = (date.fromisoformat(a['date']) - date.fromisoformat(b['date'])).days
+            if 0 <= gap <= 3 and 0.7 <= a['qty'] / -b['qty'] <= 1.01:
+                pairs.append((gap, abs(a['qty'] + b['qty']) / -b['qty'], i, j))
+    slot = lambda d: dates[min(bisect_left(dates, d), len(dates) - 1)] if dates else d
+    out, paired, merged = defaultdict(lambda: defaultdict(list)), set(), set()
+    for _, _, i, j in sorted(pairs):
+        if i in paired or j in paired:
+            continue
+        paired |= {i, j}
+        a, b = legs[i], legs[j]
+        if slot(a['date']) == slot(b['date']):            # one row on that day (several between the same two: added up)
+            merged |= {i, j}
+            day = out[a['sym']][slot(a['date'])]
+            same = next((x for x in day if x['kind'] == 'move' and (x['from_id'], x['to_id']) == (b['account_id'], a['account_id'])), None)
+            if same:
+                same['qty'] -= b['qty']
+                same['got'] += a['qty']
+            else:
+                day.append({'kind': 'move', 'from': b['account'], 'to': a['account'], 'qty': -b['qty'], 'got': a['qty'],
+                            'from_id': b['account_id'], 'to_id': a['account_id'],
+                            'account_ids': [b['account_id'], a['account_id']], 'note': a['note'] or b['note']})
+        else:                                             # left one day, arrived on another: each side names the other
+            b['to'], a['from'] = a['account'], b['account']
+            b['to_id'], a['from_id'] = a['account_id'], b['account_id']
+    # the rest, added up per account, kind and label on each day
+    sums = {}
+    for k, l in enumerate(legs):
+        if k in merged:
+            continue
+        key = (l['sym'], slot(l['date']), l['account_id'], l['kind'], l['note'], l.get('from_id'), l.get('to_id'))
+        if key in sums:
+            sums[key]['qty'] += l['qty']
+        else:
+            sums[key] = {k: v for k, v in l.items() if k not in ('sym', 'date')}
+    for (sym, d, *_), x in sums.items():
+        out[sym][d].append(x)
+    return {s: dict(v) for s, v in out.items()}
+
+
+def _intrinsic(right, strike, s):
+    return max(s - strike, 0.0) if right == 'C' else max(strike - s, 0.0)
+
+
 def _glory(hist, hists, prices):
     """Glory Days Net Worth: each day's holdings at the prices they traded for on the day of the net worth high, plus that
     day's cash, loan and options. Price moves leave it alone; buying adds the gain the new shares would make on the way
     back to the high-day price, selling takes it away. A holding with no price on that day (listed since) counts at the
     day's own price, and accounts that share only a total (and cash in transit) count at their value.
+
+    Long contracts (calls and puts you bought) count at what they would be worth on their last day with their stock
+    back at its high-day price: what is in the money then. Buying one adds that less what it cost; one that runs out
+    takes its part away. Contracts you sold count at their cost (or today's value), as before.
 
     Money and shares added or taken out count as if they were there on the day of the high (shares at the high-day
     price), so from the high on the line moves only with buying and selling, dividends, interest and option marks.
@@ -1075,7 +1587,7 @@ def _glory(hist, hists, prices):
         return None if p is None else q * p * prices._factor(sym, d) / (prices._factor(sym, hd) or 1)
     idx = {d: i for i, d in enumerate(dates)}
     held_star, cash_t, other_t, gflow = [0.0] * n, [0.0] * n, [0.0] * n, [0.0] * n
-    at_high = defaultdict(float)
+    at_high, opts_high = defaultdict(float), {}
     for h in hists:
         if not h['dates']:
             continue
@@ -1085,7 +1597,8 @@ def _glory(hist, hists, prices):
             if d in hi:
                 j = hi[d]
                 if gd:
-                    hold, cash, other = gd[j]
+                    hold, cash, other, *more = gd[j]
+                    longs = more[0] if more else ()
                     if id(hold) not in memo:
                         # holdings only change between snapshots: price the ones with a high-day price once (in this
                         # day's share terms, after any split since), keep the rest to price day by day
@@ -1098,6 +1611,9 @@ def _glory(hist, hists, prices):
                                 sv += v
                         memo[id(hold)] = (sv, rest)
                     sv, rest = memo[id(hold)]
+                    for key, und, right, strike, exp, q, carry in longs:
+                        u = at_star(und, 1.0, d)
+                        sv += carry if u is None else q * 100 * _intrinsic(right, strike, u)
                     last = (sv, cash, other + sum(q * (prices.px(sym, d) or 0) for sym, q in rest))
                 else:
                     last = (0.0, 0.0, h['value'][j])
@@ -1108,6 +1624,9 @@ def _glory(hist, hists, prices):
         if gd and hd in hi:
             for sym, q in gd[hi[hd]][0].items():
                 at_high[sym] += q
+            for key, und, right, strike, exp, q, carry in (gd[hi[hd]][3] if len(gd[hi[hd]]) > 3 else ()):
+                o = opts_high.setdefault(key, {'key': key, 'underlying': und, 'right': right, 'strike': strike, 'expiry': exp, 'qty': 0.0})
+                o['qty'] += q
         # money and shares in or out on each day (a weekend move counts on the next trading day)
         for fd, sym, q, amt, sub in h.get('_gflows') or ():
             i = bisect_left(dates, fd)
@@ -1128,11 +1647,13 @@ def _glory(hist, hists, prices):
         if i > k:
             run -= effect[i]
     return {'date': hd, 'index': k, 'high': value[k], 'raw': raw, 'line': line, 'effect': effect, 'gflow': gflow,
-            'held': held_star, 'at_high': dict(at_high), 'star': star}
+            'held': held_star, 'at_high': dict(at_high), 'opts_high': opts_high, 'star': star}
 
 
-def _glory_summary(g, positions, prices, hist, today):
-    """The Glory Days numbers and the per-holding table, in today's share terms."""
+def _glory_summary(g, positions, prices, hist, today, options=()):
+    """The Glory Days numbers and the per-holding table, in today's share terms. options: today's open long contracts
+    (one row per contract and account); each gets a row at its worth back at the high-day price, and calls_by lists that
+    worth by the day they run out: it counts only if prices get back by then."""
     if not g:
         return None
     hd, k, end = g['date'], g['index'], len(g['raw']) - 1
@@ -1151,11 +1672,42 @@ def _glory_summary(g, positions, prices, hist, today):
         rows.append({'symbol': sym, 'name': p.get('name'), 'qty': q_now, 'qty_high': q_high, 'star': star, 'price': price,
                      'worth': q_now * star if star else None, 'change': (q_now - q_high) * star if star else None,
                      'upside': q_now * (star - price) if star and price else None})
-    rows.sort(key=lambda r: -(r['worth'] if r['worth'] is not None else (r['qty'] * (r['price'] or 0))))
+    # long contracts: now (across accounts) and on the high day
+    held_opts = {}
+    for o in options:
+        x = held_opts.setdefault(o['key'], {'key': o['key'], 'underlying': o['underlying'], 'right': o['right'],
+                                            'strike': o['strike'], 'expiry': o['expiry'], 'qty': 0.0, 'value': 0.0})
+        x['qty'] += o['qty']
+        x['value'] += o['value'] or 0.0
+    by = {}
+    for key in set(held_opts) | set(g.get('opts_high') or {}):
+        o = held_opts.get(key) or {**g['opts_high'][key], 'qty': 0.0, 'value': 0.0}
+        und, qh = o['underlying'], (g.get('opts_high') or {}).get(key, {}).get('qty', 0.0)
+        raw = g['star'].get(und, prices.on(und, hd))
+        star = raw * (prices._factor(und, today) or 1) / (prices._factor(und, hd) or 1) if raw else None
+        per = 100 * _intrinsic(o['right'], o['strike'], star) if star else None
+        p = now.get(und) or {}
+        worth = o['qty'] * per if per is not None else None
+        rows.append({'symbol': und, 'name': p.get('name'), 'qty': o['qty'], 'qty_high': qh, 'star': star,
+                     'price': p.get('price') or prices.px(und, today), 'worth': worth,
+                     'change': (o['qty'] - qh) * per if per is not None else None,
+                     'upside': worth - o['value'] if worth is not None and o['qty'] else None, 'value': o['value'],
+                     'option': {'key': key, 'right': o['right'], 'strike': o['strike'], 'expiry': o['expiry']}})
+        if o['qty'] > 0:
+            b = by.setdefault(o['expiry'], {'expiry': o['expiry'], 'worth': 0.0, 'value': 0.0, 'symbols': []})
+            b['worth'] += worth if worth is not None else o['value']
+            b['value'] += o['value']
+            if und not in b['symbols']:
+                b['symbols'].append(und)
+    rows.sort(key=lambda r: -(r['worth'] if r['worth'] is not None else r.get('value') or (r['qty'] * (r['price'] or 0))))
     money_in = sum(g['gflow'][k + 1:end + 1])
+    calls_by = sorted(by.values(), key=lambda b: b['expiry'])
     return {'date': hd, 'high': g['high'], 'now': g['raw'][end], 'net_worth': hist['value'][end], 'start': g['line'][k],
-            'money_in': money_in, 'trading': g['raw'][end] - g['high'] - money_in,
-            'missing': sorted(r['symbol'] for r in rows if r['star'] is None and r['qty']), 'rows': rows}
+            'money_in': money_in, 'time_value': g['raw'][k] - g['high'],
+            # against the line's own start, not the real high: that one still had the time value of the options you held
+            'trading': g['raw'][end] - g['raw'][k] - money_in,
+            'missing': sorted({r['symbol'] for r in rows if r['star'] is None and r['qty']}), 'rows': rows,
+            'calls_by': calls_by, 'calls_worth': sum(b['worth'] for b in calls_by)}
 
 
 def _opening_cash(rp, evs):
@@ -1190,7 +1742,7 @@ def _combine(hists, prices):
                 value[i] += last
                 loan[i] += last_loan or 0.0
                 series[i] = last
-        per.append({'account': h['account'], 'value': series, 'flow': fser})
+        per.append({'account': h['account'], 'account_id': h.get('account_id'), 'value': series, 'flow': fser})
     net, run = [], 0.0
     for i, d in enumerate(dates):
         if i == 0:
@@ -1211,54 +1763,69 @@ def _combine(hists, prices):
             'units': units, 'net_invested': net, 'accounts': per}
 
 
+def return_floors(values):
+    """(start, day): the balance an account needs before its return counts, and before one day's move does. An account
+    emptied down to a dollar would otherwise show wild percentages. Both shrink with a small account, down to $1."""
+    top = max((v for v in values if v is not None), default=0)
+    return max(1.0, min(200.0, 0.1 * top)), max(1.0, min(50.0, 0.025 * top))
+
+
 def _performance(hist, prices, today, m2=None):
     dates, value, flow = hist['dates'], hist['value'], hist['flow']
     if len(dates) < 3:
         return {'ready': False}
     # time-weighted daily returns; skip days when the account was empty
-    rets, rdates, index, idx_series = [], [], 1.0, [1.0]
+    index, idx_series, odd, empty = 1.0, [1.0], [], set()
+    floor = return_floors(value)[1]
     for i in range(1, len(dates)):
         prev = value[i - 1]
-        if prev > 50:
+        if prev >= floor:
             r = (value[i] - flow[i]) / prev - 1
             if r < -0.9 or r > 3:
-                r = 0.0                                   # a data hole, not a real day
+                odd.append(dates[i])                      # a jump in the data, not a market move: held flat and named
+                r = 0.0
         else:
+            empty.add(dates[i])
             r = 0.0
-        rets.append(r)
-        rdates.append(dates[i])
         index *= 1 + r
         idx_series.append(index)
-    first_val_i = next((i for i, v in enumerate(value) if v > 50), 0)
-    t0 = dates[first_val_i]
+    first_val_i = next((i for i, v in enumerate(value) if v >= floor), 0)
+    t0, n = dates[first_val_i], len(dates)
     years = max((date.fromisoformat(dates[-1]) - date.fromisoformat(t0)).days / 365.25, 1 / 365)
 
+    def dailies(px, leave=()):
+        """{day: return} for the days since the start whose move is one session's."""
+        moves, daily = gap_returns(px, dates)
+        return {dates[i]: moves[i] for i in range(first_val_i + 1, n) if daily[i] and dates[i] not in leave}
+    mine = dailies(idx_series, empty | set(odd))
+
+    def stats_of(rets, days, px):
+        """The risk figures over these matched days; the drop from a high over the closes both sides have."""
+        return _risk_stats([rets[d] for d in days], prices, days, [(d, v) for d, v in zip(dates, px) if v and d >= t0])
+
     # benchmarks: same deposits and withdrawals, same days
-    bench = {}
+    bench, stats, vb = {}, None, {}
     for b in BENCH:
-        shares, series, ok = 0.0, [], True
-        bidx, bprev = [], None
-        for i, d in enumerate(dates):
-            p = prices.adj(b, d)
-            if p is None:
+        there = set((prices.bars.get(b) or ((),))[0])
+        px = [prices.adj(b, d) for d in dates]
+        known = [p if d in there else None for p, d in zip(px, dates)]
+        broke = gap_money(known, flow, first_val_i, n - 1)
+        shares, series = 0.0, []
+        for i in range(n):
+            if broke or px[i] is None:
                 series.append(None)
-                ok = False
                 continue
-            add = (value[i] if i == first_val_i else 0) + (flow[i] if i > first_val_i else 0)
-            if i < first_val_i:
-                add = 0
-            shares += add / p
-            series.append(shares * p)
-            bidx.append(p)
-        b_rets = prices.returns(b, t0)
-        rs = [b_rets.get(d, 0.0) for d in rdates if d > t0]
-        tw = 1.0
-        for r in rs:
-            tw *= 1 + r
-        bench[b] = {'value': series, 'final': series[-1] if series else None, 'twr': tw - 1,
-                    'px': [prices.adj(b, d) for d in dates],
-                    'annual': (tw ** (1 / years) - 1) if years >= 1 else tw - 1,
-                    'stats': _risk_stats(rs, prices, rdates[-len(rs):] if rs else [])}
+            shares += (value[i] if i == first_val_i else flow[i] if i > first_val_i else 0) / px[i]
+            series.append(shares * px[i])
+        tw = px[-1] / px[first_val_i] if known[first_val_i] else None
+        rs = dailies(known)
+        days = [d for d in dates if d in rs and d in mine]
+        both = [v if k else None for v, k in zip(idx_series, known)]
+        if b == 'VOO':
+            stats, vb = stats_of(mine, days, both), rs
+        bench[b] = {'value': series, 'final': series[-1] if series else None, 'twr': tw - 1 if tw else None, 'px': px,
+                    'annual': None if not tw else (tw ** (1 / years) - 1) if years >= 1 else tw - 1,
+                    'missing': [d for d, k in zip(dates, known) if not k], 'incomplete': broke, 'stats': stats_of(rs, days, known)}
     if m2 is not None and m2.ready:
         # M2 as a benchmark: the same deposits growing with the money supply, and its level for percent charts
         lv = [m2.level(d) for d in dates]
@@ -1270,20 +1837,12 @@ def _performance(hist, prices, today, m2=None):
         tw = lv[-1] / lv[first_val_i]
         bench['M2'] = {'value': series, 'final': series[-1], 'twr': tw - 1, 'px': lv,
                        'annual': (tw ** (1 / years) - 1) if years >= 1 else tw - 1, 'stats': None}
-    my = [r for d, r in zip(rdates, rets) if d > t0]
-    my_dates = [d for d in rdates if d > t0]
     twr = idx_series[-1] - 1
-    stats = _risk_stats(my, prices, my_dates)
-    vb = prices.returns('VOO', t0)
-    pairs = [(r, vb[d]) for r, d in zip(my, my_dates) if d in vb]
+    pairs = [(mine[d], vb[d]) for d in mine if d in vb]
     beta = corr = alpha = None
     if len(pairs) > 20:
         mx, my_ = _mean([p[1] for p in pairs]), _mean([p[0] for p in pairs])
-        cov = sum((p[0] - my_) * (p[1] - mx) for p in pairs) / (len(pairs) - 1)
-        var = sum((p[1] - mx) ** 2 for p in pairs) / (len(pairs) - 1)
-        sp, sb = _std([p[0] for p in pairs]), _std([p[1] for p in pairs])
-        beta = cov / var if var else None
-        corr = cov / (sp * sb) if sp and sb else None
+        beta, corr = beta_of(pairs), _corr(pairs)
         if beta is not None:
             alpha = (my_ - beta * mx) * TRADING_DAYS
     final = value[-1]
@@ -1291,33 +1850,37 @@ def _performance(hist, prices, today, m2=None):
                      [(d, -f) for d, f in zip(dates[first_val_i + 1:], flow[first_val_i + 1:]) if f] + [(dates[-1], final)]
     irr = xirr(invested_flows)
     net_in = value[first_val_i] + sum(flow[first_val_i + 1:])
+    note = 'Returns are time-weighted from the first day the files show money in the account. ' \
+           'Open options are carried at their cost until they close, and at live prices today.'
+    if odd:
+        dates_to_show = (date.fromisoformat(d) for d in odd[:3])
+        said = ', '.join(f'{d:%b} {d.day}, {d.year}' for d in dates_to_show) + (' and more' if len(odd) > 3 else '')
+        note += f" {len(odd)} day{'s' if len(odd) > 1 else ''} jumped more than prices do ({said}): held flat, left out of the daily figures, and worth checking in Activity."
     return {
         'ready': True, 'start': t0, 'end': dates[-1], 'years': years, 'twr': twr,
         'annual': (idx_series[-1] ** (1 / years) - 1) if years >= 1 else twr, 'irr': irr,
-        'index': idx_series, 'net_in': net_in, 'final': final, 'gain': final - net_in,
-        'stats': stats, 'beta': beta, 'correlation': corr, 'alpha': alpha, 'bench': bench,
-        'note': 'Returns are time-weighted from the first day the files show money in the account. '
-                'Open options are carried at their cost until they close, and at live prices today.',
+        'index': idx_series, 'net_in': net_in, 'final': final, 'gain': final - net_in, 'odd': odd,
+        'stats': stats, 'beta': beta, 'correlation': corr, 'alpha': alpha, 'bench': bench, 'note': note,
     }
 
 
-def _risk_stats(rets, prices, rdates):
+def _risk_stats(rets, prices, rdates, levels):
+    """rets: one-session returns on rdates. levels: [(day, level)], which may bridge gaps, for the drop from a high."""
     if len(rets) < 20:
         return {'sharpe': None, 'sortino': None, 'vol': None, 'max_dd': None, 'days': len(rets)}
     rf = []
     for d in rdates:
         y = prices.px('^IRX', d)
-        rf.append((y or 4.0) / 100 / TRADING_DAYS)
+        rf.append((4.0 if y is None else y) / 100 / TRADING_DAYS)
     ex = [r - f for r, f in zip(rets, rf)]
     sd = _std(rets)
     down = [min(x, 0) for x in ex]
     dd = math.sqrt(sum(x * x for x in down) / len(down)) if down else None
-    peak, idx, mdd, trough_d, peak_d, cur_peak_d = 1.0, 1.0, 0.0, None, None, rdates[0] if rdates else None
-    for r, d in zip(rets, rdates):
-        idx *= 1 + r
-        if idx > peak:
-            peak, cur_peak_d = idx, d
-        dd_now = idx / peak - 1
+    peak, mdd, trough_d, peak_d, cur_peak_d = 0.0, 0.0, None, None, None
+    for d, v in levels:
+        if v > peak:
+            peak, cur_peak_d = v, d
+        dd_now = v / peak - 1
         if dd_now < mdd:
             mdd, trough_d, peak_d = dd_now, d, cur_peak_d
     return {'sharpe': (_mean(ex) / sd * math.sqrt(TRADING_DAYS)) if sd else None,
@@ -1327,7 +1890,29 @@ def _risk_stats(rets, prices, rdates):
             'rf': _mean(rf) * TRADING_DAYS if rf else None}
 
 
-def _income(db, accounts, positions, today, selling=True):
+def _entitlements(ctx):
+    histories = []
+    for c in ctx:
+        rp = c['rp']
+        histories.append((c['a']['id'], rp, [s[0] for s in rp.snapshots], c['opening']))
+
+    def shares(sym, ex):
+        by_account = {}
+        for aid, rp, days, opening in histories:
+            i = bisect_left(days, ex) - 1
+            qty = rp.snapshots[i][1].get(sym, 0) if i >= 0 else sum(
+                o['qty'] for o in opening if o['symbol'] == sym and (o.get('date') or '') < ex)
+            for d, ratio in rp._ratios.get(sym, ()):
+                if d == ex:
+                    qty *= ratio
+            if qty > 0:
+                by_account[aid] = qty
+        return by_account
+
+    return shares
+
+
+def _income(db, accounts, positions, today, selling=True, ctx=None):
     """Received income from the statements, and the coming 12 months projected from each holding's own payments.
     Options income is what selling contracts brought in (covered calls, cash-secured puts); contracts bought and sold
     again are trading, like stock sales, and stay out. selling=False (the switch in Settings is off) projects none."""
@@ -1336,28 +1921,44 @@ def _income(db, accounts, positions, today, selling=True):
     rows = []
     for a in accounts:
         for r in a['income_rows']:
+            if r['date'] > today:
+                continue
             m = r['date'][:7]
             received[m][r['sub']] += r['amount']
-            rows.append({**r, 'account': a['name']})
+            rows.append({**r, 'account': a['name'], 'account_id': a.get('id')})
         for r in a['opt_realized']:
+            if r['date'] > today:
+                continue
             if r.get('short'):
                 received[r['date'][:7]]['options'] += r['pnl']
         for r in a['expense_rows']:
+            if r['date'] > today:
+                continue
             received[r['date'][:7]][r['sub']] += r['amount']
     months = sorted(received)
     by_month = [{'month': m, **{k: round(v, 2) for k, v in received[m].items()}} for m in months]
 
     by_symbol, upcoming, calendar = {}, [], defaultdict(float)
     year_out = (t + timedelta(days=365)).isoformat()
-    for p in positions:
-        sym = p['symbol']
+    entitled = _entitlements(ctx) if ctx else None
+    # A payment can arrive in pieces. Never use one account's receipt to cancel another's.
+    paid = defaultdict(float)
+    for r in rows:
+        if r['sub'] in ('dividend', 'dividend_in_lieu', 'return_of_capital'):
+            paid[r['account_id'], r['symbol'], r.get('pay_date') or r['date'], r.get('record_date')] += r['amount']
+    current = {p['symbol']: p for p in positions}
+    if entitled:
+        for r in db.q('SELECT DISTINCT symbol FROM divs WHERE ex<=? AND pay>=?', (today, today)):
+            current.setdefault(r['symbol'], None)
+    for sym, p in current.items():
         hist = db.q("SELECT ex, amount, pay, source FROM divs WHERE symbol=? ORDER BY ex", (sym,))
         if not hist:
             continue
         # prefer Nasdaq rows (they carry pay dates); a Yahoo row within 4 days of one is the same payment
         merged = []
         for h in sorted(hist, key=lambda h: (h['source'] != 'nasdaq', h['ex'])):
-            if any(abs((date.fromisoformat(h['ex']) - date.fromisoformat(m['ex'])).days) <= 4 for m in merged):
+            if any(h['source'] != m['source'] and abs((date.fromisoformat(h['ex']) - date.fromisoformat(m['ex'])).days) <= 4
+                   for m in merged):
                 continue
             merged.append(h)
         merged.sort(key=lambda h: h['ex'])
@@ -1386,19 +1987,35 @@ def _income(db, accounts, positions, today, selling=True):
         growth = max(-0.10, min(0.15, (ttm_sum / old_sum) ** (1 / 3) - 1)) if old_sum > 0 and ttm_sum > 0 else 0.0
         lags = [(date.fromisoformat(h['pay']) - date.fromisoformat(h['ex'])).days for h in merged if h.get('pay')]
         lag = sorted(lags)[len(lags) // 2] if lags else 3
-        qty = p['qty']
-        by_symbol[sym] = {'symbol': sym, 'qty': qty, 'per_share_annual': annual_ps, 'annual': annual_ps * qty,
-                          'ttm_per_share': ttm_ps, 'ttm': ttm_ps * qty, 'payments_per_year': round(freq, 1),
-                          'last_ex': past[-1]['ex'] if past else None, 'last_amount': past[-1]['amount'] if past else None,
-                          'yield': (annual_ps / p['price']) if p['price'] else None, 'growth': growth}
+        qty = p['qty'] if p else 0
+        if p:
+            by_symbol[sym] = {'symbol': sym, 'qty': qty, 'per_share_annual': annual_ps, 'annual': annual_ps * qty,
+                              'ttm_per_share': ttm_ps, 'ttm': ttm_ps * qty, 'payments_per_year': round(freq, 1),
+                              'last_ex': past[-1]['ex'] if past else None, 'last_amount': past[-1]['amount'] if past else None,
+                              'yield': (annual_ps / p['price']) if p['price'] else None, 'growth': growth}
         # declared payments first, then projected ones on the same rhythm
-        for h in future:
+        for h in merged:
             pay = h.get('pay') or (date.fromisoformat(h['ex']) + timedelta(days=lag)).isoformat()
+            if pay < today:
+                continue
+            amount = h['amount'] * qty
+            if entitled and h['ex'] <= today:
+                amount = 0.0
+                for aid, shares in entitled(sym, h['ex']).items():
+                    due = h['amount'] * shares
+                    for rd in (h['ex'], None):
+                        key = aid, sym, pay, rd
+                        used = min(due, max(0, paid[key]))
+                        due -= used
+                        paid[key] -= used
+                    amount += due
+            if amount <= 1e-9:
+                continue
             upcoming.append({'symbol': sym, 'ex': h['ex'], 'pay': pay, 'per_share': h['amount'],
-                             'amount': h['amount'] * qty, 'declared': True})
+                             'amount': amount, 'declared': True})
             if pay <= year_out:
-                calendar[pay[:7]] += h['amount'] * qty
-        if freq and past:
+                calendar[pay[:7]] += amount
+        if qty and freq and past:
             step = 365.0 / freq
             last_ex = date.fromisoformat((future[-1] if future else past[-1])['ex'])
             i = 1
@@ -1407,45 +2024,55 @@ def _income(db, accounts, positions, today, selling=True):
                 if ex.isoformat() > year_out:
                     break
                 pay = ex + timedelta(days=lag)
+                i += 1
+                if pay < t or pay.isoformat() > year_out or ex <= t:
+                    continue
                 calendar[pay.isoformat()[:7]] += rate * qty
-                if len(upcoming) < 400 and (ex - t).days <= 60:
+                if (ex - t).days <= 60:
                     upcoming.append({'symbol': sym, 'ex': ex.isoformat(), 'pay': pay.isoformat(), 'per_share': rate,
                                      'amount': rate * qty, 'declared': False})
-                i += 1
     upcoming.sort(key=lambda u: u['pay'])
     cal_months = []
     for i in range(12):
         m = (t.replace(day=1) + timedelta(days=32 * i)).replace(day=1).isoformat()[:7]
         cal_months.append({'month': m, 'amount': round(calendar.get(m, 0.0), 2)})
     annual = sum(v['annual'] for v in by_symbol.values())
-    ttm_recv = sum(r['amount'] for r in rows if r['date'] > (t - timedelta(days=365)).isoformat()
+    ttm_recv = sum(r['amount'] for r in rows if (t - timedelta(days=365)).isoformat() < r['date'] <= today
                    and r['sub'] in ('dividend', 'dividend_in_lieu', 'return_of_capital'))
     # income by calendar year: what came in, then the next years projected from today's holdings
     yr_ago = (t - timedelta(days=365)).isoformat()
     years = defaultdict(lambda: {'dividends': 0.0, 'options': 0.0, 'interest': 0.0, 'other': 0.0})
-    opt_ttm = int_ttm = 0.0
+    opt_ttm = int_ttm = int_year = 0.0
     for a in accounts:
+        past_interest = 0.0
         for r in a['income_rows']:
+            if r['date'] > today:
+                continue
             key = 'dividends' if r['sub'] in ('dividend', 'dividend_in_lieu', 'return_of_capital', 'cash_in_lieu') else 'other'
             years[r['date'][:4]][key] += r['amount']
         for r in a['opt_realized']:
+            if r['date'] > today:
+                continue
             if not r.get('short'):
                 continue
             years[r['date'][:4]]['options'] += r['pnl']
             if r['date'] > yr_ago:
                 opt_ttm += r['pnl']
         for r in a['expense_rows']:
+            if r['date'] > today:
+                continue
             if r['sub'] == 'margin_interest':
                 years[r['date'][:4]]['interest'] += r['amount']
                 if r['date'] > yr_ago:
-                    int_ttm += r['amount']
+                    past_interest += r['amount']
+        int_ttm += past_interest
+        # A free loan has a known cost of zero. Fall back only for accounts without an estimate.
+        forecast = (a.get('margin') or {}).get('interest_year')
+        int_year += past_interest if forecast is None else forecast
     opt_ttm_seen = opt_ttm
     if not selling:
         opt_ttm = 0.0
     growth_w = (sum(v['annual'] * v['growth'] for v in by_symbol.values()) / annual) if annual else 0.0
-    # interest ahead: today's loans at their implied rates (falls back to the last 12 months)
-    ahead = [a['margin']['interest_year'] for a in accounts if a.get('margin') and a['margin'].get('interest_year')]
-    int_year = sum(ahead) if ahead else int_ttm
     by_year = []
     for y in sorted(years):
         v = years[y]
@@ -1465,7 +2092,15 @@ def _income(db, accounts, positions, today, selling=True):
     next12 = {'dividends': annual, 'options_pace': opt_ttm, 'interest': int_year, 'interest_ttm': int_ttm,
               'net': annual + opt_ttm + int_year, 'dividend_growth': growth_w, 'margin_rate': rates[0] if rates else None,
               'selling': selling, 'options_ttm': opt_ttm_seen}
-    return {'annual': annual, 'monthly': annual / 12, 'by_symbol': by_symbol, 'upcoming': upcoming[:60],
+    end30 = (t + timedelta(days=30)).isoformat()
+    ytd = sum(r['amount'] for r in rows if today[:4] <= r['date'] <= today and
+              r['sub'] in ('dividend', 'dividend_in_lieu', 'return_of_capital'))
+    next30 = [r for r in upcoming if today <= r['pay'] < end30]
+    recent = sum(r['amount'] for r in rows if (t - timedelta(days=30)).isoformat() < r['date'] <= today and
+                 r['sub'] in ('dividend', 'dividend_in_lieu', 'return_of_capital'))
+    return {'received_ytd': round(ytd, 2), 'received_30d': round(recent, 2),
+            'next30': round(sum(r['amount'] for r in next30), 2), 'next30_count': len(next30),
+            'annual': annual, 'monthly': annual / 12, 'by_symbol': by_symbol, 'upcoming': upcoming[:60],
             'by_year': by_year, 'next12': next12,
             'calendar': cal_months, 'received_by_month': by_month, 'received_rows': sorted(rows, key=lambda r: r['date'], reverse=True)[:300],
             'received_ttm': ttm_recv,
@@ -1597,17 +2232,18 @@ def _costs(accounts, today):
 
 def _grades(perf, divers, margin, costs, value):
     g = {}
-    if perf.get('ready') and perf['bench'].get('VOO'):
+    if perf.get('ready') and (perf['bench'].get('VOO') or {}).get('annual') is not None:
         diff = perf['annual'] - perf['bench']['VOO']['annual']
         d0 = date.fromisoformat(perf['start'])
         since = f"{d0.month}/{d0.day}/{d0:%y}"
-        per = ' a year' if perf['years'] >= 1 else ''           # yearly once there is a year, so 'since' names the start
+        # yearly once there is a year; before that, so far
+        per, since = (' a year', f'since {since}') if perf['years'] >= 1 else ('', f'so far, since {since}')
         g['performance'] = {'grade': _grade(diff, [0.05, 0, -0.05, -0.10]), 'value': diff,
-                            'label': 'Return vs VOO', 'text': f"{diff * 100:+.1f} points{per} vs VOO since {since}"}
+                            'label': 'Return vs VOO', 'text': f"{diff * 100:+.1f} points{per} vs VOO {since}"}
         if perf['bench'].get('M2'):
             d2 = perf['annual'] - perf['bench']['M2']['annual']
             g['m2'] = {'grade': _grade(d2, [0.10, 0.05, 0, -0.05]), 'value': d2, 'label': 'Return vs M2',
-                       'text': f"{d2 * 100:+.1f} points{per} vs M2 since {since}"}
+                       'text': f"{d2 * 100:+.1f} points{per} vs M2 {since}"}
         s = perf['stats'].get('sharpe')
         g['risk_adjusted'] = {'grade': _grade(s, [1.5, 1.0, 0.5, 0]), 'value': s, 'label': 'Risk-adjusted',
                               'text': f"Sharpe {s:.2f}" if s is not None else 'Needs 20+ days'}
@@ -1652,7 +2288,7 @@ def regrade(g):
 def _options_summary(accounts, today):
     t = date.fromisoformat(today)
     yr_ago = (t - timedelta(days=365)).isoformat()
-    rows = [r for a in accounts for r in a['opt_realized']]
+    rows = [r for a in accounts for r in closes(a['opt_realized'])]
     by_month = defaultdict(lambda: {'premium': 0.0, 'pnl': 0.0, 'n': 0, 'sold': 0.0, 'bought': 0.0})
     wins = sum(1 for r in rows if r['pnl'] > 0)
     by_und = defaultdict(lambda: {'pnl': 0.0, 'sold': 0.0, 'bought': 0.0, 'n': 0.0})

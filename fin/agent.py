@@ -34,7 +34,7 @@ import time
 import uuid
 from datetime import datetime
 
-from . import paths, proc
+from . import paths, proc, restore
 
 BASE = paths.APP
 SNAPS = os.path.join(paths.BACKUPS, 'agent')
@@ -115,8 +115,9 @@ def tracked():
     try:                                                    # an installed copy: everything the release shipped
         with open(paths.MANIFEST, encoding='utf-8') as f:
             shipped = json.load(f).get('files', {})
-        out += [f for f in sorted(shipped) if f not in out and os.path.isfile(os.path.join(BASE, f))]
-    except (OSError, ValueError):
+        if isinstance(shipped, dict):
+            out += [f for f in sorted(shipped) if f not in out and os.path.isfile(os.path.join(BASE, f))]
+    except (OSError, ValueError, AttributeError):
         pass
     return out
 
@@ -127,18 +128,28 @@ def _digest(path):
 
 
 def snapshot():
-    sid = datetime.now().strftime('%Y%m%d-%H%M%S')
-    dst = os.path.join(SNAPS, sid)
-    os.makedirs(dst, mode=0o700, exist_ok=True)
+    stamp = datetime.now().strftime('%Y%m%d-%H%M%S-%f')
+    os.makedirs(SNAPS, mode=0o700, exist_ok=True)
+    for suffix in range(1000):
+        sid = f'{stamp}-{suffix:03d}'
+        dst = os.path.join(SNAPS, sid)
+        try:
+            os.mkdir(dst, mode=0o700)
+            break
+        except FileExistsError:
+            continue
+    else:
+        raise ValueError('Could not reserve a new backup folder.')
     files = {}
     for rel in tracked():
         src = os.path.join(BASE, rel)
         os.makedirs(os.path.dirname(os.path.join(dst, rel)), exist_ok=True)
         shutil.copy2(src, os.path.join(dst, rel))
         files[rel] = _digest(src)
-    with open(os.path.join(dst, 'manifest.json'), 'w', encoding='utf-8') as f:
+    with open(os.path.join(dst, 'snapshot-index.json'), 'x', encoding='utf-8') as f:
         json.dump({'id': sid, 'files': files}, f)
-    old = sorted(d for d in os.listdir(SNAPS) if os.path.isdir(os.path.join(SNAPS, d)))
+    old = sorted(d for d in os.listdir(SNAPS) if re.fullmatch(r'\d{8}-\d{6}(?:-\d{6}-\d{3})?', d)
+                 and os.path.isdir(os.path.join(SNAPS, d)) and not os.path.islink(os.path.join(SNAPS, d)))
     for d in old[:-KEEP]:
         shutil.rmtree(os.path.join(SNAPS, d), ignore_errors=True)
     return sid
@@ -151,13 +162,23 @@ def _snap_ok(sid):
 
 
 def _manifest(sid):
-    with open(os.path.join(SNAPS, _snap_ok(sid), 'manifest.json'), encoding='utf-8') as f:
-        return json.load(f)['files']
+    folder = os.path.join(SNAPS, _snap_ok(sid))
+    index = os.path.join(folder, 'snapshot-index.json')
+    if not os.path.exists(index):
+        index = os.path.join(folder, 'manifest.json')
+    with open(index, encoding='utf-8') as f:
+        meta = json.load(f)
+    if meta.get('id') != sid or not isinstance(meta.get('files'), dict):
+        raise ValueError('The backup index is missing or damaged.')
+    return meta['files']
 
 
 def changes(sid):
     """Files that differ from snapshot sid: [{'file', 'what': changed | added | removed}]."""
-    before, now = _manifest(sid), {rel: _digest(os.path.join(BASE, rel)) for rel in tracked()}
+    before = _manifest(sid)
+    # Even if a change damaged MANIFEST.json we still know every original path.
+    names = set(before).union(tracked())
+    now = {rel: _digest(os.path.join(BASE, rel)) for rel in names if os.path.isfile(os.path.join(BASE, rel))}
     out = [{'file': f, 'what': 'changed'} for f in sorted(before) if f in now and now[f] != before[f]]
     out += [{'file': f, 'what': 'added'} for f in sorted(now) if f not in before]
     out += [{'file': f, 'what': 'removed'} for f in sorted(before) if f not in now]
@@ -167,7 +188,14 @@ def changes(sid):
 def undo(sid):
     """Put every program file back as it was in snapshot sid (files added since are removed)."""
     before = _manifest(sid)
-    for c in changes(sid):
+    todo = changes(sid)
+    # Older backups on Windows could overwrite the installed manifest with the index.
+    for c in todo:
+        if c['what'] != 'added':
+            rel = c['file']
+            if _digest(os.path.join(SNAPS, sid, rel)) != before[rel]:
+                raise ValueError(f'The backup of {rel} is damaged. No files were changed.')
+    for c in todo:
         dst = os.path.join(BASE, c['file'])
         if c['what'] == 'added':
             os.remove(dst)
@@ -179,7 +207,7 @@ def undo(sid):
 
 def check():
     """Syntax checks on the program as it stands. Returns '' when clean, else the first error."""
-    py = ['server.py'] + [f for f in tracked() if f.startswith('fin/')]
+    py = ['server.py'] + [f for f in tracked() if f.startswith('fin/') and f.endswith('.py')]
     if os.path.exists(os.path.join(BASE, 'basis.pyw')):
         py.append('basis.pyw')
     # checked in memory, so no compiled files are written into the program folder
@@ -842,11 +870,6 @@ def retry(settings, cid):
     return {'ok': True}
 
 
-def new_chat():
-    """A chat is created by its first message; this only tells the page to show an empty one."""
-    return {'ok': True, 'chat': None}
-
-
 def rename(cid, title):
     title = re.sub(r'\s+', ' ', str(title or '')).strip()[:80]
     if not title:
@@ -947,6 +970,8 @@ def apply(snap):
 def undo_cli(snap, failed=False):
     """Put the files back as they were before change `snap`, from outside the running program (the launcher after a
     restart that did not come back, or by hand), and leave a note in the chat that made the change."""
+    if failed and restore.rollback(_snap_ok(snap)):
+        return True
     undo(snap)
     said = False
     for c in _all():

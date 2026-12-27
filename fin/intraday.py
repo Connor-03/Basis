@@ -10,7 +10,8 @@ import time
 import urllib.parse
 from datetime import datetime, timedelta, timezone
 
-from .market import eastern_now
+from . import fx
+from .market import eastern as _et, session_at
 
 RANGES = {'1d': ('1d', '5m'), '5d': ('5d', '30m')}
 
@@ -31,20 +32,9 @@ def spark(yahoo, symbols, rng, interval):
             closes = (((resp.get('indicators') or {}).get('quote') or [{}])[0]).get('close') or []
             pts = [(t, c) for t, c in zip(ts, closes) if c is not None]
             if pts:
-                out[r['symbol']] = {'pts': pts, 'prev': (resp.get('meta') or {}).get('chartPreviousClose')}
+                meta = resp.get('meta') or {}
+                out[r['symbol']] = {'pts': pts, 'prev': meta.get('chartPreviousClose'), 'currency': meta.get('currency')}
     return out
-
-
-def _et(ts):
-    """Eastern wall-clock time of a unix timestamp (same DST rule as market.eastern_now)."""
-    utc = datetime.fromtimestamp(ts, timezone.utc)
-    y = utc.year
-    from datetime import date
-    mar = date(y, 3, 8 + (6 - date(y, 3, 8).weekday()) % 7)
-    nov = date(y, 11, 1 + (6 - date(y, 11, 1).weekday()) % 7)
-    start = datetime(y, mar.month, mar.day, 7, tzinfo=timezone.utc)
-    end = datetime(y, nov.month, nov.day, 6, tzinfo=timezone.utc)
-    return (utc + timedelta(hours=-4 if start <= utc < end else -5)).replace(tzinfo=None)
 
 
 def et_offset(ts):
@@ -53,14 +43,10 @@ def et_offset(ts):
 
 
 def session_of(ts):
-    t = _et(ts)
-    m = t.hour * 60 + t.minute
-    if t.weekday() >= 5:
-        return 'closed'
-    return 'regular' if 570 <= m < 960 else 'pre' if 240 <= m < 570 else 'post' if 960 <= m < 1200 else 'closed'
+    return session_at(_et(ts))
 
 
-def series(model, bars, rng):
+def series(model, bars, rng, db=None):
     """Portfolio value on the backbone of VOO's bars (4:00 to 20:00 ET), carrying each holding's last price."""
     voo = (bars.get('VOO') or {}).get('pts') or []
     if not voo:
@@ -75,6 +61,39 @@ def series(model, bars, rng):
         start = datetime(last_day.year, last_day.month, last_day.day, 4, tzinfo=timezone.utc).timestamp() - off
         domain = [start, start + 16 * 3600]
     holdings = [(p['symbol'], p['qty'], p['price']) for p in model['positions'] if p['qty']]
+    # The spark feed is quoted locally, including pence. Use each day's dollar
+    # rate, or carry the model's dollar value if we cannot price the bars.
+    bars = dict(bars)
+    rates = {}
+    for sym, _, _ in holdings:
+        b = bars.get(sym)
+        if not b:
+            continue
+        cur = b.get('currency')
+        if not cur and db:
+            cur = (db.one('SELECT currency FROM symbols WHERE symbol=?', (sym,)) or {}).get('currency')
+            if not cur:
+                row = db.one('SELECT data FROM quotes WHERE symbol=?', (sym,))
+                if row:
+                    import json
+                    q = json.loads(row['data'])
+                    cur = q.get('native_currency') or q.get('currency')
+        cur = fx.code(cur)
+        if not fx.foreign(cur):
+            continue
+        pts = []
+        for ts, value in b['pts']:
+            key = (cur, _et(ts).date().isoformat())
+            if key not in rates:
+                rates[key] = fx.rate_on(db, *key) if db else None
+            if rates[key]:
+                pts.append((ts, value * rates[key]))
+        if pts:
+            first = (_et(pts[0][0]).date() - timedelta(days=1)).isoformat()
+            prev_rate = fx.rate_on(db, cur, first)
+            bars[sym] = {'pts': pts, 'prev': b.get('prev') * prev_rate if b.get('prev') and prev_rate else None}
+        else:
+            bars.pop(sym)
     fixed = model['net_worth'] - sum(q * (px or 0) for _, q, px in holdings)     # cash, options, other assets
     cursors = {}
     values = []
@@ -110,23 +129,3 @@ def series(model, bars, rng):
     return {'range': rng, 'ts': timeline, 'value': values, 'bench': bench, 'bench_prev': bench_prev, 'prev_close': prev_close,
             'domain': domain, 'et_offset': off, 'session': [session_of(t) for t in timeline],
             'labels': [_et(t).strftime('%Y-%m-%d %H:%M') for t in timeline], 'built': time.time()}
-
-
-def extended_value(model, quotes):
-    """Net worth at pre-market or after-hours prices, and the move since the regular close."""
-    move = 0.0
-    when = None
-    for p in model['positions']:
-        q = quotes.get(p['symbol']) or {}
-        reg = q.get('regularMarketPrice')
-        ext, t = None, None
-        if q.get('postMarketPrice') and (q.get('postMarketTime') or 0) > (q.get('regularMarketTime') or 0):
-            ext, t = q['postMarketPrice'], q.get('postMarketTime')
-        if q.get('preMarketPrice') and (q.get('preMarketTime') or 0) > max(q.get('regularMarketTime') or 0, t or 0):
-            ext, t = q['preMarketPrice'], q.get('preMarketTime')
-        if ext and reg:
-            move += p['qty'] * (ext - reg)
-            when = max(when or 0, t or 0)
-    if not when:
-        return None
-    return {'net_worth': model['net_worth'] + move, 'move': move, 'at': when, 'session': session_of(when)}

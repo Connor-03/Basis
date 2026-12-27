@@ -3,7 +3,8 @@ every trading day since 2010 so today can be lined up against past tops and agai
 
 Fourteen readings in four groups, from the data the Doom score already keeps (fin/doom.py). Each becomes 0-100, where
 100 is the most greed: CNN Fear & Greed and Crypto Fear & Greed are already on that scale; every other reading is
-ranked against every trading day of its own history since 2010 (a VIX lower than on 95% of those days scores 95).
+ranked against every earlier trading day of its own history since 1990 (a VIX lower than on 95% of those days scores
+95), exactly as the Doom score does it: no day is scored with anything that came after it.
 - Greed (40%): CNN Fear & Greed; VIX (low means nobody expects big swings); VIX against the 3-month VIX (well under 1
   means nobody is paying up for protection next month); put/call ratio and junk bond spread (low means few hedges and
   easy credit).
@@ -14,8 +15,8 @@ ranked against every trading day of its own history since 2010 (a VIX lower than
   average.
 A group with nothing on a day is left out that day and the others are reweighted, as in the Doom score.
 
-The hindsight this page is for: a euphoria cycle is followed by a doom cycle. Each past cycle is paired with the next
-Doom peak, to show what selling at the top and buying back in the panic would have done.
+High readings have not reliably come before falls: the page shows what followed them beside the same measure for any
+day (doom._after).
 """
 import bisect
 
@@ -112,22 +113,9 @@ def compute(db, c=None):
     at = doom._asof(b200)
     e['btc_200'] = [at(d, max_age=4) for d in days]
 
-    scores, refs = {}, {}
+    scores = {}
     for key, grp, name, how, unit in COMPONENTS:
-        vals = e[key]
-        if how == 'direct':
-            scores[key] = list(vals)
-            continue
-        ref = sorted(v for v in vals[first:] if v is not None)
-        if len(ref) < 100:
-            scores[key] = [None] * n
-            continue
-        refs[key] = ref
-        m = len(ref)
-        if how == 'high':
-            scores[key] = [100.0 * bisect.bisect_left(ref, v) / m if v is not None else None for v in vals]
-        else:
-            scores[key] = [100.0 * (m - bisect.bisect_right(ref, v)) / m if v is not None else None for v in vals]
+        scores[key] = list(e[key]) if how == 'direct' else doom._ranked(e[key], how, c['i0'])
     group_scores = {g: [] for g, _, _ in GROUPS}
     total = []
     for i in range(n):
@@ -141,11 +129,11 @@ def compute(db, c=None):
                 wsum += w
         total.append(a / wsum if wsum else None)
     return {'days': days, 'spx': spx, 'raw': e, 'scores': scores, 'groups': group_scores, 'total': total,
-            'pe': c['pe'], 'first': first, 'ref': refs, 'doom': c['total']}
+            'tr': c['tr'], 'pe': c['pe'], 'first': first, 'doom': c['total'], 'whole': c['whole']}
 
 
-def _snapshot(u, i):
-    return {'date': u['days'][i], 'score': u['total'][i], 'label': label(u['total'][i]),
+def _snapshot(u, i, panel=None):
+    return {'panel': panel(i) if panel else None, 'date': u['days'][i], 'score': u['total'][i], 'label': label(u['total'][i]),
             'groups': {g: u['groups'][g][i] for g, _, _ in GROUPS},
             'components': {k: {'raw': u['raw'][k][i], 'score': u['scores'][k][i]} for k, *_ in COMPONENTS},
             'pe': {'spx': u['pe']['spx'][i], 'ndx': u['pe']['ndx'][i]}, 'doom': u['doom'][i]}
@@ -158,48 +146,9 @@ def _hottest(u, i, k=3):
 
 
 # ---- what followed ------------------------------------------------------------------------------------------------
-def _episodes(u, level, gap=40, horizon=126):
-    """Each time the score first reached `level` after at least `gap` trading days below it: the S&P 500's deepest
-    drop from that day in the next six months, the highest score in that time, and the S&P 500 return after."""
-    days, tot, spx = u['days'], u['total'], u['spx']
-    out, below = [], gap
-    for i in range(u['first'], len(days)):
-        s = tot[i]
-        if s is None:
-            continue
-        if s >= level and below >= gap:
-            end = min(len(days) - 1, i + horizon)
-            low_i = min(range(i, end + 1), key=lambda j: spx[j])
-            peak_i = max(range(i, end + 1), key=lambda j: tot[j] or 0)
-            fwd = {str(k): (spx[i + k] / spx[i] - 1) if i + k < len(days) else None for k in (63, 252)}
-            out.append({'date': days[i], 'score': s, 'drop': spx[low_i] / spx[i] - 1, 'low_date': days[low_i],
-                        'days_to_low': low_i - i, 'peak_score': tot[peak_i], 'peak_date': days[peak_i], 'fwd': fwd,
-                        'complete': i + horizon < len(days), 'name': event_name(days[peak_i]) or event_name(days[i])})
-        below = 0 if s >= level else below + 1
-    return out
-
-
-def _cycles(tot, first, start, calm, calm_days):
-    out, cur, k = [], None, 0
-    for i in range(first, len(tot)):
-        s = tot[i]
-        if s is None:
-            continue
-        if cur is None:
-            if s >= start:
-                cur, k = {'start': i, 'peak': i}, 0
-            continue
-        if s > tot[cur['peak']]:
-            cur['peak'] = i
-        k = k + 1 if s < calm else 0
-        if k >= calm_days:
-            cur['end'] = i
-            out.append(cur)
-            cur = None
-    if cur:
-        cur['calm'] = k
-        out.append(cur)
-    return out
+def _episodes(u, level):
+    """Each time the score first reached `level`, and what the S&P 500 did next (doom._episodes)."""
+    return doom._episodes(u, level, name=event_name)
 
 
 # euphoria cycles: one starts when the score reaches CYCLE_START, its peak is the highest score until it ends, and it
@@ -212,29 +161,20 @@ def _median(xs):
     return (xs[len(xs) // 2] if len(xs) % 2 else (xs[len(xs) // 2 - 1] + xs[len(xs) // 2]) / 2) if xs else None
 
 
-def _cycle_rows(u):
-    """Each euphoria cycle, paired with the Doom cycle that came after its peak."""
-    days, tot, spx, dtot = u['days'], u['total'], u['spx'], u['doom']
+def _cycle_rows(u, raw=None):
+    """Euphoria cycles from the saved readings or a fresh scan."""
+    days, tot, spx = u['days'], u['total'], u['spx']
     n = len(days)
-    dc = _cycles(dtot, u['first'], doom.CYCLE_START, doom.CALM, doom.CALM_DAYS)
+    if raw is None:
+        raw = doom._scan(tot, u['first'], CYCLE_START, CALM, CALM_DAYS, ERA)
     out = []
-    for x in _cycles(tot, u['first'], CYCLE_START, CALM, CALM_DAYS):
+    for x in raw:
         st, pk, end = x['start'], x['peak'], x.get('end')
         last = end if end is not None else n - 1
-        row = {'start': days[st], 'peak_date': days[pk], 'peak': tot[pk], 'end': days[end] if end is not None else None,
-               'name': event_name(days[pk]), 'era': tot[pk] >= ERA, 'days_to_peak': pk - st, 'length': last - st,
+        row = {'start': days[st], 'peak_date': days[pk], 'peak': x['score'], 'end': days[end] if end is not None else None,
+               'name': event_name(days[pk]), 'era': x['era'], 'version': x['version'], 'days_to_peak': pk - st, 'length': last - st,
                'hot': _hottest(u, pk),
-               'spx_from_peak': {str(k): (spx[pk + k] / spx[pk] - 1) if pk + k < n else None for k in (63, 252)},
                'path': [round(tot[j], 1) if tot[j] is not None else None for j in range(st, min(last, st + 250) + 1)]}
-        nxt = next((d for d in dc if d['peak'] > pk), None)
-        if nxt:
-            dpk, dend = nxt['peak'], nxt.get('end', n - 1)
-            top = max(range(st, dpk + 1), key=lambda j: spx[j])
-            low = min(range(top, dend + 1), key=lambda j: spx[j])
-            row['next_doom'] = {'start': days[nxt['start']], 'peak_date': days[dpk], 'peak': dtot[dpk], 'open': 'end' not in nxt,
-                                'name': doom.event_name(days[dpk]), 'days_after': dpk - pk,
-                                'spx_peak_to_peak': spx[dpk] / spx[pk] - 1, 'spx_start_to_peak': spx[dpk] / spx[st] - 1,
-                                'spx_top_date': days[top], 'spx_low_date': days[low], 'spx_top_to_low': spx[low] / spx[top] - 1}
         if end is None:
             now, since = tot[n - 1], n - 1 - pk
             phase = 'Rising' if since <= 2 else 'Cooling' if now < CALM else 'Fading' if tot[pk] - now >= 10 else 'Peaking'
@@ -270,7 +210,7 @@ def _swings(xs, th):
     return pts, mode == 'down'
 
 
-def your_tops(u, personal, th=0.15):
+def your_tops(u, personal, th=0.15, panel=None):
     """Every high of your time-weighted portfolio that was followed by a fall of th or more, with the market's
     readings that day and what came after."""
     if not personal or not personal.get('dates'):
@@ -298,7 +238,7 @@ def your_tops(u, personal, th=0.15):
         run_up = ix[i] / ix[ago] - 1 if ix[ago] else None
         ongoing = falling and k + 2 == len(pts)
         back = next((q for q in range(j + 1, len(ix)) if ix[q] is not None and ix[q] >= ix[i]), None)
-        out.append({'date': d, 'score': u['total'][ui], 'label': label(u['total'][ui]), 'max_before': u['total'][best],
+        out.append({'date': d, 'score': u['total'][ui], 'panel': panel(ui) if panel else None, 'label': label(u['total'][ui]), 'max_before': u['total'][best],
                     'max_before_date': days[best], 'hot': _hottest(u, ui), 'run_up_3m': run_up,
                     'leverage': lev[i] if i < len(lev) else None, 'low_date': dlow, 'fall': ix[j] / ix[i] - 1,
                     'days_to_low': j - i, 'ongoing': ongoing, 'back': pd_[back] if back is not None else None,
@@ -309,13 +249,14 @@ def your_tops(u, personal, th=0.15):
 
 
 def summary(db, personal=None, c=None):
-    """Everything the Euphoria dashboard shows. personal: {'dates', 'index', 'leverage'} from the model."""
+    """Everything the Euphoria Dashboard shows. personal: {'dates', 'index', 'leverage'} from the model."""
     u = compute(db, c)
     if not u:
         return None
     n = len(u['days'])
     now_i = max(i for i in range(n) if u['total'][i] is not None)
-    now = _snapshot(u, now_i)
+    panel, panel_set = doom._panel(COMPONENTS, GROUPS, u)
+    now = _snapshot(u, now_i, panel)
     now['hot'] = _hottest(u, now_i)
     marks = []
     for mk in MARKS:
@@ -328,10 +269,10 @@ def summary(db, personal=None, c=None):
         top = max(range(i, max(end, i + 1)), key=lambda j: u['spx'][j])
         rec = next((j for j in range(top + 1, n) if u['spx'][j] >= u['spx'][top]), None)
         low = min(range(top, rec if rec else n), key=lambda j: u['spx'][j])
-        marks.append({**_snapshot(u, i), 'key': mk['key'], 'name': mk['label'], 'spx_top': u['days'][top],
+        marks.append({**_snapshot(u, i, panel), 'key': mk['key'], 'name': mk['label'], 'spx_top': u['days'][top],
                       'spx_low': u['days'][low], 'spx_fall': u['spx'][low] / u['spx'][top] - 1,
                       'spx_back': u['days'][rec] if rec else None})
-    tops = your_tops(u, personal)
+    tops = your_tops(u, personal, panel=panel)
     if personal and personal.get('dates'):
         run, dd = None, {}
         for d, v in zip(personal['dates'], personal['index']):
@@ -342,41 +283,27 @@ def summary(db, personal=None, c=None):
         at = doom._asof(dd)
         for snap in [now] + marks:
             snap['you_dd'] = at(snap['date'], max_age=5)
-    level = int(round(now['score']))
+    level = int(now['score'])                            # the last whole number the score has reached
     levels = []
     for lv in sorted({60, 70, 80} | ({level} if level >= 50 else set())):
-        done = [e for e in _episodes(u, lv) if e['complete']]
-        if not done:
-            continue
-        f12 = [e['fwd']['252'] for e in done if e['fwd']['252'] is not None]
-        levels.append({'level': lv, 'now': lv == level, 'count': len(done), 'median_drop': _median([e['drop'] for e in done]),
-                       'worst_drop': min(e['drop'] for e in done), 'worst_date': min(done, key=lambda e: e['drop'])['date'],
-                       'dip5': sum(1 for e in done if e['drop'] <= -0.05), 'dip10': sum(1 for e in done if e['drop'] <= -0.10),
-                       'median_peak': _median([e['peak_score'] for e in done]),
-                       'up_12m': sum(1 for x in f12 if x > 0), 'n_12m': len(f12), 'median_12m': _median(f12)})
+        ix = doom._first_reached(u, lv)
+        a = doom._after(u, ix)[0]
+        if a['n_6m']:
+            levels.append({'level': lv, 'now': lv == level, 'count': len(ix), **a})
     eps = _episodes(u, max(level, 60))
-    cyc = _cycle_rows(u)
+    raw, _ = doom._keep(db, 'euphoria', u['days'], u['total'], u['first'], (CYCLE_START, CALM, CALM_DAYS, ERA), u['whole'])
+    cyc = _cycle_rows(u, raw)
     cur = cyc[-1] if cyc and cyc[-1].get('open') else None
     past = [x for x in cyc if not x.get('open')]
-    paired = [x for x in past if x.get('next_doom')]
-    lower = [x for x in paired if x['next_doom']['spx_peak_to_peak'] < 0]
     eras = [x for x in past if x['era']]
-    cycle = {'rules': {'start': CYCLE_START, 'calm': CALM, 'calm_days': CALM_DAYS, 'era': ERA,
-                       'doom_start': doom.CYCLE_START}, 'current': cur, 'past': past,
-             'hindsight': {'count': len(paired), 'lower': len(lower),
-                           'median_peak_to_peak': _median([x['next_doom']['spx_peak_to_peak'] for x in paired]),
-                           'median_start_to_peak': _median([x['next_doom']['spx_start_to_peak'] for x in paired]),
-                           'lower_from_start': sum(1 for x in paired if x['next_doom']['spx_start_to_peak'] < 0),
-                           'median_top_to_low': _median([x['next_doom']['spx_top_to_low'] for x in paired]),
-                           'median_days': _median([x['next_doom']['days_after'] for x in paired]),
-                           'longest': max((x['length'] for x in past), default=None),
-                           'longest_start': max(past, key=lambda x: x['length'])['start'] if past else None} if paired else None,
+    cycle = {'rules': {'start': CYCLE_START, 'calm': CALM, 'calm_days': CALM_DAYS, 'era': ERA},
+             'current': cur, 'past': past,
              'era_stats': {'count': len(eras), 'median_peak': _median([x['peak'] for x in eras]),
                            'median_length': _median([x['length'] for x in eras])} if eras else None}
     start = u['first']
-    return {'now': now, 'marks': marks, 'levels': levels, 'episodes': eps, 'cycle': cycle, 'tops': tops,
-            'history': {'dates': u['days'][start:], 'score': [round(x, 1) if x is not None else None for x in u['total'][start:]],
-                        'doom': [round(x, 1) if x is not None else None for x in u['doom'][start:]],
+    return {'now': now, 'marks': marks, 'panel': panel_set, 'levels': levels, 'any': doom._any_day(u), 'episodes': eps, 'cycle': cycle, 'tops': tops,
+            'history': {'dates': u['days'][start:], 'score': [round(x, 3) if x is not None else None for x in u['total'][start:]],
+                        'doom': [round(x, 3) if x is not None else None for x in u['doom'][start:]],
                         'spx': [round(x, 2) for x in u['spx'][start:]]},
             'groups': [{'key': g, 'name': nm, 'weight': w} for g, nm, w in GROUPS],
             'components': [{'key': k, 'group': g, 'name': nm, 'how': how, 'unit': un} for k, g, nm, how, un in COMPONENTS],

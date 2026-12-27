@@ -646,12 +646,14 @@ def _moves(db, syms):
 
 def _eastern_day(ts):
     """The trading day a story lands on: its date in New York, the next day when it came out after the close."""
-    et = datetime.fromtimestamp(ts, timezone.utc) - timedelta(hours=5)
-    if et.hour >= 16:
-        et += timedelta(days=1)
-    while et.weekday() >= 5:
-        et += timedelta(days=1)
-    return et.date().isoformat()
+    from . import market
+    et = market.eastern(ts)
+    day = et.date()
+    if et >= market.close_time(day):
+        day += timedelta(days=1)
+    while not market.trading_day(day):
+        day += timedelta(days=1)
+    return day.isoformat()
 
 
 def indexes(quotes):

@@ -28,7 +28,10 @@ import webbrowser
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 os.environ['FIN_MODE'] = 'desktop'
-from fin import paths, proc  # noqa: E402
+# Keep the working recovery code in memory across a failed upgrade.
+from fin import agent, paths, proc  # noqa: E402
+
+SERVICE = bool(os.environ.get('FIN_SERVICE'))
 
 WIN = sys.platform == 'win32'
 RUN = os.path.join(paths.DATA, 'run.json')
@@ -91,9 +94,10 @@ def free_port(want):
 
 def start_server(port):
     out = open(os.path.join(paths.LOGS, 'server.log'), 'a', encoding='utf-8')
-    env = dict(os.environ, FIN_MODE='desktop')
-    return proc.popen([sys.executable, '-B', '-X', 'utf8', os.path.join(HERE, 'server.py'), '--port', str(port)],
-                      cwd=HERE, env=env, stdout=out, stderr=out, stdin=subprocess.DEVNULL)
+    env = dict(os.environ, FIN_MODE='desktop', FIN_LAUNCHED='1')
+    with out:
+        return proc.popen([sys.executable, '-B', '-X', 'utf8', os.path.join(HERE, 'server.py'), '--port', str(port)],
+                          group=True, cwd=HERE, env=env, stdout=out, stderr=out, stdin=subprocess.DEVNULL)
 
 
 def wait_up(port, server, seconds):
@@ -202,7 +206,6 @@ def watch_windows(port):
 def undo(snap):
     """Put the program's files back as they were before change `snap` (fin/agent.py keeps the copies)."""
     try:
-        from fin import agent
         agent.undo_cli(snap, failed=True)
         log('undone', snap)
     except Exception as e:
@@ -211,6 +214,16 @@ def undo(snap):
 
 def main():
     args = sys.argv[1:]
+    if args == ['--prepare-uninstall']:
+        from fin import maintenance
+        try:
+            warning = maintenance.main(['uninstall'])
+            if warning:
+                tell(warning)
+            return 0
+        except Exception as e:
+            tell(f'Basis could not finish preparing to uninstall. {e}')
+            return 1
     headless = '--no-window' in args
     background = '--background' in args                  # Server Mode starting at sign-in: no window until asked
     want = int(args[args.index('--port') + 1]) if '--port' in args else PORT
@@ -225,12 +238,28 @@ def main():
             return 0
     except (OSError, ValueError):
         pass
-    port = free_port(want)
+    port = want if SERVICE else free_port(want)
+    if SERVICE and status(port):
+        tell(f'Another Basis is using port {port}.')
+        return 1
     server = start_server(port)
     with open(RUN, 'w', encoding='utf-8') as f:
         json.dump({'port': port, 'pid': os.getpid(), 'at': time.time()}, f)
     log(f'starting {paths.NAME} {paths.version()} on port {port}')
+    stopping = False
+    if SERVICE:
+        import signal
+
+        def stop(signum, frame):
+            nonlocal stopping
+            stopping = True
+            if server.poll() is None:
+                server.terminate()
+
+        signal.signal(signal.SIGTERM, stop)
     if not wait_up(port, server, 90):
+        if stopping:
+            return 0
         tell(f'{paths.NAME} could not start. The details are in:\n{os.path.join(paths.LOGS, "server.log")}')
         proc.kill_tree(server)
         return 1
@@ -243,7 +272,7 @@ def main():
         while True:
             time.sleep(1)
             code = server.poll()
-            if code == 0:                                    # it was told to quit
+            if stopping or code == 0:                        # it was told to quit
                 break
             if code is not None:
                 snap = ''
@@ -263,6 +292,8 @@ def main():
                         return 1
                 server = start_server(port)
                 if not wait_up(port, server, 90):
+                    if stopping:
+                        break
                     proc.kill_tree(server)
                     if snap:
                         log('did not come back; undoing', snap)
@@ -291,7 +322,8 @@ def main():
     except KeyboardInterrupt:
         pass
     finally:
-        post(port, '/api/quit', {})
+        if not stopping and server.poll() is None:
+            post(port, '/api/quit', {})
         try:
             server.wait(timeout=5)
         except subprocess.TimeoutExpired:

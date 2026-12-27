@@ -1,4 +1,4 @@
-"""Weekly review: how a week went against the S&P 500, the Nasdaq-100 and M2, which holdings moved it, what came in
+"""Weekly Review: how a week went against the S&P 500, the Nasdaq-100 and M2, which holdings moved it, what came in
 and went out, the margin cushion and the loan from start to end, and the week's top stories.
 
 A week runs Monday to Friday and starts from the last close before its Monday. The gain is the change in net worth
@@ -17,6 +17,8 @@ share. What you made over that is your real gain.
 from collections import defaultdict
 from datetime import date, datetime, timedelta
 
+from . import market
+
 BENCH = (('VOO', 'S&P 500'), ('QQQM', 'Nasdaq-100'))
 SIGN = {'buy': 1, 'in': 1, 'sell': -1, 'out': -1}
 DIVS = ('dividend', 'dividend_in_lieu')
@@ -33,9 +35,9 @@ def weeks(dates, today):
     """Mondays of the weeks with a close in them, newest first; the default is the newest week that has ended (on a
     weekend, the one just ended)."""
     t = date.fromisoformat(today)
-    ms = sorted({monday(d) for d in dates if d <= today and date.fromisoformat(d).weekday() < 5}, reverse=True)
+    ms = sorted({monday(d) for d in dates if d <= today and market.trading_day(date.fromisoformat(d))}, reverse=True)
     ms = [m for m in ms if dates and m.isoformat() > dates[0]][:KEEP]
-    done = [m for m in ms if m + timedelta(days=4) < t or t.weekday() >= 5]
+    done = [m for m in ms if market.week_end(m) < t]
     return [m.isoformat() for m in ms], (done[0] if done else (ms[0] if ms else None))
 
 
@@ -64,7 +66,7 @@ def review(m, prices, mon, today, live=None, m2_yoy=None, stories=None):
     h = m['history']
     dates, value, flow, loan = h['dates'], h['value'], h['flow'], h['loan']
     mon_d = date.fromisoformat(mon)
-    fri = (mon_d + timedelta(days=4)).isoformat()
+    fri = market.week_end(mon_d).isoformat()
     i_s = max((i for i, d in enumerate(dates) if d < mon), default=None)
     i_e = max((i for i, d in enumerate(dates) if d <= fri and d <= today), default=None)
     if i_s is None or i_e is None or i_e <= i_s:
@@ -155,7 +157,7 @@ def review(m, prices, mon, today, live=None, m2_yoy=None, stories=None):
         for r in a.get('expense_rows') or ():
             if s < r['date'] <= e and r.get('sub') == 'margin_interest':
                 money['margin_interest'] += r['amount']
-        for r in a.get('opt_cash') or ():                 # selling contracts, less buying them back (fin/goal.py)
+        for r in a.get('opt_cash') or ():                 # selling contracts, less buying them back
             if s < r['date'] <= e:
                 money['premium'] += r['amount']
 
@@ -169,10 +171,10 @@ def review(m, prices, mon, today, live=None, m2_yoy=None, stories=None):
 
     # ---- the margin accounts: cushion and loan at the start and the end ----
     margin = []
-    per = {x['account']: x['value'] for x in h.get('accounts') or ()}
+    per = {x.get('account_id'): x['value'] for x in h.get('accounts') or ()}
     for mg in m['margin']:
-        acct = next((a for a in m['accounts'] if a['name'] == mg['account']), None)
-        series = per.get(mg['account'])
+        acct = next((a for a in m['accounts'] if a['id'] == mg.get('account_id')), None)
+        series = per.get(mg.get('account_id'))
         if not acct or not series or series[i_s] is None:
             continue
         rates = {r['symbol']: r['pct'] for r in mg['rows'] if r.get('pct') is not None}
@@ -195,7 +197,7 @@ def review(m, prices, mon, today, live=None, m2_yoy=None, stories=None):
             end = mg['excess'] if current else cushion_at(i_e, e)
         except Exception:
             continue
-        margin.append({'account': mg['account'], 'cushion_start': round(start, 2), 'cushion_end': round(end, 2)})
+        margin.append({'account': mg['account'], 'account_id': mg['account_id'], 'cushion_start': round(start, 2), 'cushion_end': round(end, 2)})
 
     def lev(i):
         return (value[i] + loan[i]) / value[i] if value[i] > 0 else None
@@ -231,10 +233,9 @@ def _held(acct, prices, now_qty, d):
 def top_stories(rows, mon, fri, n=3):
     """The week's biggest stories on your holdings from the Briefing's ranked list: significance squared times the
     holding's share to the 0.7 (no fading inside the week), one per holding."""
-    lo = datetime.fromisoformat(mon + 'T00:00:00-05:00').timestamp()
-    hi = datetime.fromisoformat(fri + 'T23:59:59-05:00').timestamp() + 2 * 86400     # the weekend after counts
+    hi = (date.fromisoformat(fri) + timedelta(days=2)).isoformat()
     pick, seen = [], set()
-    for x in sorted((r for r in rows if lo <= r['at'] <= hi), key=lambda r: -(r['significance'] ** 2) * max(r.get('share') or 0.0005, 0.0005) ** 0.7):
+    for x in sorted((r for r in rows if mon <= market.eastern(r['at']).date().isoformat() <= hi), key=lambda r: -(r['significance'] ** 2) * max(r.get('share') or 0.0005, 0.0005) ** 0.7):
         if x['symbol'] in seen:
             continue
         seen.add(x['symbol'])

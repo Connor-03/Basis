@@ -1,5 +1,5 @@
-"""Stock analysis: any stock, fund or coin, read with the yardsticks the rest of Basis uses. Everything comes from Yahoo
-(no keys) and from the Doom and Euphoria cycles this app already keeps (fin/doom.py, fin/euphoria.py).
+"""Stock Analysis: any stock, fund or coin, read with the yardsticks the rest of Basis uses. Everything comes from Yahoo
+and the SEC (no keys) and from the Doom and Euphoria cycles this app already keeps (fin/doom.py, fin/euphoria.py).
 
 For one symbol:
 - Performance against VOO and against the M2 money supply, from 1 month to 10 years, dividends included (Yahoo's
@@ -8,26 +8,33 @@ For one symbol:
   EV/EBITDA, price/free cash flow, and the P/E now against its own last three years.
 - Every era of doom since 2010 (a doom cycle that peaked at 80 or higher): how far it fell, from its highest close
   in the three months before the cycle began up to the doom peak (its high before the era), to its lowest close
-  before the cycle ended; its P/E (price/sales without earnings) at that low; and its highest close in the euphoria
-  cycles (euphoria score 70 or higher) that came before the next era of doom, against that low and against its high
-  before the era.
+  before the cycle ended; its P/E (price/sales without earnings) at that low; and its highest close inside the euphoria
+  cycles (euphoria score 70 or higher, finished ones only) that began after that low and before the next era of doom,
+  against that low and against its high before the era. Until the next era of doom begins that climb isn't over, so it is
+  shown and not counted.
 - Every euphoria cycle: its highest close in the cycle, its P/E there, and how far it fell after.
-- Earnings and sales "of the time": twelve-month figures between Yahoo's reported years and quarters, on a straight
-  line from one report to the next. Yahoo keeps about four years of them, so only recent eras get a P/E.
+- Earnings and sales "of the time": the last twelve-month figure anyone could have known by then. For a company that files
+  with the SEC, as first reported, from the day it was filed, back to about 2009 and in today's shares. For the rest,
+  Yahoo's few years, taken as known REPORT_LAG days after the period ends (an estimate). These rebuilt P/Es describe the
+  past; they are not a tested record.
 
 Its recent high, measured the way an era measures it: its highest close since three months before the doom cycle
 that is on began (the last three months when none is on).
-Doom-era value, what it would cost if it fell the way it has in eras of doom: the average of (a) its recent high less
-its median fall in past eras and (b) its median P/E at past era lows times its earnings now (price/sales and its
-sales now when it has no earnings).
-Euphoria target, what it would cost in the next euphoric market: the average of (a) its recent high moved by its
-median peak in the euphoria after each past era, against its high before that era, and (b) its median P/E at its
-highs in past euphoria cycles times its earnings now (price/sales and sales now without earnings). Earnings now on
-both sides: the P/Es of the past are on reported earnings, so they are not put on analysts' forward estimates.
+Doom-era value (past crash prices), what it would cost if it fell the way it has in eras of doom: the average of the
+methods with enough eras behind them, (a) its recent high less its median fall in past eras (3 eras or more) and (b) its
+median P/E at past era lows times its earnings now (2 or more; price/sales and its sales now when it has no earnings). A
+method with fewer is shown with its count and left out; with none there is no value. While an era of doom is on, the
+lower of that value and its lowest close since its high is shown beside it, and never graded.
+Euphoria target (past euphoric peaks), what it would cost in the next euphoric market: the same average of (a) its recent
+high moved by its median peak in the euphoria after each past era, against its high before that era, and (b) its median
+P/E at its highs in finished euphoria cycles times its earnings now (price/sales and sales now without earnings).
+Earnings now on both sides: the P/Es of the past are on reported earnings, so they are not put on analysts' forward
+estimates.
 A P/E over 300 or a price/sales over 100 (almost no earnings or sales at the time) is left out of the medians, and the
 reading is not used at all when a third or more of its values are that high (a company valued on something else).
 
-Grades A to F as on the Analysis page; GRADES has every cut, and the overall grade is their average.
+Grades A to F as on the Analysis page; GRADES has every cut, and the overall grade is their average when at least
+MIN_CHECKS of the ten can be graded. With fewer there is no letter anywhere: the evidence is too thin.
 
 Data kept: Yahoo quoteSummary (kind 'stock', 12 hours), fundamentals timeseries (kind 'fin', 6 days) and news (kind
 'news', 2 hours) in the fundamentals table; daily closes since mid-2009 in stock_daily (new bars every 6 hours, all of
@@ -40,19 +47,26 @@ import time
 import urllib.parse
 from datetime import date, datetime, timedelta, timezone
 
-from . import congress
-from .dip import _cached, _put, _raw, init as _dip_init
+from . import filings, fx, market
+from .db import _cached, _put
 
 MODULES = ('price,summaryDetail,defaultKeyStatistics,financialData,earningsTrend,earningsHistory,recommendationTrend,'
            'upgradeDowngradeHistory,calendarEvents,assetProfile,majorHoldersBreakdown,fundProfile,insiderTransactions')
-SERIES = ('TotalRevenue', 'GrossProfit', 'OperatingIncome', 'NetIncome', 'DilutedEPS', 'FreeCashFlow',
-          'DilutedAverageShares', 'OrdinarySharesNumber', 'TotalDebt', 'CashAndCashEquivalents')
+SERIES = ('TotalRevenue', 'OperatingRevenue', 'GrossProfit', 'OperatingExpense', 'OperatingIncome', 'PretaxIncome', 'TaxProvision', 'NetIncome',
+          'DilutedEPS', 'FreeCashFlow', 'OperatingCashFlow', 'CapitalExpenditure', 'StockBasedCompensation', 'ReconciledDepreciation', 'InterestExpense',
+          'NetInterestIncome', 'RepurchaseOfCapitalStock', 'CashDividendsPaid', 'DilutedAverageShares', 'OrdinarySharesNumber', 'TotalDebt',
+          'CurrentDebt', 'CashAndCashEquivalents', 'CashCashEquivalentsAndShortTermInvestments', 'Inventory', 'AccountsReceivable', 'CurrentAssets',
+          'CurrentLiabilities', 'TotalAssets', 'StockholdersEquity', 'PreferredStock', 'TangibleBookValue', 'InvestedCapital')
+FIN_V = 2                       # raise it when SERIES changes: what is kept is then read again at once
 HISTORY_FROM = '2009-06-01'
 AGES = {'stock': 12 * 3600, 'fin': 6 * 86400, 'news': 2 * 3600}
 PERIODS = [('1m', '1 month', 30), ('3m', '3 months', 91), ('6m', '6 months', 182), ('ytd', 'This year', None),
            ('1y', '1 year', 365), ('3y', '3 years', 1095), ('5y', '5 years', 1826), ('10y', '10 years', 3652)]
 AGREE = 0.35            # a history of earnings or sales is used only if its newest point is this close to Yahoo's own
 MAX_PE, MAX_PS = 300, 100
+REPORT_LAG = 40         # days after a period ends before its figures count as known (an estimate)
+METHOD_MIN = {'fall': 3, 'over': 3, 'pe': 2, 'ps': 2}       # eras behind a method before it counts
+MIN_CHECKS = 5          # of the ten checks below, before there is an overall grade
 
 # key, label, rule (shown in the app), cuts for A, B, C, D (F past the last), lower is better
 GRADES = [
@@ -64,7 +78,7 @@ GRADES = [
     ('fpe', 'Forward P/E', 'Price over next fiscal year\'s expected earnings: A under 15, B 15 to 20, C 20 to 28, '
      'D 28 to 40, F over 40 or no expected profit.', [15, 20, 28, 40], True),
     ('peg', 'Growth for the price', 'Forward P/E over next year\'s expected earnings growth in percent (growth capped '
-     'at 50%): A under 0.75, B 0.75 to 1.25, C 1.25 to 2, D 2 to 3, F over 3 or no growth.', [0.75, 1.25, 2, 3], True),
+     'at 50%): A under 0.75, B 0.75 to 1.25, C 1.25 to 2, D 2 to 3, F over 3. Growth of 2% or less fails.', [0.75, 1.25, 2, 3], True),
     ('own', 'Value vs its past', 'P/E now (price/sales without earnings) against its median of the last 3 years: '
      'A 30% or more under, B 10 to 30% under, C within 10%, D 10 to 30% over, F 30% or more over.',
      [-0.30, -0.10, 0.10, 0.30], True),
@@ -72,25 +86,22 @@ GRADES = [
      'D 30 to 50%, F more than 50% over.', [0, 0.15, 0.30, 0.50], True),
     ('euphoria', 'Euphoria upside', 'Room to its euphoria target: A 100% or more, B 50 to 100%, C 25 to 50%, '
      'D 0 to 25%, F already above it.', [1.0, 0.5, 0.25, 0], False),
-    ('growth', 'Growth', 'Next fiscal year\'s expected earnings growth (sales growth when this year\'s earnings are not '
-     'positive): A 30% or more, B 15 to 30%, C 5 to 15%, D 0 to 5%, F shrinking.', [0.30, 0.15, 0.05, 0], False),
+    ('growth', 'Growth', 'Next fiscal year\'s expected earnings growth (sales growth when this year\'s earnings are known and '
+     'not positive): A 30% or more, B 15 to 30%, C 5 to 15%, D 0 to 5%, F shrinking.', [0.30, 0.15, 0.05, 0], False),
     ('analysts', 'Analysts', 'Mean analyst rating from 1 (strong buy) to 5 (sell), 3 or more analysts: A 1.5 or '
      'better, B to 2.0, C to 2.5, D to 3.0, F worse.', [1.5, 2.0, 2.5, 3.0], True),
-    ('smart', 'Congress and insiders', 'Trades members of Congress made in the last 6 months, on balance: +2 for buying '
-     'of $1M or more, by 3 or more members, or by a member you follow; +1 for less; -1 for selling, -2 for $1M or more, '
-     '3 or more members or one you follow. +1 more if the company\'s own insiders bought shares on the open market. '
-     'A at +2 or more, B +1, C 0, D -1, F -2 or less. A member trading under $15,000 net either way is left out unless you '
-     'follow them. Only graded when there is such a trade.', [2, 1, 0, -1], False),
+    ('insiders', 'Insiders', 'The company\'s own insiders buying shares on the open market in the last 6 months: B. Only graded '
+     'when they did.', [2, 1, 0, -1], False),
 ]
-# the same grade with Congress's trades switched off (Data and settings): the insiders alone
-INSIDERS_ONLY = ('Insiders', 'The company\'s own insiders buying shares on the open market in the last 6 months: B. Only graded '
-                 'when they did. Congress\'s trades count too when they are switched on.')
-SMART_DAYS = 180
+INSIDER_DAYS = 180
 POINTS = {'A': 4, 'B': 3, 'C': 2, 'D': 1, 'F': 0}
 
 
+def _raw(x):
+    return x.get('raw') if isinstance(x, dict) else x
+
+
 def init(db):
-    _dip_init(db)
     db.x('CREATE TABLE IF NOT EXISTS stock_daily(symbol TEXT NOT NULL, d TEXT NOT NULL, close REAL NOT NULL, adj REAL, '
          'PRIMARY KEY(symbol, d)) WITHOUT ROWID')
 
@@ -110,7 +121,9 @@ def _summary(yahoo, sym):
         trend[t.get('period')] = {'end': t.get('endDate'), 'growth': _raw(t.get('growth')),
                                   'eps': _raw(ee.get('avg')), 'eps_low': _raw(ee.get('low')), 'eps_high': _raw(ee.get('high')),
                                   'eps_n': _raw(ee.get('numberOfAnalysts')), 'eps_year_ago': _raw(ee.get('yearAgoEps')),
-                                  'rev': _raw(re_.get('avg')), 'rev_growth': _raw(re_.get('growth')),
+                                  'rev': _raw(re_.get('avg')), 'rev_growth': _raw(re_.get('growth')), 'rev_low': _raw(re_.get('low')),
+                                  'rev_high': _raw(re_.get('high')), 'rev_n': _raw(re_.get('numberOfAnalysts')),
+                                  'rev_cur': re_.get('revenueCurrency'), 'eps_cur': ee.get('earningsCurrency'),
                                   'eps_90d': _raw(et.get('90daysAgo')), 'eps_30d': _raw(et.get('30daysAgo')),
                                   'up_30d': _raw(rv.get('upLast30days')), 'down_30d': _raw(rv.get('downLast30days'))}
     surprises = []
@@ -145,7 +158,7 @@ def _summary(yahoo, sym):
     mh = r.get('majorHoldersBreakdown') or {}
     return {
         'name': pr.get('longName') or pr.get('shortName'), 'short_name': pr.get('shortName'), 'type': pr.get('quoteType'),
-        'exchange': pr.get('exchangeName'), 'currency': pr.get('currency'), 'price': g(pr, 'regularMarketPrice'),
+        'exchange': pr.get('exchangeName'), 'currency': pr.get('currency'), 'fin_currency': fd.get('financialCurrency'), 'price': g(pr, 'regularMarketPrice'),
         'market_cap': g(pr, 'marketCap') or g(sd, 'marketCap'), 'sector': ap.get('sectorDisp') or ap.get('sector'),
         'industry': ap.get('industryDisp') or ap.get('industry'), 'country': ap.get('country'),
         'employees': ap.get('fullTimeEmployees'), 'website': ap.get('website'),
@@ -169,13 +182,15 @@ def _summary(yahoo, sym):
         'op_margin': g(fd, 'operatingMargins'), 'net_margin': g(fd, 'profitMargins'), 'fcf': g(fd, 'freeCashflow'),
         'ocf': g(fd, 'operatingCashflow'), 'rev_growth': g(fd, 'revenueGrowth'), 'earn_growth': g(fd, 'earningsGrowth'),
         'trend': trend, 'surprises': surprises, 'rec': rec, 'insider_trades': insiders[:60], 'ups_90d': ups, 'downs_90d': downs, 'grades': grades,
-        'earnings_date': datetime.fromtimestamp(ed[0], timezone.utc).date().isoformat() if ed else None,
+        'earnings_date': market.eastern(ed[0]).date().isoformat() if ed else None,
         'earnings_estimated': bool((cal.get('earnings') or {}).get('isEarningsDateEstimate')),
         'fiscal_year_end': g(ks, 'lastFiscalYearEnd'), 'last_split': ks.get('lastSplitFactor'),
     }
 
 
-def _fin(yahoo, sym):
+def _fin(yahoo, sym, old=None):
+    """The reported figures, a series at a time, laid over what was kept: Yahoo drops whole series now and then (sales and
+    earnings a share in December 2026), and an empty answer never replaces a figure."""
     types = ','.join(p + s for p in ('annual', 'quarterly') for s in SERIES)
     d = yahoo._get(f'https://query2.finance.yahoo.com/ws/fundamentals-timeseries/v1/finance/timeseries/{urllib.parse.quote(sym)}'
                    f'?type={types}&period1={int(time.time()) - 6 * 366 * 86400}&period2={int(time.time())}')
@@ -185,7 +200,16 @@ def _fin(yahoo, sym):
         vals = [(v['asOfDate'], v['reportedValue']['raw']) for v in res.get(typ) or [] if v and v.get('reportedValue')]
         if vals:
             out[typ] = sorted(vals)
-    return out
+            out['currency'] = next((v['currencyCode'] for v in reversed(res[typ]) if v and v.get('currencyCode')), None) or out.get('currency')
+    if not out:
+        return old
+    for p in ('annual', 'quarterly'):                        # total revenue under its other name
+        if not out.get(p + 'TotalRevenue') and out.get(p + 'OperatingRevenue'):
+            out[p + 'TotalRevenue'] = out[p + 'OperatingRevenue']
+    for k, vals in (old or {}).items():
+        if isinstance(vals, list) and (old.get('currency') or out.get('currency')) == out.get('currency'):
+            out[k] = sorted({**{d: v for d, v in vals}, **{d: v for d, v in out.get(k) or []}}.items())
+    return {**out, 'v': FIN_V}
 
 
 def _news(yahoo, sym):
@@ -202,9 +226,10 @@ def _daily(db, yahoo, sym, log=print):
     """Daily closes since mid-2009 into stock_daily. Returns True when new bars came in."""
     meta, at = _cached(db, sym, 'daily')
     meta = meta or {}
-    if at and (datetime.now() - datetime.fromisoformat(at)).total_seconds() < 6 * 3600:
+    old = bool(meta.get('last')) and 'splits' not in meta          # kept by a version that did not note the splits: read now
+    if at and not old and (datetime.now() - datetime.fromisoformat(at)).total_seconds() < 6 * 3600:
         return False
-    full = not meta.get('last') or time.time() - (meta.get('full') or 0) > 7 * 86400
+    full = old or not meta.get('last') or time.time() - (meta.get('full') or 0) > 7 * 86400
     start = HISTORY_FROM if full else (date.fromisoformat(meta['last']) - timedelta(days=10)).isoformat()
     try:
         h = yahoo.history(sym, start)
@@ -229,13 +254,13 @@ def _daily(db, yahoo, sym, log=print):
         c.executemany('INSERT OR REPLACE INTO stock_daily(symbol, d, close, adj) VALUES(?,?,?,?)', rows)
     last = rows[-1][1] if rows else meta.get('last')
     _put(db, sym, 'daily', {**meta, 'last': last, 'full': time.time() if full else meta.get('full'),
-                            'events': max(events, meta.get('events') or ''), 'type': h.get('type') or meta.get('type'),
+                            'events': max(events, meta.get('events') or ''), 'splits': h['splits'] if full else meta['splits'], 'type': h.get('type') or meta.get('type'),
                             'name': h.get('name') or meta.get('name')})
     return bool(rows)
 
 
 def refresh(db, yahoo, sym, log=print, news=True):
-    """Fetch whatever is stale for one symbol. Returns True when something new came in."""
+    """Fetch whatever is stale for one symbol from Yahoo. Returns True when something new came in."""
     init(db)
     new = _daily(db, yahoo, sym, log)
     now = datetime.now()
@@ -243,16 +268,31 @@ def refresh(db, yahoo, sym, log=print, news=True):
         if kind == 'news' and not news:
             continue
         old, at = _cached(db, sym, kind)
-        if at and (now - datetime.fromisoformat(at)).total_seconds() < age and not (kind == 'stock' and old and 'insider_trades' not in old):
+        shape = kind == 'stock' and old and 'fin_currency' not in old or kind == 'fin' and (old or {}).get('v') != FIN_V
+        if at and (now - datetime.fromisoformat(at)).total_seconds() < age and not shape:
             continue
         try:
-            data = _summary(yahoo, sym) if kind == 'stock' else _fin(yahoo, sym) if kind == 'fin' else _news(yahoo, sym)
+            data = (_summary(yahoo, sym) if kind == 'stock' else _fin(yahoo, sym, old) if kind == 'fin' else _news(yahoo, sym)) or old
         except Exception as e:
             log(f'stock {kind} {sym}: {str(e)[:120]}')
             data = old                                   # keep what we had; try again after the usual wait
         _put(db, sym, kind, data)
         new = True
+    # a company that reports in another currency: the rate, before any of its figures meets the price
+    s = _cached(db, sym, 'stock')[0] or {}
+    curs = [s.get('fin_currency'), s.get('currency')]
+    curs.extend(t.get(k) for t in (s.get('trend') or {}).values() for k in ('rev_cur', 'eps_cur'))
+    curs = {fx.code(c) for c in curs if c and fx.foreign(c) and not fx.rate_on(db, c, back=1)}
+    if curs:
+        fx.fetch_now(yahoo, db, curs)
     return new
+
+
+def refresh_filings(db, sym, log=print):
+    """The company's own filings (fin/filings.py), for a stock only: a fund's or a coin's are of no use here."""
+    if '-USD' in sym or '^' in sym or '=' in sym or ((_cached(db, sym, 'stock')[0] or {}).get('type') or 'EQUITY') != 'EQUITY':
+        return None
+    return filings.state(db, sym, log)
 
 
 def fetched(db, sym):
@@ -283,28 +323,30 @@ def _levels(fin, name):
 
 
 class Line:
-    """A value on any day: on a straight line between the points around it, flat after the last point, and for up
-    to `reach` days before the first."""
+    """A reported figure on any day: the last one known by then, `lag` days after its period ended, or from the day it was
+    filed when points are (period end, value, day filed). Nothing before the first is known, and nothing in between is
+    guessed."""
 
-    def __init__(self, points, reach=150):
-        self.p = [(date.fromisoformat(d).toordinal(), v) for d, v in points if v is not None]
-        self.t = [t for t, _ in self.p]
-        self.reach = reach
+    def __init__(self, points, lag=REPORT_LAG):
+        points = [x for x in points if x[1] is not None]
+        self.ends = [x[0] for x in points]
+        self.p = [(date.fromisoformat(x[0]).toordinal(), x[1]) for x in points]
+        self.t = [date.fromisoformat(x[2]).toordinal() if len(x) > 2 else t + lag for x, (t, _) in zip(points, self.p)]
+        self.filed = bool(points) and len(points[0]) > 2
+        for i in range(1, len(self.t)):                      # a late filing can't be known before the one that followed it
+            self.t[i] = max(self.t[i], self.t[i - 1])
+
+    def quarterly(self, since):
+        """Whether every quarter since a day has its own twelve-month figure, so that a comparison over time is fair."""
+        near = [e for e in self.ends if e >= since]
+        return len(near) >= 10 and all((date.fromisoformat(b) - date.fromisoformat(a)).days <= 130 for a, b in zip(near, near[1:]))
 
     def __bool__(self):
         return bool(self.p)
 
     def at(self, d):
-        if not self.p:
-            return None
-        t = date.fromisoformat(d).toordinal()
-        if t <= self.t[0]:
-            return self.p[0][1] if self.t[0] - t <= self.reach else None
-        if t >= self.t[-1]:
-            return self.p[-1][1]
-        i = bisect.bisect_right(self.t, t) - 1
-        (t0, v0), (t1, v1) = self.p[i], self.p[i + 1]
-        return v0 + (t - t0) / (t1 - t0) * (v1 - v0)
+        i = bisect.bisect_right(self.t, date.fromisoformat(d).toordinal()) - 1
+        return self.p[i][1] if i >= 0 else None
 
     def last(self):
         return self.p[-1][1] if self.p else None
@@ -314,12 +356,25 @@ def _agrees(a, b):
     return a is not None and b is not None and a * b > 0 and abs(a / b - 1) <= AGREE
 
 
-def _per_share(fin, summ):
-    """(earnings per share line, sales per share line), each kept only when its newest point agrees with Yahoo's."""
+def _per_share(fin, summ, sec=None, splits=(), foreign=False):
+    """(earnings per share line, sales per share line), each kept only when its newest point agrees with Yahoo's. From the
+    SEC's filings when they are current, on the days they were filed; else from Yahoo's few years."""
+    if foreign:                                              # figures in another currency, for another number of shares
+        return Line([]), Line([])
+    own = filings.history(sec, splits)
+    if own and own[-1][0] >= (market.today() - timedelta(days=230)).isoformat():
+        e, r = own[-1][2], own[-1][3]
+        eps = Line([(d, v, k) for d, k, v, _ in own]) if summ.get('eps') is None or _agrees(e, summ['eps']) else None
+        rps = Line([(d, v, k) for d, k, _, v in own]) if r and (summ.get('rps') is None or _agrees(r, summ['rps'])) else None
+        if eps and rps:
+            return eps, rps
+        if eps or rps:
+            a, b = _per_share(fin, summ)
+            return eps or a, rps or b
     eps = _ttm(fin, 'DilutedEPS')
     if eps and summ.get('eps') is not None and not _agrees(eps[-1][1], summ['eps']):
         eps = []
-    rev, shares = _ttm(fin, 'TotalRevenue'), Line(_levels(fin, 'DilutedAverageShares'), reach=400)
+    rev, shares = _ttm(fin, 'TotalRevenue'), Line(_levels(fin, 'DilutedAverageShares'), lag=0)      # the same report's share count
     rps = []
     for d, v in rev:
         s = shares.at(d)
@@ -389,6 +444,25 @@ class Series:
         return self.now / self.cs[-1] * self.adj[-1] / self.adj[i] - 1
 
 
+def _rate(db, cur, to):
+    """Units of the price's currency for one of the currency a company reports in, None when unknown."""
+    a, b = fx.rate_on(db, cur), fx.rate_on(db, to)
+    return a / b if a and b else None
+
+
+def _in_price_currency(summ, to, price):
+    """Yahoo's figures for a company that reports in another currency, made comparable with its price. Yahoo's own ratios
+    for these mix the two currencies, so they are worked out again from the market value, or dropped."""
+    cap = summ.get('market_cap')
+    s = {**summ, **{k: summ[k] * to if to and summ.get(k) is not None else None for k in ('cash', 'debt', 'revenue', 'fcf', 'ocf')}}
+    s['ps'] = cap / s['revenue'] if cap and s['revenue'] else None
+    s['rps'] = s['revenue'] / (cap / price) if s['revenue'] and cap and price else None
+    s['ev'] = cap + (s['debt'] or 0) - (s['cash'] or 0) if cap and s['cash'] is not None else None
+    s['ev_rev'] = s['ev'] / s['revenue'] if s['ev'] and s['revenue'] else None
+    s['pb'] = s['ev_ebitda'] = None
+    return s
+
+
 # ---- the analysis ---------------------------------------------------------------------------------------------
 def analyze(db, sym, ctx):
     """Everything the page shows for one symbol. ctx: today, price, quote, doom and euphoria summaries, VOO Series,
@@ -398,7 +472,7 @@ def analyze(db, sym, ctx):
     summ = _cached(db, sym, 'stock')[0] or {}
     fin = _cached(db, sym, 'fin')[0] or {}
     meta = _cached(db, sym, 'daily')[0] or {}
-    today = ctx.get('today') or date.today().isoformat()
+    today = ctx.get('today') or market.today().isoformat()
     price = ctx.get('price') or summ.get('price') or (cs[-1] if cs else None)
     kind = (summ.get('type') or meta.get('type') or '').upper()
     kind = 'crypto' if kind == 'CRYPTOCURRENCY' or sym.endswith('-USD') else 'fund' if kind in ('ETF', 'MUTUALFUND') else 'stock'
@@ -410,7 +484,16 @@ def analyze(db, sym, ctx):
         out['empty'] = True
         return out
     st = Series(ds, cs, adj, price)
-    eps_line, rps_line = _per_share(fin, summ) if kind == 'stock' else (Line([]), Line([]))
+    # what it reports in, in the currency of its price; None when the rate isn't known, and then no ratio is made
+    cur = summ.get('fin_currency') or fin.get('currency') or summ.get('currency')
+    away = kind == 'stock' and fx.unit(cur)[0] != fx.unit(summ.get('currency'))[0]
+    to = _rate(db, cur, summ.get('currency')) if away else 1.0
+    if away:
+        summ = out['summary'] = _in_price_currency(summ, to, price)
+        fin = {k: [(d, v * to) for d, v in vs] if isinstance(vs, list) and not k.endswith(('Number', 'Shares')) else vs for k, vs in fin.items()} if to else {}
+        out['converted'] = {'from': cur, 'rate': to}
+    sec = filings.kept(db, sym) if kind == 'stock' else {}
+    eps_line, rps_line = _per_share(fin, summ, sec if 'splits' in meta else None, meta.get('splits') or (), away) if kind == 'stock' else (Line([]), Line([]))
     eps_now = summ.get('eps') if summ.get('eps') is not None else eps_line.last()
     rps_now = summ.get('rps') if summ.get('rps') is not None else rps_line.last()
 
@@ -497,17 +580,18 @@ def analyze(db, sym, ctx):
                'ps_low': ps_at(ds[low], cs[low]),
                'after_1y': cs[low + 252] / cs[low] - 1 if low + 252 < len(cs) else None}
         if not row['open']:
-            # the climb out: its highest close in the euphoria cycles before the next era of doom began
-            nxt = eras[k + 1]['start'] if k + 1 < len(eras) else today
-            cyc = [c for c in eu_all if c['start'] > e['peak_date'] and c['start'] < nxt]
-            if cyc:
-                hi_end = min(nxt, max(c.get('end') or today for c in cyc))
-                h0, h1 = bisect.bisect_left(ds, max(cyc[0]['start'], ds[low])), bisect.bisect_right(ds, hi_end)
-                if h1 > h0:
-                    hi = max(range(h0, h1), key=cs.__getitem__)
-                    row.update({'climb': cs[hi] / cs[low] - 1, 'climb_date': ds[hi], 'climb_to': cs[hi], 'over': cs[hi] / cs[top] - 1,
-                                'climb_name': cyc[0].get('name') or next((c.get('name') for c in cyc if c.get('name')), None),
-                                'climb_era': any(c.get('era') for c in cyc)})
+            # the climb out: its highest close inside the finished euphoria cycles that began after the low and before the
+            # next era of doom. It is over once that era has begun; until then it is shown, not counted (climb_open)
+            nxt = next((x['start'] for x in eras[k + 1:] if not x.get('open') or x.get('era')), None)
+            cyc = [c for c in eu_all if c['start'] > ds[low] and c['start'] < (nxt or '9999') and c.get('end') and not c.get('open')]
+            inside = [i for c in cyc for i in range(bisect.bisect_left(ds, c['start']), bisect.bisect_right(ds, c['end']))
+                      if not nxt or ds[i] < nxt]
+            if inside:
+                hi = max(inside, key=cs.__getitem__)
+                row.update({'climb': cs[hi] / cs[low] - 1, 'climb_date': ds[hi], 'climb_to': cs[hi], 'over': cs[hi] / cs[top] - 1,
+                            'climb_open': nxt is None,
+                            'climb_name': cyc[0].get('name') or next((c.get('name') for c in cyc if c.get('name')), None),
+                            'climb_era': any(c.get('era') for c in cyc)})
         doom_rows.append(row)
     out['doom_eras'] = doom_rows
 
@@ -539,35 +623,38 @@ def analyze(db, sym, ctx):
     hi52 = max(cs[-252:] + [price])
     a0 = bisect.bisect_left(ds, _shift(doom_cur['start'] if doom_cur else today, -91))
     recent = max(cs[a0:] + [price])                      # its high the way an era measures it (see the top)
-    med_fall = _median([r['fall'] for r in past])
     feps = summ.get('feps') or (summ.get('trend') or {}).get('+1y', {}).get('eps')        # the one behind Yahoo's forward P/E
-    dv = []
-    if med_fall is not None:
-        dv.append({'how': 'fall', 'value': recent * (1 + med_fall), 'median': med_fall, 'n': len(past), 'base': recent})
-    pes = _usable([r['pe_low'] for r in past], MAX_PE)
-    pss = _usable([r['ps_low'] for r in past], MAX_PS)
-    if pes and eps_now and eps_now > 0:
-        dv.append({'how': 'pe', 'value': _median(pes) * eps_now, 'median': _median(pes), 'n': len(pes), 'base': eps_now})
-    elif pss and rps_now and rps_now > 0:
-        dv.append({'how': 'ps', 'value': _median(pss) * rps_now, 'median': _median(pss), 'n': len(pss), 'base': rps_now})
-    doom_value = _mean([x['value'] for x in dv])
-    overs = [r['over'] for r in past if r.get('over') is not None]
-    et = []
-    if overs:
-        et.append({'how': 'over', 'value': recent * (1 + _median(overs)), 'median': _median(overs), 'n': len(overs), 'base': recent})
-    eu_pes = _usable([r['pe_high'] for r in eu_rows], MAX_PE)
-    eu_pss = _usable([r['ps_high'] for r in eu_rows], MAX_PS)
-    if eu_pes and eps_now and eps_now > 0:
-        et.append({'how': 'pe', 'value': _median(eu_pes) * eps_now, 'median': _median(eu_pes), 'n': len(eu_pes), 'base': eps_now})
-    elif eu_pss and rps_now and rps_now > 0:
-        et.append({'how': 'ps', 'value': _median(eu_pss) * rps_now, 'median': _median(eu_pss), 'n': len(eu_pss), 'base': rps_now})
-    target = _mean([x['value'] for x in et])
+
+    def method(how, xs, base, price_of):
+        """One way to a price: its middle reading and the lowest and highest of them as prices, and whether enough eras
+        are behind it to count."""
+        ps = sorted(price_of(x) for x in xs)
+        return {'how': how, 'value': price_of(_median(xs)), 'low': ps[0], 'high': ps[-1], 'median': _median(xs), 'n': len(xs),
+                'base': base, 'ok': len(xs) >= METHOD_MIN[how]}
+
+    def multiples(rows, pe_key, ps_key):
+        pes, pss = _usable([r[pe_key] for r in rows], MAX_PE), _usable([r[ps_key] for r in rows], MAX_PS)
+        if pes and eps_now and eps_now > 0:
+            return [method('pe', pes, eps_now, lambda x: x * eps_now)]
+        if pss and rps_now and rps_now > 0:
+            return [method('ps', pss, rps_now, lambda x: x * rps_now)]
+        return []
+    falls = [r['fall'] for r in past]
+    dv = ([method('fall', falls, recent, lambda x: recent * (1 + x))] if falls else []) + multiples(past, 'pe_low', 'ps_low')
+    doom_value = _mean([x['value'] for x in dv if x['ok']])
+    # an era of doom is on: a price it has already closed under is no guess at how low it goes. Shown, never graded
+    era_on = doom_rows[-1] if doom_cur and doom_cur.get('era') and doom_rows and doom_rows[-1]['open'] else None
+    done = [c for d, c in zip(ds, cs) if era_on and era_on['top_date'] <= d < today]
+    era_low = min(doom_value, *done) if doom_value and done else None
+    overs = [r['over'] for r in past if r.get('over') is not None and not r['climb_open']]
+    et = ([method('over', overs, recent, lambda x: recent * (1 + x))] if overs else []) + \
+        multiples([r for r in eu_rows if not r['open']], 'pe_high', 'ps_high')
+    target = _mean([x['value'] for x in et if x['ok']])
     last_eu = next((r for r in reversed(eu_rows) if not r['open']), None)
-    # a value that rests on fewer than 3 eras (or 2 for a P/E) is shown but not graded
-    solid = lambda ms: any(x['n'] >= (3 if x['how'] in ('fall', 'over') else 2) for x in ms)
     out['range'] = {'doom_value': doom_value, 'doom_methods': dv, 'target': target, 'target_methods': et, 'high52': hi52, 'recent_high': recent,
                     'recent_from': ds[a0] if a0 < len(ds) else today,
-                    'doom_solid': solid(dv), 'target_solid': solid(et),
+                    'doom_solid': doom_value is not None, 'target_solid': target is not None,
+                    'era_low': era_low if era_low is not None and era_low < doom_value else None,
                     'vs_doom': price / doom_value - 1 if doom_value else None,
                     'upside': target / price - 1 if target else None,
                     'downside': doom_value / price - 1 if doom_value else None,
@@ -592,6 +679,8 @@ def analyze(db, sym, ctx):
         own = {'how': 'ps', 'now': price / rps_now, 'median': _median(hist_ps), 'months': sum(1 for x in hist_ps if x)}
     if own:
         own['vs'] = own['now'] / own['median'] - 1 if own['median'] else None
+        # yearly figures lag a growing company, which then looks cheap against its past: graded on quarterly ones only
+        own['graded'] = (eps_line if own['how'] == 'pe' else rps_line).quarterly(_shift(today, -3 * 366))
     fcf = summ.get('fcf')
     out['valuation'] = {'pe': pe_now, 'fpe': fpe, 'feps': feps, 'eps': eps_now, 'growth_next': g_next,
                         'peg': fpe / (min(g_next, 0.5) * 100) if fpe and g_next and g_next > 0.02 else None,
@@ -667,32 +756,33 @@ def analyze(db, sym, ctx):
                        'eps_revision': nxt['eps'] / nxt['eps_90d'] - 1 if nxt.get('eps') and nxt.get('eps_90d') and nxt['eps_90d'] > 0 else None,
                        'surprises': summ.get('surprises') or []}
 
-    # -- Congress and insiders
-    out['smart'] = smart(db, sym, summ, today, ctx.get('follow') or [], ctx.get('voo'), ctx.get('congress', True))
+    # -- insiders
+    out['insiders'] = insiders(summ, today)
 
     # -- grades (a stock with no expected profit, or growth of 2% or less, gets an F without a number)
     rev_g = (tr.get('+1y') or {}).get('rev_growth')
-    growth = g_next if g_next is not None else (rev_g if kind == 'stock' else None)
+    # sales stand in only for a company known to be losing money this year, not for one whose earnings aren't known
+    growth = g_next if g_next is not None else (rev_g if kind == 'stock' and base_eps is not None and base_eps <= 0 else None)
     no_profit = kind == 'stock' and not fpe and feps is not None and feps <= 0
     vals = {'vs_voo': span and span['vs_voo'], 'vs_m2': span and span['vs_m2'], 'fpe': fpe, 'peg': out['valuation']['peg'],
-            'own': own and own.get('vs'), 'doom': out['range']['vs_doom'] if out['range']['doom_solid'] else None,
+            'own': own and own['graded'] and own.get('vs') or (0.0 if own and own['graded'] and own.get('vs') == 0 else None), 'doom': out['range']['vs_doom'] if out['range']['doom_solid'] else None,
             'euphoria': out['range']['upside'] if out['range']['target_solid'] else None, 'growth': growth,
-            'analysts': summ.get('rec_mean') if (summ.get('analysts') or 0) >= 3 else None, 'smart': out['smart']['points']}
+            'analysts': summ.get('rec_mean') if (summ.get('analysts') or 0) >= 3 else None, 'insiders': 1 if out['insiders']['buys'] else None}
     fails = {'fpe': no_profit, 'peg': bool(fpe and g_next is not None and g_next <= 0.02)}
     grades = []
     for key, label, rule, cuts, lower in GRADES:
         v = vals.get(key)
         g = 'F' if fails.get(key) else _grade(v, cuts, lower)
         if g:
-            if key == 'smart' and not ctx.get('congress', True):
-                label, rule = INSIDERS_ONLY
             grades.append({'key': key, 'label': label, 'grade': g, 'value': None if fails.get(key) else v, 'rule': rule,
                            'sales': key == 'growth' and g_next is None})
     pts = [POINTS[g['grade']] for g in grades]
     gpa = sum(pts) / len(pts) if pts else None
     out['grades'] = grades
     # the nearest letter, a tie going to the better one (3.5 is an A)
-    out['overall'] = {'grade': 'ABCDF'[min(4, max(0, math.ceil(3.5 - gpa - 1e-9)))] if gpa is not None else None, 'gpa': gpa, 'count': len(pts)}
+    thin = len(pts) < MIN_CHECKS
+    out['overall'] = {'grade': None if thin else 'ABCDF'[min(4, max(0, math.ceil(3.5 - gpa - 1e-9)))], 'gpa': None if thin else gpa,
+                      'count': len(pts), 'of': len(GRADES), 'thin': thin}
 
     # -- chart: daily for the last 400 bars, weekly before (wk marks the weekly ones, for even spacing over long
     # ranges); VOO and M2 on the same days
@@ -722,65 +812,24 @@ def _relevant(news, sym, summ):
     return out[:8]
 
 
-def smart(db, sym, summ, today, follow, voo=None, with_congress=True):
-    """Congress's trades in this stock (fin/congress.py) and its insiders' open-market buying and selling, with the
-    points the grade gives them (None when there is nothing in the last six months). with_congress False (switched off
-    in Data and settings) leaves the insiders alone."""
-    trades = congress.for_symbol(db, sym) if with_congress else []
-    since = (date.fromisoformat(today) - timedelta(days=SMART_DAYS)).isoformat()
-    rc = congress.recent(trades, today, SMART_DAYS, follow)
-    rows = congress.members(trades, follow)
-    by_id = {m['id']: m for m in rows}
-    for m in rows:                                       # VOO over the same days, weighted like their buys
-        w = [(t['dollars'], voo.ret(t['tx_date'])) for t in trades if t['pol_id'] == m['id'] and t['kind'] == 'buy' and not t['opt']
-             and t['dollars'] and voo] if voo else []
-        w = [(a, b) for a, b in w if b is not None]
-        m['voo'] = sum(a * b for a, b in w) / sum(a for a, _ in w) if w else None
-    ins = [x for x in summ.get('insider_trades') or [] if x['d'] >= (date.fromisoformat(today) - timedelta(days=400)).isoformat()]
-    six = [x for x in ins if x['d'] >= since]
-    ib, isl = [x for x in six if x['kind'] == 'buy'], [x for x in six if x['kind'] == 'sell']
-    net = rc['net']
-    fb, fs = any(k in follow for k in rc['buyers']), any(k in follow for k in rc['sellers'])
-    if net > 0:
-        pts = 2 if net >= 1e6 or len(rc['buyers']) >= 3 or fb else 1
-    elif net < 0:
-        pts = -2 if -net >= 1e6 or len(rc['sellers']) >= 3 or fs else -1
-    else:
-        pts = 0
-    pts += 1 if ib else 0
-    graded = bool(rc['buyers'] or rc['sellers'] or ib)
-    return {'points': pts if graded else None, 'recent': {**rc, 'buyer_names': [by_id[k]['name'] for k in rc['buyers'] if k in by_id],
-                                                          'seller_names': [by_id[k]['name'] for k in rc['sellers'] if k in by_id],
-                                                          'followed_buy': fb, 'followed_sell': fs},
-            'members': rows, 'trades': trades[:300], 'state': congress.state(db), 'congress': with_congress,
-            'insiders': {'rows': ins, 'buys': len(ib), 'buy_value': sum(x['value'] or 0 for x in ib), 'sells': len(isl),
-                         'sell_value': sum(x['value'] or 0 for x in isl), 'since': since}}
-
-
-def smart_note(sm):
-    """Lines for the Doom dashboard from smart(): who in Congress or among insiders bought, and who sold, lately."""
-    sm = sm or {}
-    rc, ins = sm.get('recent') or {}, sm.get('insiders') or {}
-    buy = sell = None
-    if rc.get('buyers'):
-        who = ', '.join(rc['buyer_names'][:2]) + (f" and {len(rc['buyer_names']) - 2} more" if len(rc['buyer_names']) > 2 else '')
-        buy = f"Congress buying in 6 months: {who}"
-    if ins.get('buys'):
-        buy = (buy + '; ' if buy else '') + f"insiders bought on the open market {ins['buys']} time{'s' if ins['buys'] > 1 else ''}"
-    if rc.get('sellers'):
-        sell = f"Congress selling in 6 months: {', '.join(rc['seller_names'][:2])}"
-    return buy, sell
+def insiders(summ, today):
+    """Its insiders' open-market trades in the last 13 months, and what they bought and sold in the last six."""
+    since = (date.fromisoformat(today) - timedelta(days=INSIDER_DAYS)).isoformat()
+    rows = [x for x in summ.get('insider_trades') or [] if x['d'] >= (date.fromisoformat(today) - timedelta(days=400)).isoformat()]
+    six = [x for x in rows if x['d'] >= since]
+    buys, sells = [x for x in six if x['kind'] == 'buy'], [x for x in six if x['kind'] == 'sell']
+    return {'rows': rows, 'buys': len(buys), 'buy_value': sum(x['value'] or 0 for x in buys), 'sells': len(sells),
+            'sell_value': sum(x['value'] or 0 for x in sells), 'since': since}
 
 
 def brief(a):
     """One row of the graded list."""
     rg, val, span = a.get('range') or {}, a.get('valuation') or {}, a.get('graded_span') or {}
     return {'symbol': a['symbol'], 'name': a['name'], 'kind': a['kind'], 'price': a['price'], 'grade': (a.get('overall') or {}).get('grade'),
-            'gpa': (a.get('overall') or {}).get('gpa'), 'doom_value': rg.get('doom_value'), 'vs_doom': rg.get('vs_doom'),
+            'gpa': (a.get('overall') or {}).get('gpa'), 'checks': (a.get('overall') or {}).get('count') or 0, 'checks_of': len(GRADES),
+            'doom_value': rg.get('doom_value'), 'vs_doom': rg.get('vs_doom'),
             'target': rg.get('target'), 'upside': rg.get('upside'), 'fpe': val.get('fpe'), 'pe': val.get('pe'),
-            'thin_doom': not rg.get('doom_solid'), 'thin_target': not rg.get('target_solid'),
-            'congress': {k: ((a.get('smart') or {}).get('recent') or {}).get(k) for k in ('net', 'buyer_names', 'seller_names', 'followed_buy')},
-            'insider_buys': ((a.get('smart') or {}).get('insiders') or {}).get('buys'),
+            'insider_buys': (a.get('insiders') or {}).get('buys'),
             'vs_voo': span.get('vs_voo'), 'vs_m2': span.get('vs_m2'), 'span': span.get('key'),
             'grades': {g['key']: g['grade'] for g in a.get('grades') or []}, 'position': a.get('position'),
             'from_ath': (a.get('risk') or {}).get('from_ath')}

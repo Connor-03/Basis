@@ -1,18 +1,7 @@
 #!/usr/bin/env bash
-# Basis for home servers: runs Basis all day and night on a Linux computer that stays on (a home server, a Raspberry
-# Pi, an old laptop), starting with the computer, and gives it a private https address through Tailscale so a phone
-# can put it on its Home Screen like an app. This is the best way to use Basis on a phone.
-#
-#   ./install.sh                 install, or update an installed copy (your data is kept), then set up the address
-#   ./install.sh --uninstall     stop Basis and remove the program (your data stays; --purge removes it too)
-#
-# Run it as your normal user, not with sudo: it asks for sudo itself when Tailscale needs it. What it does:
-#   1. copies the program to ~/.local/share/basis/app (data lives beside it in ~/.local/share/basis/data);
-#   2. Tailscale: installs it with Tailscale's own installer if you say yes, signs this computer in, lets your user
-#      manage it (tailscale set --operator), and points this computer's https address at Basis (tailscale serve);
-#   3. runs Basis as a systemd user service that starts at boot (loginctl enable-linger), or from cron at reboot where
-#      there is no systemd;
-#   4. prints the address and a QR code to scan with your phone.
+# Install or update Basis as a normal Linux user with Python 3.11 or later.
+# Phone setup is optional. Only a yes at the prompt can start a new setup.
+# --uninstall keeps the data. Add --purge to delete it as well.
 # Tests set BASIS_NO_TAILSCALE=1 to leave Tailscale alone, BASIS_NO_SERVICE=1 to only start the program (no service,
 # no cron, no lingering) and BASIS_PORT for another port.
 set -euo pipefail
@@ -29,15 +18,19 @@ bold() { printf '\n\033[1m%s\033[0m\n' "$*"; }
 ok() { printf '  \033[32m✓\033[0m %s\n' "$*"; }
 note() { printf '  %s\n' "$*"; }
 die() { printf '\n\033[31m%s\033[0m\n' "$*" >&2; exit 1; }
-ask() {                                     # ask "question" -> 0 for yes (the default), 1 for no
+ask() {
     local a
-    if [ ! -t 0 ]; then return 0; fi
-    read -r -p "  $1 [Y/n] " a || true
-    case "$a" in [nN]*) return 1 ;; *) return 0 ;; esac
+    [ -t 0 ] || return 1
+    read -r -p "  $1 [y/N] " a || return 1
+    case "$a" in y|Y|yes|Yes|YES) return 0 ;; *) return 1 ;; esac
+}
+maintenance() {
+    (cd "$HERE/app" && XDG_DATA_HOME="${BASE%/basis}" FIN_MODE=desktop "$PY" -B -X utf8 -c \
+        'import sys; from fin.maintenance import main; main(sys.argv[1:])' "$@")
 }
 has_systemd() { [ -z "${BASIS_NO_SERVICE:-}" ] && command -v systemctl >/dev/null 2>&1 && systemctl --user show-environment >/dev/null 2>&1; }
 has_cron() { [ -z "${BASIS_NO_SERVICE:-}" ] && command -v crontab >/dev/null 2>&1; }
-cron_line() { echo "@reboot cd \"$APP\" && XDG_DATA_HOME=\"${BASE%/basis}\" FIN_MODE=desktop FIN_SERVICE=1 \"$PY\" -B -X utf8 \"$APP/server.py\" --port $PORT >>\"$BASE/logs/service.log\" 2>&1 # basis"; }
+cron_line() { echo "@reboot cd \"$APP\" && XDG_DATA_HOME=\"${BASE%/basis}\" FIN_MODE=desktop FIN_SERVICE=1 \"$PY\" -B -X utf8 \"$APP/basis.pyw\" --no-window --port $PORT >>\"$BASE/logs/service.log\" 2>&1 # basis"; }
 up() { "$PY" - "$PORT" <<'EOF'
 import json, sys, time, urllib.request
 port = sys.argv[1]
@@ -55,7 +48,7 @@ EOF
 
 stop_basis() {
     if has_systemd && [ -f "$UNIT" ]; then systemctl --user stop basis.service 2>/dev/null || true; fi
-    pkill -f "$APP/[s]erver.py" 2>/dev/null || true
+    maintenance stop "$APP"
 }
 
 uninstall() {
@@ -67,19 +60,22 @@ uninstall() {
         systemctl --user daemon-reload
         ok "Service removed"
     fi
-    if has_cron && crontab -l 2>/dev/null | grep -q '# basis$'; then
-        crontab -l 2>/dev/null | grep -v '# basis$' | crontab -
+    if has_cron; then
+        maintenance cron "$APP"
         ok "Start at reboot removed"
     fi
-    if [ -z "${BASIS_NO_TAILSCALE:-}" ] && command -v tailscale >/dev/null 2>&1; then
-        for p in 443 8443 8444; do
-            if tailscale serve status --json 2>/dev/null | grep -q "127.0.0.1:$PORT"; then
-                tailscale serve --https="$p" off >/dev/null 2>&1 || sudo tailscale serve --https="$p" off >/dev/null 2>&1 || true
-            fi
-        done
+    if [ -d "$APP" ]; then
+        maintenance uninstall "$PORT" "$APP"
+        if [ "${1:-}" != "--purge" ]; then
+            mkdir -p "$BASE/backups"
+            local saved
+            saved="$(mktemp -d "$BASE/backups/uninstall.XXXXXX")/app"
+            mv "$APP" "$saved"
+            ok "Program folder saved in $saved"
+        elif [ -d "$APP/data" ] && [ -n "$(ls -A "$APP/data")" ]; then
+            die "There are still files in $APP/data. Keep them safe before removing this folder."
+        fi
     fi
-    rm -rf "$APP"
-    ok "Program removed"
     if [ "${1:-}" = "--purge" ]; then
         rm -rf "$BASE"
         ok "Your data removed"
@@ -91,9 +87,9 @@ uninstall() {
 
 [ "$(uname -s)" = "Linux" ] || die "This installer is for Linux. On Windows, use Basis-Setup.exe."
 [ "$(id -u)" != "0" ] || die "Run it as your normal user, not with sudo or as root. It asks for sudo when it needs it."
-case "${1:-}" in --uninstall) uninstall "${2:-}" ;; "") ;; *) die "Unknown option: $1" ;; esac
-[ -f "$HERE/app/server.py" ] || die "Run this from the folder you unpacked (it has install.sh and app/ in it)."
-
+[ -f "$HERE/app/fin/maintenance.py" ] || die "Run this from the download folder with install.sh and app/."
+[[ "$PORT" =~ ^[1-9][0-9]{0,4}$ ]] && (( PORT <= 65535 )) || die "Pick a valid BASIS_PORT."
+umask 077
 bold "1. Python"
 PY="$(command -v python3 || true)"
 [ -n "$PY" ] || die "Basis needs Python 3.11 or newer. Install it first (Debian, Ubuntu, Raspberry Pi OS: sudo apt install python3)."
@@ -101,82 +97,46 @@ PY="$(command -v python3 || true)"
     || die "Basis needs Python 3.11 or newer, with sqlite3. This computer has $("$PY" -V 2>&1)."
 ok "$("$PY" -V 2>&1) at $PY"
 
-bold "2. The program"
-mkdir -p "$BASE/logs"
-stop_basis
-rm -rf "$APP.new"
-mkdir -p "$APP.new"
-cp -a "$HERE/app/." "$APP.new/"
-if [ -d "$APP" ]; then rm -rf "$APP.old"; mv "$APP" "$APP.old"; fi
-mv "$APP.new" "$APP"
-rm -rf "$APP.old"
-ok "Basis $(cat "$APP/VERSION") is in $APP"
-note "Your data lives in $BASE/data and is never touched by an update."
+case "${1:-}" in --uninstall) uninstall "${2:-}" ;; "") ;; *) die "Unknown option: $1" ;; esac
+[ -f "$HERE/app/basis.pyw" ] || die "The download is incomplete."
 
-bold "3. Tailscale (the private connection to your phone)"
-if [ -n "${BASIS_NO_TAILSCALE:-}" ]; then
-    note "Skipped (BASIS_NO_TAILSCALE is set)."
-else
-    if ! command -v tailscale >/dev/null 2>&1; then
-        note "Tailscale isn't installed. It's free, and it's how your phone reaches Basis privately."
-        if ask "Install it now with Tailscale's own installer (it asks for sudo)?"; then
-            curl -fsSL https://tailscale.com/install.sh | sh
-        fi
+bold "2. The program"
+mkdir -p "$BASE/logs" "$BASE/backups"
+NEXT="$(mktemp -d "$BASE/app.new.XXXXXX")"
+cp -a "$HERE/app/." "$NEXT/"
+stop_basis
+OLD=""
+if [ -d "$APP" ]; then
+    maintenance migrate "$APP"
+    OLD="$(mktemp -d "$BASE/backups/program.XXXXXX")/app"
+    mv "$APP" "$OLD"
+fi
+if ! mv "$NEXT" "$APP"; then
+    if [ -n "$OLD" ]; then mv "$OLD" "$APP"; fi
+    die "Could not put the program in place."
+fi
+ok "Basis $(cat "$APP/VERSION") is in $APP"
+note "Your data stays in $BASE/data."
+if [ -n "$OLD" ]; then note "The previous program is saved in $OLD."; fi
+
+bold "3. Phone access"
+note "Devices allowed by Tailscale can see and edit your portfolio. Program changes are off by default."
+if [ -z "${BASIS_NO_TAILSCALE:-}" ] && ask "Set up phone access with Tailscale?"; then
+    if ! command -v tailscale >/dev/null 2>&1 && ask "Install Tailscale with its own installer using sudo?"; then
+        curl -fsSL https://tailscale.com/install.sh | sh || note "Tailscale installation did not finish."
     fi
     if command -v tailscale >/dev/null 2>&1; then
-        state() { tailscale status --json 2>/dev/null | "$PY" -c 'import json,sys
-try: print(json.load(sys.stdin).get("BackendState",""))
-except Exception: print("")'; }
-        if [ "$(state)" != "Running" ]; then
-            note "Sign this computer in to Tailscale. A link appears: open it on any device and sign in."
-            note "Use the same account you'll use on your phone."
-            sudo tailscale up
+        if ! tailscale status >/dev/null 2>&1; then
+            note "Sign in with the Tailscale account you use on your phone."
+            sudo tailscale up || note "Sign in later to finish phone setup."
         fi
-        if [ "$(state)" = "Running" ]; then
-            ok "Tailscale is on"
-            sudo tailscale set --operator="$USER" >/dev/null 2>&1 || true
-            # Basis's address: 443 unless another site already has it
-            ADDR="$("$PY" - "$PORT" <<'EOF'
-import json, subprocess, sys
-port = sys.argv[1]
-try:
-    web = json.loads(subprocess.run(['tailscale', 'serve', 'status', '--json'], capture_output=True, text=True, timeout=10).stdout or '{}').get('Web') or {}
-except Exception:
-    web = {}
-mine, taken = None, set()
-for hp, w in web.items():
-    host, _, p = hp.rpartition(':')
-    for h in (w.get('Handlers') or {}).values():
-        if (h.get('Proxy') or '').rstrip('/').endswith(f':{port}'):
-            mine = f'https://{host}/' if p == '443' else f'https://{host}:{p}/'
-        else:
-            taken.add(p)
-print(mine or 'free:' + next((p for p in ('443', '8443', '8444') if p not in taken), ''))
-EOF
-)"
-            case "$ADDR" in
-                free:?*)
-                    HP="${ADDR#free:}"
-                    note "Giving Basis its private https address. If Tailscale shows a link to turn this on, open it, click Enable, and come back."
-                    if tailscale serve --bg --https="$HP" "http://127.0.0.1:$PORT" \
-                        || sudo tailscale serve --bg --https="$HP" "http://127.0.0.1:$PORT"; then
-                        NAME="$(tailscale status --json | "$PY" -c 'import json,sys; print(json.load(sys.stdin)["Self"]["DNSName"].rstrip("."))')"
-                        ADDR="https://$NAME/"
-                        [ "$HP" = "443" ] || ADDR="https://$NAME:$HP/"
-                    else
-                        ADDR=""
-                        note "No address yet. Turn it on at the link above, then run this installer again."
-                    fi
-                    ;;
-                free:) ADDR=""; note "Tailscale already serves other sites on 443, 8443 and 8444. Set the address up by hand." ;;
-            esac
-            [ -n "$ADDR" ] && ok "Basis's address: $ADDR"
-        else
-            note "Tailscale isn't signed in, so no phone address yet. Run this installer again once it is."
-        fi
+        sudo tailscale set --operator="$USER" >/dev/null 2>&1 || note "Tailscale may need permission to serve this address."
+        ADDR="$(maintenance phone "$PORT")" || note "Could not finish phone setup. Try again from Settings."
     else
-        note "No Tailscale, so no phone address. Basis still runs; run this installer again to add it."
+        note "Install Tailscale to set up a phone later."
     fi
+else
+    note "Phone settings left as they were."
 fi
 
 bold "4. Keep Basis running"
@@ -193,8 +153,9 @@ Type=simple
 WorkingDirectory=$APP
 Environment=FIN_MODE=desktop
 Environment=FIN_SERVICE=1
-Environment=XDG_DATA_HOME=${BASE%/basis}
-ExecStart="$PY" -B -X utf8 "$APP/server.py" --port $PORT
+Environment="XDG_DATA_HOME=${BASE%/basis}"
+ExecStart="$PY" -B -X utf8 "$APP/basis.pyw" --no-window --port $PORT
+KillMode=mixed
 Restart=on-failure
 RestartSec=5
 
@@ -212,22 +173,34 @@ EOF
     [ "$(loginctl show-user "$USER" -p Linger --value 2>/dev/null || echo no)" = "yes" ] && ok "It starts when this computer boots, before anyone logs in"
 else
     if has_cron; then
-        { crontab -l 2>/dev/null | grep -v '# basis$' || true; cron_line; } | crontab -
+        maintenance cron "$APP" "$(cron_line)"
         ok "It starts when this computer boots (cron @reboot)"
     else
         note "No systemd or cron here: start Basis yourself after a reboot with the line in $BASE/start.sh"
     fi
-    printf '#!/bin/sh\ncd "%s" && XDG_DATA_HOME="%s" FIN_MODE=desktop FIN_SERVICE=1 exec "%s" -B -X utf8 "%s/server.py" --port %s\n' "$APP" "${BASE%/basis}" "$PY" "$APP" "$PORT" >"$BASE/start.sh"
+    printf '#!/bin/sh\ncd "%s" && XDG_DATA_HOME="%s" FIN_MODE=desktop FIN_SERVICE=1 exec "%s" -B -X utf8 "%s/basis.pyw" --no-window --port %s\n' "$APP" "${BASE%/basis}" "$PY" "$APP" "$PORT" >"$BASE/start.sh"
     chmod +x "$BASE/start.sh"
-    (cd "$APP" && XDG_DATA_HOME="${BASE%/basis}" FIN_MODE=desktop FIN_SERVICE=1 exec nohup "$PY" -B -X utf8 "$APP/server.py" --port "$PORT") \
+    (cd "$APP" && XDG_DATA_HOME="${BASE%/basis}" FIN_MODE=desktop FIN_SERVICE=1 exec nohup "$PY" -B -X utf8 "$APP/basis.pyw" --no-window --port "$PORT") \
         </dev/null >>"$BASE/logs/service.log" 2>&1 &
 fi
-up || die "Basis didn't start. The details: journalctl --user -u basis (or $BASE/logs)."
+if ! up; then
+    stop_basis
+    if [ -n "$OLD" ]; then
+        mv "$APP" "${OLD%/app}/failed"
+        mv "$OLD" "$APP"
+        note "The previous program files are back in place."
+        if has_systemd; then systemctl --user restart basis.service || true
+        elif [ -f "$BASE/start.sh" ]; then
+            nohup "$BASE/start.sh" </dev/null >>"$BASE/logs/service.log" 2>&1 &
+        fi
+    fi
+    die "Basis did not start. Check $BASE/logs or journalctl --user -u basis."
+fi
 ok "Basis is running on this computer at http://127.0.0.1:$PORT"
 
 bold "Done"
 if [ -n "$ADDR" ]; then
-    note "Open Basis from any device signed in to your Tailscale:"
+    note "Open Basis on a device you have allowed in Tailscale."
     printf '\n    \033[1m%s\033[0m\n\n' "$ADDR"
     (cd "$APP" && "$PY" -c 'import sys; from fin import qr; print(qr.terminal(sys.argv[1]))' "$ADDR") | sed 's/^/    /'
     cat <<EOF
@@ -237,7 +210,7 @@ if [ -n "$ADDR" ]; then
     2. Point the camera at the code above and tap the link.
     3. iPhone: tap Share, then Add to Home Screen. Android: tap the three dots, then Add to Home screen.
     4. Open Basis from its Home Screen icon. The first time, it walks you through linking your brokerage.
-    5. In Data and settings, under Phone alerts, tap Turn on for this device.
+    5. In Data and Settings, under Phone alerts, tap Turn on for this device.
 EOF
 else
     note "Basis is running at http://127.0.0.1:$PORT on this computer. Run this installer again to set up the phone address."

@@ -10,6 +10,9 @@ import json
 from bisect import bisect_right
 from datetime import date, datetime, timedelta
 
+from . import market
+from .util import money
+
 KINDS = ('note', 'sell', 'buy', 'swap', 'transfer')
 
 
@@ -20,7 +23,7 @@ def _px(quotes, prices_db, sym):
             return q[k]
     if q.get('regularMarketPrice'):
         return q['regularMarketPrice']
-    return prices_db(sym, date.today().isoformat())
+    return prices_db(sym, market.today().isoformat())
 
 
 def _close_on(db):
@@ -157,7 +160,7 @@ def save(db, m, doom, quotes, b):
     title = (b.get('title') or '').strip()[:140]
     if not title:
         raise ValueError('Give the move a short title.')
-    d = (b.get('d') or date.today().isoformat())[:10]
+    d = (b.get('d') or market.today().isoformat())[:10]
     date.fromisoformat(d)
     kind = b.get('kind') if b.get('kind') in KINDS else 'note'
     data = b.get('data') if isinstance(b.get('data'), dict) else {}
@@ -184,7 +187,7 @@ def save(db, m, doom, quotes, b):
         db.x('UPDATE moves SET d=?, title=?, note=?, kind=?, data=? WHERE id=?',
              (d, title, note, kind, json.dumps(clean), int(b['id'])))
         return {'id': int(b['id'])}
-    snap = snapshot(m, doom, quotes, db, syms) if d == date.today().isoformat() else {}
+    snap = snapshot(m, doom, quotes, db, syms) if d == market.today().isoformat() else {}
     i = db.x('INSERT INTO moves(d, title, note, kind, data, snap) VALUES(?,?,?,?,?,?)',
              (d, title, note, kind, json.dumps(clean), json.dumps(snap)))
     db.log('move logged', {'id': i, 'title': title})
@@ -194,7 +197,7 @@ def save(db, m, doom, quotes, b):
 def _num(v):
     if v in (None, ''):
         return None
-    v = float(str(v).replace(',', '').replace('$', ''))
-    if v != v or abs(v) > 1e12:
+    v = money(v)
+    if v is None or abs(v) > 1e12:
         raise ValueError('number')
     return v

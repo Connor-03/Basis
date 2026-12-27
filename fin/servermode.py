@@ -21,6 +21,7 @@ import os
 import re
 import subprocess
 import sys
+import threading
 import time
 
 from . import paths
@@ -47,13 +48,28 @@ def _run(cmd, timeout=20):
         return None, str(e)
 
 
-def read_power():
+LOCK = threading.RLock()
+GUID = r'[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}'
+
+
+def active_scheme():
+    code, text = _run(['powercfg', '/getactivescheme'])
+    found = re.search(GUID, text) if code == 0 else None
+    if not found:
+        raise ValueError('Windows could not identify the active power plan.')
+    return found[0].lower()
+
+
+def read_power(scheme='SCHEME_CURRENT'):
     """Each setting's value while plugged in, from `powercfg /query` (the second to last hex number in its answer is
     the plugged-in one, the last the battery one, in every language)."""
     out = {}
     for name, sub, alias, _ in POWER:
-        code, text = _run(['powercfg', '/query', 'SCHEME_CURRENT', sub, alias])
-        vals = re.findall(r'0x([0-9a-fA-F]{8})', text) if code == 0 else []
+        for query in ('/query', '/qh'):
+            code, text = _run(['powercfg', query, scheme, sub, alias])
+            vals = re.findall(r'0x([0-9a-fA-F]{8})', text) if code == 0 else []
+            if len(vals) >= 2:
+                break
         out[name] = int(vals[-2], 16) if len(vals) >= 2 else None
     return out
 
@@ -62,8 +78,11 @@ def read_update_policy():
     try:
         import winreg
         with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, WU_KEY) as k:
-            return winreg.QueryValueEx(k, WU_VALUE)[0]
-    except OSError:
+            value, kind = winreg.QueryValueEx(k, WU_VALUE)
+            if kind != winreg.REG_DWORD:
+                raise ValueError('The Windows Update policy has an unexpected type.')
+            return value
+    except FileNotFoundError:
         return None
 
 
@@ -99,59 +118,74 @@ def _launch_command():
     return f'"{exe}" -B -X utf8 "{os.path.join(paths.APP, "basis.pyw")}" --background'
 
 
-def start_at_signin(on):
+def signin_value():
     import winreg
-    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE | winreg.KEY_QUERY_VALUE) as k:
-        if on:
-            winreg.SetValueEx(k, paths.NAME, 0, winreg.REG_SZ, _launch_command())
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as k:
+            value, kind = winreg.QueryValueEx(k, paths.NAME)
+            if kind not in (winreg.REG_SZ, winreg.REG_EXPAND_SZ):
+                raise ValueError('The Basis sign-in entry has an unexpected type.')
+            return [value, kind]
+    except FileNotFoundError:
+        return None
+
+
+def set_signin(entry):
+    import winreg
+    with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE) as k:
+        if entry is not None:
+            winreg.SetValueEx(k, paths.NAME, 0, entry[1], entry[0])
         else:
             try:
                 winreg.DeleteValue(k, paths.NAME)
-            except OSError:
+            except FileNotFoundError:
                 pass
+    if signin_value() != entry:
+        raise ValueError('Windows did not save the sign-in setting.')
 
 
 def starts_at_signin():
-    try:
-        import winreg
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as k:
-            return bool(winreg.QueryValueEx(k, paths.NAME)[0])
-    except OSError:
-        return False
+    entry = signin_value()
+    return bool(entry and entry[0] == _launch_command())
 
 
-def script(power, update):
-    """The commands run with administrator rights: power settings while plugged in (power: name -> value), and the
-    update restart policy (update: 1 sets it, None removes it, any other number sets that)."""
-    lines = ['@echo off']
+def script(power, update, scheme='SCHEME_CURRENT', activate=True):
+    """PowerShell with fixed commands and checked return codes. No writable batch file is elevated."""
+    if scheme != 'SCHEME_CURRENT' and not re.fullmatch(GUID, scheme):
+        raise ValueError('Invalid power plan.')
+    lines = ["$ErrorActionPreference = 'Stop'"]
+
+    def checked(command):
+        lines.extend([command, 'if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }'])
+
+    system = r'& "$env:SystemRoot\System32'
     for name, sub, alias, _ in POWER:
         if power.get(name) is not None:
-            lines.append(f'powercfg /setacvalueindex SCHEME_CURRENT {sub} {alias} {int(power[name])}')
-    lines.append('powercfg /setactive SCHEME_CURRENT')
+            checked(f'{system}\\powercfg.exe" /setacvalueindex {scheme} {sub} {alias} {int(power[name])}')
+    if activate:
+        checked(f'{system}\\powercfg.exe" /setactive {scheme}')
     if update is None:
-        lines.append(f'reg delete "HKLM\\{WU_KEY}" /v {WU_VALUE} /f >nul 2>&1')
+        lines.append(f"$key = 'HKLM:\\{WU_KEY}'")
+        lines.append(f"if ((Test-Path $key) -and ((Get-Item $key).GetValueNames() -contains '{WU_VALUE}')) {{")
+        checked(f'{system}\\reg.exe" delete "HKLM\\{WU_KEY}" /v {WU_VALUE} /f')
+        lines.append('}')
     else:
-        lines.append(f'reg add "HKLM\\{WU_KEY}" /v {WU_VALUE} /t REG_DWORD /d {int(update)} /f >nul')
-    lines.append('exit /b 0')
+        checked(f'{system}\\reg.exe" add "HKLM\\{WU_KEY}" /v {WU_VALUE} /t REG_DWORD /d {int(update)} /f')
     return '\r\n'.join(lines) + '\r\n'
 
 
 def elevated(text):
-    """Run a batch script with administrator rights: Windows shows its permission prompt. The exit code, DECLINED
-    when the person says No."""
-    path = os.path.join(paths.DATA, 'servermode.cmd')
-    with open(path, 'w', encoding='ascii', newline='') as f:
-        f.write(text)
-    q = path.replace("'", "''")                         # a single-quoted PowerShell string; encoded, so no other quoting
-    ps = (f"$f = '{q}'; try {{ $p = Start-Process -FilePath 'cmd.exe' -ArgumentList '/c', ('\"' + $f + '\"') -Verb RunAs "
-          f"-WindowStyle Hidden -Wait -PassThru; exit $p.ExitCode }} catch {{ exit {DECLINED} }}")
-    enc = base64.b64encode(ps.encode('utf-16-le')).decode()
-    code, _ = _run(['powershell.exe', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', enc], timeout=600)
-    try:
-        os.remove(path)
-    except OSError:
-        pass
-    return DECLINED if code is None else code
+    """Ask Windows for permission and distinguish a declined prompt from a failed command."""
+    payload = base64.b64encode(text.encode('utf-16-le')).decode('ascii')
+    ps = (r'try { $p = Start-Process -FilePath "$PSHOME\powershell.exe" '
+          f"-ArgumentList '-NoProfile -NonInteractive -EncodedCommand {payload}' -Verb RunAs "
+          "-WindowStyle Hidden -Wait -PassThru -ErrorAction Stop; exit $p.ExitCode } "
+          "catch { $e = $_.Exception; while ($e) { if ($e.NativeErrorCode -eq 1223) { exit 1223 }; "
+          "$e = $e.InnerException }; exit 1 }")
+    enc = base64.b64encode(ps.encode('utf-16-le')).decode('ascii')
+    exe = os.path.join(os.environ['SystemRoot'], 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+    code, _ = _run([exe, '-NoProfile', '-NonInteractive', '-EncodedCommand', enc], timeout=600)
+    return code
 
 
 def state(db):
@@ -162,44 +196,81 @@ def on(db):
     return supported() and bool(state(db).get('on'))
 
 
-def turn_on(db):
+def _apply(db, enabling):
     if not supported():
         raise ValueError('Server Mode is for the Basis program on Windows.')
-    before = read_power()
-    s = state(db)
-    saved = s.get('saved') if s.get('on') else {'power': before, 'update': read_update_policy()}
-    code = elevated(script({name: v for name, _, _, v in POWER}, 1))
-    if code == DECLINED:
-        return {'declined': True}
-    if code != 0:
-        raise ValueError(f'Windows did not take the changes (error {code}).')
-    start_at_signin(True)
-    db.set_setting('server_mode', {'on': True, 'saved': saved, 'at': time.strftime('%Y-%m-%dT%H:%M:%S')})
+    prior = state(db)
+    saved = prior.get('saved')
+    if not enabling and not saved and not prior.get('on'):
+        return status(db)
+    if enabling and prior.get('pending'):
+        raise ValueError('Restore the previous settings before turning Server Mode on again.')
+    current = active_scheme()
+    if not saved:
+        if prior.get('on') or not enabling:
+            raise ValueError('The original Windows settings are missing. Check the power plan before continuing.')
+        saved = {'power': read_power(current), 'scheme': current, 'update': read_update_policy(),
+                 'signin': signin_value()}
+    missing = [k for k, *_ in POWER if saved.get('power', {}).get(k) is None]
+    # Older copies sometimes saved a blank value, especially for the lid on a desktop.
+    # We can restore the other values but must never guess the missing one.
+    if (missing and (enabling or saved.get('scheme'))) or 'update' not in saved:
+        raise ValueError('Basis could not read all the original power settings. Nothing was changed.')
+    scheme = saved.get('scheme') or current  # old versions recorded values for the current plan
+    if enabling and current != scheme:
+        raise ValueError('Turn Server Mode off before using a different power plan.')
+    if enabling:
+        power, policy, entry = {name: v for name, _, _, v in POWER}, 1, [_launch_command(), 1]
+    else:
+        power = {k: saved['power'][k] for k, *_ in POWER if k not in missing}
+        policy, entry = saved['update'], saved.get('signin')
+    commands = script(power, policy, scheme, current == scheme)
+    # Power changes can outlive this process, including a crash or a failed sign-in change.
+    db.set_setting('server_mode', {**prior, 'pending': True, 'saved': saved})
+    try:
+        code = elevated(commands)
+        if code == DECLINED:
+            db.set_setting('server_mode', prior)
+            return {'declined': True}
+        if code != 0:
+            raise ValueError(f'Windows returned error {code}.' if code is not None else 'Windows did not answer.')
+        actual = read_power(scheme)
+        if any(actual.get(k) != v for k, v in power.items()) or read_update_policy() != policy:
+            raise ValueError('Windows did not keep all the settings.')
+        set_signin(entry)
+    except (OSError, ValueError) as e:
+        raise ValueError(f'{e} The original settings are saved. Use Restore settings to try again.') from e
+    final = {'on': enabling, 'at': time.strftime('%Y-%m-%dT%H:%M:%S')}
+    if enabling:
+        final['saved'] = saved
+    elif missing:
+        final['legacy_saved'] = saved
+        final['warning'] = 'An earlier version did not record ' + ', '.join(missing) + '. Check these settings in Windows.'
+    db.set_setting('server_mode', final)
     return status(db)
+
+
+def turn_on(db):
+    with LOCK:
+        return _apply(db, True)
 
 
 def turn_off(db):
-    if not supported():
-        raise ValueError('Server Mode is for the Basis program on Windows.')
-    s = state(db)
-    saved = s.get('saved') or {}
-    if saved:
-        code = elevated(script(saved.get('power') or {}, saved.get('update')))
-        if code == DECLINED:
-            return {'declined': True}
-        if code != 0:
-            raise ValueError(f'Windows did not take the changes (error {code}).')
-    start_at_signin(False)
-    db.set_setting('server_mode', {'on': False, 'at': time.strftime('%Y-%m-%dT%H:%M:%S')})
-    return status(db)
+    with LOCK:
+        return _apply(db, False)
 
 
 def status(db):
-    """For the Server Mode card: on or off, each setting as it is now, starting at sign-in, plugged in or not."""
+    """Current values for the Server Mode card."""
     if not supported():
         return {'supported': False}
     p = read_power()
     s = state(db)
-    return {'supported': True, 'on': bool(s.get('on')), 'since': s.get('at') if s.get('on') else None,
+    try:
+        policy, signin = read_update_policy(), starts_at_signin()
+    except (OSError, ValueError):
+        policy, signin = None, None
+    return {'supported': True, 'on': bool(s.get('on')), 'pending': bool(s.get('pending')),
+            'since': s.get('at') if s.get('on') else None, 'warning': s.get('warning'),
             'sleep': p.get('sleep'), 'hibernate': p.get('hibernate'), 'lid': p.get('lid'),
-            'update_policy': read_update_policy(), 'edition': edition(), 'signin': starts_at_signin(), 'power': power_source()}
+            'update_policy': policy, 'edition': edition(), 'signin': signin, 'power': power_source()}

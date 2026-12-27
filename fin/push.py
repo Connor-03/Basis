@@ -1,6 +1,6 @@
 """Web push for the Home Screen app: alerts for the Monday options menu, a thin margin cushion and big daily moves.
 
-On the desktop, with notifications on (Data and settings, or the bell at the top), each alert also goes into
+On the desktop, with notifications on (Data and Settings, or the bell at the top), each alert also goes into
 desk_notes, and the open Basis window shows it as a system notification (desk_since). A phone gets them by push once
 Basis on your phone is set up (fin/phone.py).
 
@@ -164,10 +164,13 @@ def subscribe(db, sub, label):
     except ValueError:
         raise ValueError('subscription keys are missing or malformed')
     label = (label or 'Device').strip()[:60] or 'Device'
-    db.x('INSERT INTO push_subs(endpoint, p256dh, auth, label) VALUES(?,?,?,?) ON CONFLICT(endpoint) DO UPDATE SET '
-         'p256dh=excluded.p256dh, auth=excluded.auth, label=excluded.label, last_error=NULL',
-         (endpoint, keys['p256dh'], keys['auth'], label))
-    return db.one('SELECT id FROM push_subs WHERE endpoint=?', (endpoint,))['id']
+    with db.lock:
+        if db.setting('phone_disabled', False):
+            raise ValueError('Phone access is off. Set it up again on your computer before adding alerts.')
+        db.x('INSERT INTO push_subs(endpoint, p256dh, auth, label) VALUES(?,?,?,?) ON CONFLICT(endpoint) DO UPDATE SET '
+             'p256dh=excluded.p256dh, auth=excluded.auth, label=excluded.label, last_error=NULL',
+             (endpoint, keys['p256dh'], keys['auth'], label))
+        return db.one('SELECT id FROM push_subs WHERE endpoint=?', (endpoint,))['id']
 
 
 def public_subs(db):
@@ -194,16 +197,21 @@ def deliver(db, payload, only=None, log=print):
     for s in db.q('SELECT * FROM push_subs ORDER BY id'):
         if only is not None and s['id'] != only:
             continue
+        # Another delivery can take seconds. A phone may have been removed while we waited.
+        if not db.one('SELECT 1 FROM push_subs WHERE id=? AND endpoint=?', (s['id'], s['endpoint'])):
+            continue
         status, err = send_one(s, payload)
         now = datetime.now().isoformat(timespec='seconds')
         if 200 <= status < 300:
             ok += 1
-            db.x('UPDATE push_subs SET last_ok=?, last_error=NULL WHERE id=?', (now, s['id']))
+            db.x('UPDATE push_subs SET last_ok=?, last_error=NULL WHERE id=? AND endpoint=?',
+                 (now, s['id'], s['endpoint']))
         elif status in (404, 410):
-            db.x('DELETE FROM push_subs WHERE id=?', (s['id'],))
+            db.x('DELETE FROM push_subs WHERE id=? AND endpoint=?', (s['id'], s['endpoint']))
             log(f"push: {s['label']} subscription expired ({status}); removed")
         else:
-            db.x('UPDATE push_subs SET last_error=? WHERE id=?', (f"{status or 'network'} {err}"[:200], s['id']))
+            db.x('UPDATE push_subs SET last_error=? WHERE id=? AND endpoint=?',
+                 (f"{status or 'network'} {err}"[:200], s['id'], s['endpoint']))
     return ok
 
 

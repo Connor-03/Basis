@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
-"""Basis: a portfolio dashboard. Python standard library + SQLite, nothing to install.
+"""Basis is a portfolio dashboard built with Python and SQLite.
 
-Two ways to run (fin/paths.py): the desktop program, started by basis.pyw, listens on this computer only; a server
-copy has a config.json beside this file naming the addresses to listen on and is kept running by cron. Web files in
-web/ are read from disk on every request; Python changes need a restart.
+Both modes listen on this computer only. The owner can enable phone access through Tailscale.
+A server copy keeps its configured port and existing data folders. Python changes need a restart.
 """
 import json
 import os
+import re
 import shutil
+import sqlite3
 import sys
+import tempfile
 import threading
 import time
 import traceback
@@ -19,10 +21,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from fin import paths  # noqa: E402
+from fin import paths, restore  # noqa: E402
 
 paths.ensure()
-from fin import advice, agent, analytics, bands, bitcoin, briefing, buyback, congress, crystal, dip, doom, estimate, euphoria, goal, imports, intraday, m2, macro, market, moves, options, phone, push, qr, reconcile, region, sellfirst, servermode, snaptrade, stock, sync, tax, theta, update, valuation, warchest, week, wheel  # noqa: E402
+from fin import advice, agent, analytics, bitcoin, briefing, doom, estimate, euphoria, filings, finder, imports, intraday, m2, macro, market, moves, options, phone, push, qr, reconcile, region, servermode, snaptrade, stock, sync, tax, update, valuation, week  # noqa: E402
+from fin import edition, fx, release, util
 from fin.db import DB  # noqa: E402
 
 DESKTOP = paths.MODE == 'desktop'
@@ -30,11 +33,13 @@ SERVICE = bool(os.environ.get('FIN_SERVICE'))             # a home server's serv
 
 
 def _config():
+    # Keep old configuration files and their port, but never expose a raw network listener.
+    cfg = {}
     if not DESKTOP:
         with open(paths.CONFIG_PATH, encoding='utf-8') as f:
-            return json.load(f)
-    port = int(sys.argv[sys.argv.index('--port') + 1]) if '--port' in sys.argv else 8440
-    return {'port': port, 'binds': ['127.0.0.1'], 'hosts': [f'127.0.0.1:{port}', f'localhost:{port}']}
+            cfg = json.load(f)
+    port = int(sys.argv[sys.argv.index('--port') + 1]) if DESKTOP and '--port' in sys.argv else int(cfg.get('port', 8440))
+    return {**cfg, 'port': port, 'binds': ['127.0.0.1'], 'hosts': [f'127.0.0.1:{port}', f'localhost:{port}']}
 
 
 CONFIG = _config()
@@ -45,18 +50,19 @@ agent.SETTINGS = lambda: db.setting('agent', {}) or {}
 agent.PORT[0] = CONFIG['port']
 MENU = options.Menu(sync.YH, db)
 push.init(db)
+finder.setup(db)
 db.x('CREATE TABLE IF NOT EXISTS daily(d TEXT PRIMARY KEY, net_worth REAL, accounts_total REAL, invested REAL, '
      'day_change REAL, data TEXT, at TEXT DEFAULT CURRENT_TIMESTAMP)')
 db.x('CREATE TABLE IF NOT EXISTS live_points(ts REAL PRIMARY KEY, value REAL NOT NULL, session TEXT)')
 if 'loan' not in {r['name'] for r in db.q('PRAGMA table_info(live_points)')}:
     db.x('ALTER TABLE live_points ADD COLUMN loan REAL')     # the margin loan at that moment, for the Assets chart
-ALERT_DEFAULTS = {'monday_menu': True, 'margin': True, 'margin_threshold': 2000, 'big_move_pct': 5.0, 'doom': True, 'called_away': True,
-                  'weekly': True, 'news': True, 'bands': True, 'roll': True, 'computer': True, 'btc_calls': True, 'calls_today': True,
-                  'open_orders': True, 'open_orders_hour': 22.0}
+ALERT_DEFAULTS = {'monday_menu': True, 'margin': True, 'margin_threshold': 2000, 'big_move_pct': 5.0, 'doom': True,
+                  'weekly': True, 'news': True, 'computer': True, 'btc_calls': True}
 STATE = {'started': time.time(), 'data_v': 1, 'quote_v': 0, 'model': None, 'model_key': None, 'model_at': 0, 'menu': None, 'menu_at': 0,
          'sync': {}, 'errors': [], 'seen': time.time()}
 JOB = {'running': False, 'step': '', 'error': None, 'done': False, 'waiting': False, 'skip': False}       # the first sync after linking a brokerage
 LOCK = threading.Lock()
+MENU_LOCK = threading.Lock()
 MAX_UPLOAD = 25 * 1024 * 1024
 
 
@@ -64,13 +70,18 @@ def log(*a):
     print(datetime.now().strftime('%Y-%m-%d %H:%M:%S'), *a, flush=True)
 
 
-# pages anyone can take out of the menu (Data and settings, Features); the rest have a switch of their own or are core
-MENU_PAGES = ('advice', 'market', 'briefing', 'tax', 'assets', 'doom', 'euphoria', 'stock', 'week')
+# pages anyone can take out of the menu (Data and Settings, Features); the rest have a switch of their own or are core
+MENU_PAGES = ('advice', 'market', 'briefing', 'tax', 'assets', 'doom', 'euphoria', 'stock', 'finder', 'week')
 
 
-def bump():
-    STATE['data_v'] += 1
-    STATE['menu'] = None
+def bump(edit=False):
+    """The data changed. edit: by hand, on a page, so no page may be shown the model from before it."""
+    with MENU_LOCK:
+        STATE['data_v'] += 1
+        STATE['menu_v'] = STATE.get('menu_v', 0) + 1
+        STATE['menu'] = None
+        if edit:
+            STATE['edit_v'] = STATE['data_v']
 
 
 def quotes_now():
@@ -88,200 +99,114 @@ def estimate_now(m=None):
     held = [p['symbol'] for p in m['positions']] + [x['symbol'] for x in m['manual'] if x.get('symbol')]
     held = [s for s in dict.fromkeys(held) if not s.endswith('-USD')]
     if estimate.enabled(db):
-        estimate.refresh_models(db, sync.YH, held, log=log)
+        estimate.refresh_models(db, sync.YH, held, log=log, linked=[p['symbol'] for p in m['positions'] if p.get('type') == bitcoin.BITCOIN])
         if estimate.session() != 'regular':
             estimate.refresh_bars(sync.YH, log=log)
-    estimate.compute(db, sync.cached_quotes(db), held)
+    q = sync.cached_quotes(db)
+    estimate.compute(db, q, held)
+    estimate.keep(db, q, held)
 
 
 def model(force=False, stale_ok=False):
     """The model for the current data and prices. stale_ok: while the background loop is rebuilding it (after new
-    prices), return the last one at once instead of waiting, so a page never waits on a rebuild it did not ask for."""
-    if not force and STATE['model'] is not None and STATE['model_key'] == (STATE['data_v'], STATE['quote_v']):
+    prices), return the last one at once instead of waiting, so a page never waits on a rebuild it did not ask for.
+    Never one from before the last edit made on a page: an account just switched off would still be in it."""
+    today = market.today().isoformat()
+    if not force and STATE['model'] is not None and STATE['model_key'] == (STATE['data_v'], STATE['quote_v'], today):
         return STATE['model']
-    if stale_ok and not force and STATE['model'] is not None:
+    if stale_ok and not force and STATE['model'] is not None and STATE['model_key'][0] >= STATE.get('edit_v', 0):
         if not LOCK.acquire(blocking=False):
             return STATE['model']
         LOCK.release()
     with LOCK:
-        key = (STATE['data_v'], STATE['quote_v'])
+        key = (STATE['data_v'], STATE['quote_v'], today)
         if not force and STATE['model'] is not None and STATE['model_key'] == key:
             return STATE['model']
         m = analytics.build(db, quotes_now())
         m['sync'] = STATE['sync']
         m['estimate'] = estimate.summary(m)
-        m['trades_options'] = bool(db.setting('trades_options', False))
-        m['crystal_on'] = bool(db.setting('crystal_on', False))
         m['bitcoin_on'] = bool(db.setting('bitcoin_on', False))
-        m['congress_on'] = bool(db.setting('congress_on', True))
         m['menu_hidden'] = [x for x in db.setting('menu_hidden', []) or [] if x in MENU_PAGES]
         m['country'], m['country_how'] = region.country(db)
         m['desktop_alerts'] = push.desktop_on(db)
         m['margin_on'], m['margin_how'] = margin_state(m)
         if not m['margin_on']:
-            m['margin_off'] = m['margin']                    # kept for Data and settings; every page and alert sees none
+            m['margin_off'] = m['margin']                    # kept for Data and Settings; every page and alert sees none
             m['margin'], m['leverage'] = [], None
             if m.get('grades'):                                # and the report card goes on without its margin grade
                 m['grades'] = analytics.regrade({k: v for k, v in m['grades']['items'].items() if k != 'margin'})
         m['nfa_advising'] = bool(db.setting('nfa_advising', False))
-        m['premium_goal'] = goal.summary(m, db.setting('option_rules', {}) or {})
         STATE['model'], STATE['model_key'], STATE['model_at'] = m, key, time.time()
         return m
+
+
+SYMBOL_FIELDS = {'keep_uncovered', 'max_contracts', 'calls_above_basis', 'no_puts', 'long_dated', 'note'}
+
+
+def alert_settings():
+    saved = db.setting('alerts', {}) or {}
+    return {k: saved.get(k, v) for k, v in ALERT_DEFAULTS.items()}
+
+
+def option_rules():
+    saved = db.setting('option_rules', {}) or {}
+    rules = {k: saved.get(k, v) for k, v in options.DEFAULT_RULES.items()}
+    symbols = rules.get('symbols') or {}
+    rules['symbols'] = {sym: {k: v for k, v in row.items() if k in SYMBOL_FIELDS}
+                        for sym, row in symbols.items() if isinstance(row, dict) and SYMBOL_FIELDS.intersection(row)}
+    return rules
+
+
+def save_symbol_rules(old, rows):
+    # Removing a stock in the editor clears only the fields shown there.
+    if not isinstance(rows, dict) or any(not isinstance(v, dict) for v in rows.values()):
+        raise ValueError('Give each stock a set of rules.')
+    keep = {}
+    for sym, row in (old or {}).items():
+        extra = {k: v for k, v in row.items() if k not in SYMBOL_FIELDS} if isinstance(row, dict) else row
+        if extra or not isinstance(row, dict):
+            keep[sym] = extra
+    for sym, row in rows.items():
+        sym = sym.upper()
+        if sym in keep and not isinstance(keep[sym], dict):
+            raise ValueError('This stock has settings from a different version.')
+        visible = {k: v for k, v in row.items() if k in SYMBOL_FIELDS}
+        if visible:
+            keep.setdefault(sym, {}).update(visible)
+    return keep
 
 
 def menu(force=False):
     age = time.time() - STATE['menu_at']
     session = market.session_now()
     max_age = 600 if session == 'regular' else 3600
-    if not force and STATE['menu'] is not None and age < max_age:
-        return STATE['menu']
+    with MENU_LOCK:
+        if not force and STATE['menu'] is not None and age < max_age:
+            return STATE['menu']
+        # Take the generation before reading the portfolio. Chain requests can take minutes.
+        v = STATE['menu_v'] = STATE.get('menu_v', 0) + 1
     m = model()
-    rules = dict(db.setting('option_rules', {}) or {})
+    rules = option_rules()
     auto = db.setting('macro_auto', []) or []
     rules['macro_dates'] = sorted(set(rules.get('macro_dates') or []) | {x['d'] for x in auto})
     rules['macro_labels'] = {x['d']: x['label'] for x in auto}
-    rules['margin_floor'] = float({**ALERT_DEFAULTS, **(db.setting('alerts', {}) or {})}['margin_threshold'])   # puts keep the buffer over it
+    rules['margin_floor'] = float(alert_settings()['margin_threshold'])   # puts keep the buffer over it
     watch = rules.get('watch') or options.DEFAULT_RULES['watch']
     q = quotes_now()
-    back = buyback.active(db, m, m['today'], price_now) if m.get('sells_options') else []
-    prices = analytics.Prices(db, set(watch) | {p['symbol'] for p in m['positions']} | {b['symbol'] for b in back})
-    v = STATE.get('menu_v', 0)
-    syms = set(watch) | {p['symbol'] for p in m['positions'] if p['class'] != 'Crypto' and not p['symbol'].endswith('-USD')}
-    built = MENU.build(m, q, prices, rules, back, bands=band_readings(syms, prices), band_test=band_test())
-    try:
-        btc_on = m.get('bitcoin_on')
-        spot = btc_spot() if btc_on and market.session_now() != 'regular' else None
-        built['plan'] = goal.plan(MENU, built, m, q, rules, m['premium_goal'], prices, calib=goal.calibration(db), spot=spot)
-        if btc_on:
-            btc_ladders(built['plan'])
-        goal.remember(db, built['plan'])
-        built['plan']['record'] = goal.record(db)
-    except Exception as e:
-        log('call plan:', e)
-        traceback.print_exc()
-    if STATE.get('menu_v', 0) == v:                  # not when a buy-back answer came in while the chains were read
-        STATE['menu'], STATE['menu_at'] = built, time.time()
+    prices = analytics.Prices(db, set(watch) | {p['symbol'] for p in m['positions']})
+    built = MENU.build(m, q, prices, rules)
+    with MENU_LOCK:
+        if v == STATE['menu_v']:
+            STATE['menu'], STATE['menu_at'] = built, time.time()
     return built
 
 
-def btc_spot():
-    """Spot bitcoin funds at Bitcoin's price now, for orders left overnight (fin/goal.py): {symbol: (price, bitcoin a
-    share)}. Bitcoin trades all night, so this is closer to the open than the fund's last trade. The overnight estimate
-    (fin/estimate.py) when the fund has one, so the orders and the pages use one price."""
-    try:
-        d = bitcoin_state(lite=True)
-    except Exception as e:
-        log('bitcoin spot:', e)
-        return {}
-    btc = d.get('btc')
-    return {r['symbol']: (r['price'] if r.get('est') and r.get('price') else btc * r['bps'], r['bps'])
-            for r in d.get('rows') or () if r['symbol'] in bitcoin.SPOT and r.get('bps') and btc}
-
-
-def btc_ladders(plan):
-    """Bitcoin funds with calls every weekday (IBIT): the Bitcoin tab's ladder of strikes in place of one strike in the
-    calls due today, so the two pages say the same, and the week's pace with it."""
-    try:
-        calls = {c['symbol']: c for c in bitcoin_state().get('calls') or () if c.get('picks') and c.get('daily')}
-    except Exception as e:
-        log('bitcoin ladders:', e)
-        return
-    for row in plan.get('due') or ():
-        c = calls.get(row['symbol'])
-        if not c or c['expiry'] != row['expiry'] or row.get('open'):
-            continue
-        legs = [{'strike': x['strike'], 'n': x['n'], 'premium': x['premium'], 'delta': x.get('delta')} for x in c['picks']]
-        credit = round(sum(x['premium'] * 100 * x['n'] for x in legs), 2)
-        plan['today_credit'] = round(plan['today_credit'] + credit - (row.get('credit') or 0), 2)
-        plan['pace'] = round(plan['pace'] + credit - (row.get('credit') or 0), 2)
-        row.update(ladder=legs, credit=credit, contracts=sum(x['n'] for x in legs))
-    plan['on_pace'] = bool(plan['goal']) and plan['pace'] >= plan['goal']
-
-
-def price_now(sym):
-    """Today's price of any symbol: the holding's live price, else the quote, else the last daily close."""
-    m = STATE['model']
-    p = next((x['price'] for x in (m or {}).get('positions') or () if x['symbol'] == sym and x.get('price')), None)
-    if p:
-        return p
-    q = (quotes_now().get(sym) or {}).get('regularMarketPrice')
-    if q:
-        return q
-    r = db.one('SELECT close FROM prices WHERE symbol=? ORDER BY d DESC LIMIT 1', (sym,))
-    return r['close'] if r else None
-
-
-def buyback_state(m):
-    """The Options page's Getting shares back card: plans, recent call-aways and the ones still to ask about."""
-    if not m.get('sells_options'):
-        return {'on': False, 'plans': [], 'recent': [], 'pending': []}
-    today = m['today']
-    return {'on': True, 'plans': buyback.plans(db, m, today, price_now), 'recent': buyback.recent(db, m, today, price_now),
-            'pending': buyback.pending(db, m, today, price_now), 'record': buyback.record(db, m), 'itm': buyback.itm_calls(db, m, today, every=True),
-            'ask_days': buyback.ASK_DAYS, 'list_days': buyback.LIST_DAYS, 'wash_days': buyback.WASH}
-
-
-def theta_state():
-    """Time decay on every contract sold and still open (fin/theta.py): how much of its time value has paid out, and its
-    time value from the sale to expiry for the chart. Worked out again every 3 minutes in the session."""
-    m = model(stale_ok=True)
-    keep = 180 if market.session_now() == 'regular' else 1800
-    hit = STATE.get('theta')
-    if hit and hit[1] is m and time.time() - hit[0] < keep:
-        return hit[2]
-    q = quotes_now()
-    r = ((q.get('^IRX') or {}).get('regularMarketPrice') or 4.0) / 100
-    if not hasattr(MENU, 'bars'):
-        MENU.bars = theta.Bars(sync.YH)
-    shorts = [(a, o) for a in m['accounts'] for o in a.get('options') or () if o['qty'] < 0 and o.get('status') == 'open']
-    prices = analytics.Prices(db, {o['underlying'] for _, o in shorts}) if shorts else None
-    rows = []
-    for a, o in shorts:
-        sym = o['underlying']
-        s = price_now(sym) or o.get('underlying_price')
-        mark = theta.mid(q.get(o.get('occ')) or {})
-        mark = mark if mark is not None else o.get('mark')
-        try:
-            first = min(lot['date'] for lot in theta.lots_of(o))
-            bars = MENU.bars.get(sym, theta.unix(datetime.fromisoformat(first + 'T09:00')))
-            t = theta.track(o, s, mark, bars, r=r, daily=lambda d, sym=sym: prices.px(sym, d))
-        except Exception as e:
-            log('theta:', sym, e)
-            t = None
-        if t:
-            rows.append({**t, 'account_id': a['id'], 'account': a['name']})
-    out = {'rows': rows, 'at': datetime.now().isoformat(timespec='seconds')}
-    STATE['theta'] = (time.time(), m, out)
-    return out
-
-
-def roll_state(m):
-    """Rolls for the covered calls in the money (fin/options.py Menu.rolls), for the roll-window alert: kept 5 minutes."""
-    hit = STATE.get('rolls')
-    if hit and time.time() - hit[0] < 300:
-        return hit[1]
-    rules = {**(db.setting('option_rules', {}) or {})}
-    out = MENU.rolls(m, quotes_now(), rules)
-    STATE['rolls'] = (time.time(), out)
-    return out
-
-
 # ---- Basis on a phone (fin/phone.py) and keeping it on (fin/servermode.py) ------------------------------------------
-PHONE_HOSTS = set()                                       # the Tailscale address the phone uses, answered like our own
-
-
-def phone_hosts():
-    PHONE_HOSTS.clear()
-    PHONE_HOSTS.update(phone.hosts(db))
-
-
 def phone_start():
-    """At start: pick up (or point again) the Tailscale address, so a phone can open this copy."""
     try:
         phone.refresh(db, CONFIG['port'])
     except Exception as e:
         log('phone:', e)
-    phone_hosts()
 
 
 def keep_on():
@@ -292,10 +217,14 @@ def keep_on():
 def phone_state(local):
     """The phone setup's view: Tailscale here and the phones on the account, the address, what the phone has done."""
     s = phone.saved(db)
-    st = phone.status() if local or SERVICE else {}
+    if not local:
+        return {'local': False, 'service': SERVICE, 'platform': phone.platform(), 'address': s.get('url')}
+    st = phone.status()
     subs = [{'id': r['id'], 'label': r['label'], 'ok': bool(r['last_ok']) or not r['last_error']} for r in db.q('SELECT id, label, last_ok, last_error FROM push_subs')]
-    served = [{'host': h, 'port': p} for h, p, lp in phone.served() if lp == CONFIG['port']] if (local or SERVICE) and st.get('installed') else []
-    return {'platform': phone.platform(), 'local': local, 'service': SERVICE, 'tailscale': st, 'links': phone.LINKS,
+    served = [{'host': h, 'port': p} for h, p, lp in phone.served() if lp == CONFIG['port']] if st.get('installed') else []
+    return {'allow_changes': s.get('allow_changes') is True,
+            'cleanup': not s and bool((db.setting('phone', {}) or {}).get('port')),
+            'platform': phone.platform(), 'local': local, 'service': SERVICE, 'tailscale': st, 'links': phone.LINKS,
             'address': s.get('url'), 'host': s.get('host'), 'served': served, 'seen': s.get('seen') or {},
             'alerts': [x for x in subs if x['label'] in ('iPhone', 'iPad', 'Android')],
             'servermode': servermode.status(db) if local and servermode.supported() else {'supported': False}}
@@ -308,18 +237,21 @@ def phone_action(b, ua, local):
         return {'ok': True}
     if not local:
         raise ValueError('That only works on the computer Basis runs on.')
+    if act == 'allow_changes':
+        return phone.allow_changes(db, b.get('on'))
     if act == 'serve':
-        r = phone.serve(CONFIG['port'])
+        with phone.LOCK:
+            r = phone.serve(CONFIG['port'])
+            if r.get('host'):
+                phone.remember(db, r)
         if r.get('host'):
-            phone.remember(db, r)
-            phone_hosts()
             db.log(f"Phone address set: {r['url']}")
         return r
     if act == 'forget':
-        phone.forget(db)
-        phone_hosts()
-        db.log('Phone address removed')
-        return {'ok': True}
+        phone.forget(db, CONFIG['port'])
+        message = 'Phone access is off. Alerts have been removed from all connected phones.'
+        db.log('Phone address removed', message)
+        return {'ok': True, 'message': message}
     if act == 'open':                                      # a Tailscale page in the computer's own browser
         return open_link(b.get('url'))
     raise ValueError('unknown action')
@@ -337,7 +269,7 @@ def _span(sec):
 
 def computer_alert(title, body):
     """To the phone only: the computer is going (or was) away, so the desktop window can't show it."""
-    if not {**ALERT_DEFAULTS, **(db.setting('alerts', {}) or {})}.get('computer', True):
+    if not alert_settings().get('computer', True):
         return 0
     try:
         return push.deliver(db, {'title': title, 'body': body, 'url': '/', 'tag': 'computer'}, log=log)
@@ -395,6 +327,9 @@ def clock_watch():
         now = time.time()
         if now - last > 180 and keep_on():
             computer_alert('Basis is back on', f"This computer was asleep from {_when(last)} to {_when(now)}, about {_span(now - last)}.")
+        if now - (STATE.get('finder_kick') or 0) >= 1800:
+            STATE['finder_kick'] = now
+            start_finder_refresh()                        # once used: prices daily, figures as they age
         if now - (STATE.get('alive_at') or 0) >= 60:
             db.set_setting('alive', now)
             STATE['alive_at'] = now
@@ -402,175 +337,30 @@ def clock_watch():
         time.sleep(30)
 
 
-def roll_alert(r):
-    """The alert for a covered call whose roll window just opened: what to roll into and the price to name."""
-    tm, tg, n = r['timing'], r['pick'], r['qty']
-    p0, best, end = tm['points'][0], tm['points'][tm['rec']], tm['points'][tm['end']]
-    o = tm.get('order') or {}
-    body = (f"{(p0.get('harvested') or 0) * 100:.0f}% of its time decay is in. Roll to the {int(tg['expiry'][5:7])}/{int(tg['expiry'][8:])} "
-            f"${tg['strike']:g} call")
-    if o:
-        body += f": choose {'Credit' if o['side'] == 'credit' else 'Debit'} and name ${o['limit']:.2f} a share"
-    body += f", by {end['label']} at the latest."
-    if tm['rec'] and tm.get('rec_limit') is not None:
-        body += f" Best {best['label']}: about ${tm['rec_limit']:.2f} if the price holds."
-    return {'title': f"Time to roll {r['symbol']} {r['strike']:g} call", 'body': body, 'url': '/options', 'tag': 'roll'}
-
-
-def wheel_trades():
-    """Wheel trades from the current model (fin/wheel.py), rebuilt when the model is."""
-    m = model(stale_ok=True)
-    if STATE.get('wheel_for') is not m:
-        STATE['wheel'], STATE['wheel_for'] = wheel.build(db, m), m
-    return STATE['wheel']
-
-
-# ---- Bollinger bands (fin/bands.py) --------------------------------------------------------------------------------
-def band_universe(m):
-    """The holdings the bands cover: stocks and funds, no coins. symbol -> is a fund."""
-    return {p['symbol']: p['class'] != 'Stock' for p in m['positions'] if p['class'] != 'Crypto' and not p['symbol'].endswith('-USD')}
-
-
-def band_test(wait=False):
-    """What each band setup has done on the stocks you hold (fin/bands.py test, daily closes since 2009). Worked out
-    again in its own thread once a week, or when a holding with history is new to it; wait: the first one now."""
-    t = db.setting('bands_test')
-    if STATE.get('bands_running'):
-        th = STATE.get('bands_thread')
-        if wait and t is None and th:
-            th.join(120)
-            return db.setting('bands_test')
-        return t
-    m = model(stale_ok=True)
-    have = {r['symbol'] for r in db.q('SELECT DISTINCT symbol FROM stock_daily')}
-    new = (set(band_universe(m)) & have) - set((t or {}).get('syms') or [])
-    if t and time.time() - (t.get('built') or 0) < 7 * 86400 and not new:
-        return t
-    STATE['bands_running'] = True
-
-    def run():
-        try:
-            series = {}
-            for sym, fund in band_universe(m).items():
-                d, c, a = stock.daily(db, sym)
-                if len(d) > bands.START + 30:
-                    series[sym] = (d, c, a, fund)
-            out = bands.test(series, m['today'])
-            out['built'], out['syms'] = time.time(), sorted(series)
-            db.set_setting('bands_test', out)
-            STATE['trades'] = None
-        except Exception as e:
-            log('band test:', e)
-        finally:
-            STATE['bands_running'] = False
-    if t is None and wait:
-        run()
-        return db.setting('bands_test')
-    STATE['bands_thread'] = threading.Thread(target=run, daemon=True)
-    STATE['bands_thread'].start()
-    return t
-
-
-def band_readings(syms, prices=None):
-    """Where each stock sits in its bands now: daily closes with the last regular-session price as its day's bar."""
-    prices = prices or analytics.Prices(db, syms)
-    q = sync.cached_quotes(db)
-    out = {}
-    for sym in syms:
-        b = prices.bars.get(sym)
-        if not b or not b[0]:
-            continue
-        qq = q.get(sym) or {}
-        live, day = qq.get('regularMarketPrice'), None
-        if live and qq.get('regularMarketTime'):
-            day = datetime.fromtimestamp(qq['regularMarketTime'], timezone.utc).date().isoformat()     # a session time is the same day in UTC
-        try:
-            r = bands.reading(b[0], b[1], b[2], live, day)
-        except Exception as e:
-            log(f'bands {sym}:', e)
-            continue
-        if r:
-            out[sym] = r
-    return out
-
-
-def trade_state(force=False):
-    """The Options tab's Trading page: holdings outside their bands now, each with how its kind of setup tested and a contract
-    to buy; the holdings closest to a band; and the test. Cached 10 minutes in the session, an hour otherwise."""
-    m = model(stale_ok=True)
-    if not m.get('trades_options'):
-        return {'on': False}
-    t = band_test(wait=True)
-    cached = STATE.get('trades')
-    max_age = 600 if market.session_now() == 'regular' else 3600
-    if cached and not force and time.time() - cached['at'] < max_age:
-        return cached['d']
-    uni = band_universe(m)
-    pos = {p['symbol']: p for p in m['positions']}
-    reads = band_readings(set(uni))
-    r = ((quotes_now().get('^IRX') or {}).get('regularMarketPrice') or 4.0) / 100
-    setups, near = [], []
-    for sym, rd in reads.items():
-        cls = 'fund' if uni[sym] else 'stock'
-        p = pos.get(sym) or {}
-        base = {'symbol': sym, 'name': p.get('name'), 'class': cls, 'weight': p.get('weight'),
-                **{k: rd[k] for k in ('price', 'mid', 'up', 'lo', 'pb', 'side', 'kind', 'days_out', 'quiet', 'uptrend', 'sma200', 'vol', 'live')}}
-        if not rd['side']:
-            if rd['pb'] >= 0.9 or rd['pb'] <= 0.1:
-                near.append(base)
-            continue
-        right = 'P' if rd['side'] == 'above' else 'C'
-        bt = ((t or {}).get('buy') or {}).get(cls) or {}
-        st = (bt.get('puts' if right == 'P' else 'calls') or {})
-        item = {**base, 'right': right, 'tested': st.get(rd['kind']), 'tested_all': st.get('all'), 'any_move': bt.get('move'),
-                'good': bands.good(st.get(rd['kind'])), 'record': (((t or {}).get('per') or {}).get(sym) or {}).get(rd['side']) or [],
-                'chart': rd['chart'], 'contract': None}
-        try:
-            item['contract'] = MENU.trade(sym, right, rd['price'], rd['mid'], r)
-        except Exception as e:
-            item['contract_error'] = str(e)[:80]
-        c = item['contract']
-        if c:
-            c['iv_ratio'] = c['iv'] / rd['vol'] if rd['vol'] else None
-        setups.append(item)
-    setups.sort(key=lambda x: (not x['good'], -((x['tested'] or {}).get('avg') or -9), -(x['weight'] or 0)))
-    near.sort(key=lambda x: -abs(x['pb'] - 0.5))
-    out = {'on': True, 'at': datetime.now().isoformat(timespec='seconds'), 'market': market.session_now(), 'setups': setups,
-           'near': near[:8], 'covered': len(reads), 'test': {k: v for k, v in (t or {}).items() if k != 'per'} if t else None,
-           'testing': bool(STATE.get('bands_running')), 'sells_options': bool(m.get('sells_options')),
-           'rules': {'hold': bands.HOLD, 'expiry': bands.EXPIRY, 'run': bands.RUN, 'iv_over': bands.IV_OVER, 'spread': bands.SPREAD,
-                     'cap': bands.CAP, 'delta': options.BAND_DELTA}}
-    STATE['trades'] = {'at': time.time(), 'd': out}
-    return out
-
-
 # ---- Basis Advising (fin/advice.py) ---------------------------------------------------------------------------------
 def advice_state(force=False):
     """The Basis Advising reads: the scorecard, each account against VOO, the takes and Bitcoin tried on your history.
     Worked out again when the data or prices change, at most every 5 minutes."""
+    version = STATE['data_v']
     m = model(stale_ok=True)
     if not m.get('nfa_advising'):
         return {'on': False}
-    key = (STATE['data_v'], STATE['quote_v'])
+    key = (version, m['today'], STATE['quote_v'])
     c = STATE.get('advice')
-    if c and not force and (c['key'] == key or time.time() - c['at'] < 300):
+    if c and not force and c['key'][:2] == key[:2] and (c['key'] == key or time.time() - c['at'] < 300):
         return c['d']
     dates = m['history']['dates']
     px = analytics.Prices(db, ['BTC-USD'])
-    btc = [px.on('BTC-USD', d) for d in dates]
+    bars = px.bars.get('BTC-USD')
+    closes = dict(zip(bars[0], bars[1])) if bars else {}
+    btc = [closes.get(d) for d in dates]
     ctx = {}
     try:
         ctx['grades'] = {r['symbol']: r['grade'] for r in stocks_state()['rows'] if r.get('grade')}
     except Exception as e:
         log('advice: grades', e)
     try:
-        ch = warchest.summary(db, m, doom.compute(db), personal_series(m)) if m.get('margin') else None
-        if ch:
-            ctx['line'], ctx['crashes'] = ch.get('line'), [r for r in ch.get('crashes') or () if r.get('spx') is not None]
-    except Exception as e:
-        log('advice: liquidation line', e)
-    try:
-        ctx['cash_held'] = {a['name']: a['held'] for a in options.put_room(m)}
+        ctx['cash_held'] = {a['id']: a['held'] for a in options.put_room(m)}
     except Exception as e:
         log('advice: puts', e)
     d = advice.build(m, btc, ctx)
@@ -581,7 +371,7 @@ def advice_state(force=False):
 
 # ---- background market data ----------------------------------------------------------------------------------------
 def margin_state(m):
-    """(on, how) for margin: your choice in Data and settings, else on when an account is a margin account (SnapTrade
+    """(on, how) for margin: your choice in Data and Settings, else on when an account is a margin account (SnapTrade
     says so, or you marked it) or owes a loan. Off, Basis leaves the loan, leverage, buffer and margin call math out of
     view, the way it does for someone with only cash accounts."""
     picked = db.setting('margin_on')
@@ -594,39 +384,19 @@ def margin_state(m):
 
 def needed_symbols():
     m = model()
-    rules = db.setting('option_rules', {}) or {}
-    watch = list(dict.fromkeys((rules.get('watch') or options.DEFAULT_RULES['watch']) + doom_watch()))
+    rules = option_rules()
+    watch = list(dict.fromkeys((rules.get('watch') or options.DEFAULT_RULES['watch']) + watch_list()))
     held = [p['symbol'] for p in m['positions']] + [x['symbol'] for x in m['manual'] if x.get('symbol')]
-    occ = [o['occ'] for o in m['options']['open'] if o.get('status') == 'open']
-    back = buyback.symbols(db, m, m['today']) if m.get('sells_options') else []
-    return m, sorted(set(m['symbols_needed']) | set(watch) | set(back)), held + watch + back + occ + analytics.BENCH + analytics.EXTRA + ['^TNX'] + list(estimate.FACTORS)
+    live = [o for o in m['options']['open'] if o.get('status') == 'open']
+    occ = [o['occ'] for o in live]
+    und = [o['underlying'] for o in live]                 # a contract's stock even when you hold no shares (Glory Days)
+    return m, sorted(set(m['symbols_needed']) | set(watch)), list(dict.fromkeys(held + und + watch + occ + analytics.BENCH + analytics.EXTRA + ['^TNX'] + list(estimate.FACTORS)))
 
 
-def doom_watch():
-    """Tickers added on the Doom dashboard (the options watch list is analyzed too)."""
+def watch_list():
+    """Tickers added on a stock's page: graded in the background with your holdings (the setting keeps its first name)."""
     return db.setting('doom_watch', []) or []
 
-
-def dip_symbols(m):
-    rules = db.setting('option_rules', {}) or {}
-    watch = list(dict.fromkeys((rules.get('watch') or options.DEFAULT_RULES['watch']) + doom_watch()))
-    out = []
-    for p in m['positions']:
-        if p['class'] == 'Crypto' or p['symbol'].endswith('-USD'):
-            continue
-        out.append((p['symbol'], 'stock' if p['class'] == 'Stock' else 'fund'))
-    held = {x for x, _ in out}
-    out += [(w, 'stock') for w in watch if w not in held]
-    return out, watch
-
-
-def start_dip_refresh(m, kinds=None):
-    syms, _ = dip_symbols(m)
-    def run():
-        n = dip.refresh(db, sync.YH, syms, kinds=kinds, log=log)
-        if n:
-            STATE['dip'] = None
-    threading.Thread(target=run, daemon=True).start()
 
 
 # ---- stock analysis (fin/stock.py) --------------------------------------------------------------------------------
@@ -634,12 +404,12 @@ SYM_OK = lambda s: bool(s) and len(s) <= 12 and all(ch.isalnum() or ch in '.-^='
 
 
 def stock_symbols(m):
-    """The stocks the graded list covers: your holdings, the Doom watch list and the ones you looked up lately."""
+    """The stocks the graded list covers: your holdings, your watch list and the ones you looked up lately."""
     out = {}
     for p in m['positions']:
         if SYM_OK(p['symbol']):
             out.setdefault(p['symbol'], 'held')
-    for s in doom_watch():
+    for s in watch_list():
         out.setdefault(s, 'watch')
     for s in db.setting('stock_recent', []) or []:
         out.setdefault(s, 'recent')
@@ -658,7 +428,7 @@ def stock_ctx(m=None):
     vd, vc, va = stock.daily(db, 'VOO')
     voo_now = analytics.live_price(q['VOO'], est=False)['live'] if q.get('VOO') else None
     spx = db.tuples("SELECT d, value FROM macro_daily WHERE series='spx' ORDER BY d")
-    mg = (m.get('margin') or [None])[0] or {}
+    margins = [(mg, {r['symbol']: r for r in mg['rows'] if r.get('pct') is not None}) for mg in m.get('margin') or ()]
     index_pe = {}
     try:
         for key in ('sp500_pe', 'ndx_pe'):
@@ -667,12 +437,10 @@ def stock_ctx(m=None):
                 index_pe[key] = r['value']
     except Exception:
         pass                                             # no valuation table yet
-    return {'today': date.today().isoformat(), 'doom': STATE.get('doom'), 'euphoria': STATE.get('euphoria'), 'quotes': q,
+    return {'today': market.today().isoformat(), 'doom': STATE.get('doom'), 'euphoria': STATE.get('euphoria'), 'quotes': q,
             'voo': stock.Series(vd, vc, va, voo_now) if vd else None, 'spx': ([r[0] for r in spx], [r[1] for r in spx]),
             'm2': m2.M2(db), 'positions': {p['symbol']: p for p in m['positions']}, 'index_pe': index_pe,
-            'rates': {r['symbol']: r['pct'] for r in mg.get('rows', []) if r.get('pct') is not None},
-            'base_rate': 0.25 * (mg.get('scale') or 1) if mg else None, 'follow': congress.followed(db),
-            'congress': bool(m.get('congress_on', True))}
+            'margins': margins, 'maintenance': db.setting('maintenance_by_account', {}) or {}}
 
 
 def stock_quote(sym, ctx):
@@ -695,14 +463,23 @@ def stock_one(sym, ctx, quote=True):
     p = ctx['positions'].get(sym)
     pos = {k: p.get(k) for k in ('qty', 'value', 'avg_cost', 'gain', 'gain_pct', 'weight', 'vs_m2', 'class')} if p else None
     rate = None
-    if ctx.get('base_rate') is not None:
-        mine = ctx['rates'].get(sym)
-        rate = {'rate': mine if mine is not None else (1.0 if (price or 0) < 3 else min(1.0, ctx['base_rate'])), 'yours': mine is not None}
+    if ctx.get('margins'):
+        rows = []
+        for mg, rates in ctx['margins']:
+            if sym in rates:
+                pct, why = rates[sym]['pct'], rates[sym]['why']
+            else:
+                holding = {'symbol': sym, 'price': price, 'class': 'Stock', 'name': '', **(p or {})}
+                over = (ctx.get('maintenance') or {}).get(str(mg['account_id']), {})
+                pct, why = analytics._maint_pct(holding, over, mg.get('scale'))
+            rows.append({'account': mg['account'], 'account_id': mg['account_id'], 'rate': pct, 'why': why})
+        strict = max(r['rate'] for r in rows)
+        rate = {'rate': strict, 'yours': any(r['rate'] == strict and r['why'] == 'your rate' for r in rows), 'rows': rows}
     return stock.analyze(db, sym, {**ctx, 'price': price, 'quote': q, 'position': pos, 'margin_rate': rate})
 
 
 def stock_state(sym):
-    """One symbol's full analysis, fetching from Yahoo whatever is stale first."""
+    """One symbol's full analysis, fetching from Yahoo and the SEC whatever is stale first."""
     sym = (sym or '').strip().upper()
     if not SYM_OK(sym):
         raise ValueError('symbol')
@@ -714,33 +491,20 @@ def stock_state(sym):
             break
     else:
         return {'error': f'Yahoo has no prices for {sym}. Check the ticker.'}
+    # its filings, beside the rest: a first read takes a few seconds, and the page asks again when it takes longer
+    th = threading.Thread(target=lambda: stock.refresh_filings(db, sym, log), daemon=True)
+    th.start()
     stock.refresh(db, sync.YH, 'VOO', log=log, news=False)
-    a = stock_one(sym, stock_ctx())
+    ctx = stock_ctx()
+    th.join(12)
+    a = stock_one(sym, ctx)
     if a.get('empty'):
         return {'error': f'Yahoo has no current price for {sym}.'}
+    a['filings_wait'] = th.is_alive()
     if sym not in {p['symbol'] for p in model()['positions']}:
         recent = [sym] + [s for s in db.setting('stock_recent', []) or [] if s != sym]
         db.set_setting('stock_recent', recent[:12])
-    a['in_watch'] = sym in doom_watch()
-    # what the option contracts members bought are worth now
-    today = date.today().isoformat()
-    sm = a.get('smart') or {}
-    occs = {congress.occ(t) for t in sm.get('trades') or [] if t.get('opt') and t['opt']['expiry'] >= today} - {None}
-    if occs:
-        try:
-            oq = sync.YH.quotes(sorted(occs))
-        except Exception as e:
-            log('congress options', e)
-            oq = {}
-        for t in sm.get('trades') or []:
-            q = oq.get(congress.occ(t) or '')
-            if q:
-                t['opt_now'] = q.get('regularMarketPrice')
-        for m in sm.get('members') or []:
-            for o in m['options']:
-                q = oq.get(congress.occ({'ticker': sym, 'opt': o}) or '')
-                if q:
-                    o['now'] = q.get('regularMarketPrice')
+    a['in_watch'] = sym in watch_list()
     a['grade_rules'] = [{'key': k, 'label': lb, 'rule': r} for k, lb, r, _, _ in stock.GRADES]
     STATE['stocks'] = None
     return a
@@ -772,93 +536,6 @@ def stocks_state():
          'grade_rules': [{'key': k, 'label': lb, 'rule': r} for k, lb, r, _, _ in stock.GRADES]}
     STATE['stocks'] = {'data_v': STATE['data_v'], 'at': time.time(), 'd': d}
     return d
-
-
-def congress_member(pid):
-    """Every trade one member of Congress reported, with the price now, the return since and VOO over the same days."""
-    if not pid or len(pid) > 12 or not pid.isalnum():
-        raise ValueError('member')
-    trades = congress.for_member(db, pid)
-    if not trades:
-        return {'error': 'No trades for that member.'}
-    today = date.today().isoformat()
-    ctx = stock_ctx()
-    q = dict(ctx['quotes'])
-    need = sorted({t['ticker'] for t in trades if t['ticker']} - set(q))
-    occs = sorted({congress.occ(t) for t in trades if t.get('opt') and t['opt']['expiry'] >= today} - {None})
-    for i in range(0, len(need + occs), 40):
-        try:
-            q.update(sync.YH.quotes((need + occs)[i:i + 40]))
-        except Exception as e:
-            log('congress quotes', e)
-    voo = ctx['voo']
-    for t in trades:
-        lq = q.get(t['ticker']) if t['ticker'] else None
-        now = analytics.live_price(lq, est=False)['live'] if lq else None
-        t['now'] = now
-        if t.get('opt'):
-            oq = q.get(congress.occ(t) or '')
-            t['opt_now'] = oq.get('regularMarketPrice') if oq else None
-        elif now and t.get('price') and t['kind'] in ('buy', 'sell'):
-            t['since'] = now / t['price'] - 1
-            t['voo'] = voo.ret(t['tx_date']) if voo else None
-            if t['kind'] == 'buy' and t.get('size'):
-                t['gain'] = t['size'] * (now - t['price'])
-    buys = [t for t in trades if t['kind'] == 'buy' and not t.get('opt') and t.get('since') is not None and t.get('dollars')]
-    w = sum(t['dollars'] for t in buys)
-    vb = [t for t in buys if t.get('voo') is not None]
-    vw = sum(t['dollars'] for t in vb)
-    first = trades[-1]
-    summary = {'count': len(trades), 'first': min(t['tx_date'] for t in trades if t['tx_date']), 'last': trades[0]['tx_date'],
-               'stocks': len({t['ticker'] for t in trades if t['ticker']}),
-               'bought': sum(t['dollars'] or 0 for t in trades if t['kind'] == 'buy'),
-               'sold': sum(t['dollars'] or 0 for t in trades if t['kind'] == 'sell'),
-               'buys': len(buys), 'wins': sum(1 for t in buys if t['since'] > 0),
-               'ret': sum(t['dollars'] * t['since'] for t in buys) / w if w else None,
-               'ret_same': sum(t['dollars'] * t['since'] for t in vb) / vw if vw else None,
-               'voo': sum(t['dollars'] * t['voo'] for t in vb) / vw if vw else None,
-               'gain': sum(t.get('gain') or 0 for t in buys)}
-    return {'member': {k: first[k] for k in ('pol_id', 'name', 'party', 'chamber', 'state')}, 'followed': pid in congress.followed(db),
-            'trades': trades, 'summary': summary, 'state': congress.state(db)}
-
-
-def congress_lately():
-    if not db.setting('congress_on', True):
-        return {'off': True}
-    d = congress.lately(db, date.today().isoformat(), 90, congress.followed(db))
-    d['state'] = congress.state(db)
-    d['follow'] = congress.followed(db)
-    return d
-
-
-def start_congress_refresh():
-    def run():
-        if congress.refresh(db, log=log):
-            STATE['stocks'] = STATE['dip'] = None
-    threading.Thread(target=run, daemon=True).start()
-
-
-CRYSTAL = os.path.join(DATA, 'crystal')
-
-
-def start_crystal_refresh():
-    """Crystal Ball's data (fin/crystal.py) in its own thread. config.json can name a Bitcoin node and a mempool API:
-    {"crystal": {"node": ["bitcoin-cli", "-datadir=..."], "mempool": "http://127.0.0.1:8999"}}."""
-    if STATE.get('crystal_running'):
-        return
-    STATE['crystal_running'] = True
-    cfg = CONFIG.get('crystal') or {}
-
-    def run():
-        try:
-            crystal.refresh(CRYSTAL, log=log, yahoo=sync.YH, node=cfg.get('node') or None,
-                            mempool=cfg.get('mempool') or 'https://mempool.space')
-            STATE['crystal'] = crystal.eras(crystal.analyze(CRYSTAL), CRYSTAL)
-        except Exception as e:
-            log('crystal:', e)
-        finally:
-            STATE['crystal_running'] = False
-    threading.Thread(target=run, daemon=True).start()
 
 
 BRIEFING = os.path.join(DATA, 'briefing')
@@ -928,7 +605,7 @@ def news_alerts():
     """A phone alert for real news on one of your 10 biggest holdings (an event, not a round-up), from the last 12
     hours: once per holding, kind of news and day, three a day at most. The first time, what is already out is only
     marked as seen, so turning alerts on doesn't set off a burst."""
-    cfg = {**ALERT_DEFAULTS, **(db.setting('alerts', {}) or {})}
+    cfg = alert_settings()
     if not cfg.get('news') or not push.listening(db):
         return 0
     d = briefing_built()
@@ -957,35 +634,8 @@ def news_alerts():
     return n
 
 
-def sell_first(qs):
-    """What to sell first on the Margin page (fin/sellfirst.py): the sales that bring a margin account to a goal."""
-    m = model(stale_ok=True)
-    if not m['margin']:
-        return {'none': True}
-    acct = qs.get('account')
-    mg = next((x for x in m['margin'] if str(next((a['id'] for a in m['accounts'] if a['name'] == x['account']), '')) == acct), m['margin'][0])
-    key = (STATE['data_v'], STATE['quote_v'])
-    c = STATE.get('sell_ctx')
-    if not c or c['key'] != key:
-        try:
-            taxer, wash = tax.pricer(db, m) if m.get('country') == 'US' else (None, set())     # US federal tax only
-        except Exception as e:
-            log('sell first: tax', e)
-            taxer, wash = None, set()
-        try:
-            grades = {r['symbol']: r['grade'] for r in stocks_state()['rows'] if r.get('grade')}
-        except Exception as e:
-            log('sell first: grades', e)
-            grades = {}
-        c = STATE['sell_ctx'] = {'key': key, 'taxer': taxer, 'wash': wash, 'grades': grades}
-    out = sellfirst.plan(m, mg, qs.get('goal') or 'drop', qs.get('target'), c['grades'], c['taxer'], c['wash'], m['today'])
-    out['accounts'] = [{'id': next((a['id'] for a in m['accounts'] if a['name'] == x['account']), None), 'name': x['account']} for x in m['margin']]
-    out['alert_line'] = float({**ALERT_DEFAULTS, **(db.setting('alerts', {}) or {})}['margin_threshold'])
-    return out
-
-
 def week_state(mon=None):
-    """The Weekly review (fin/week.py) for the week starting mon (a Monday), by default the newest that has ended."""
+    """The Weekly Review (fin/week.py) for the week starting mon (a Monday), by default the newest that has ended."""
     m = model(stale_ok=True)
     today = m['today']
     weeks, dflt = week.weeks(m['history']['dates'], today)
@@ -1034,48 +684,202 @@ def week_line(d):
     return f"You {d['ret'] * 100:+.1f}% ({vs})." + (f" Moved it most: {', '.join(x['symbol'] for x in big)}." if big else '')
 
 
-def crystal_state():
-    """The Crystal Ball's reading, once the switch is on (Data and settings). Off, nothing is fetched."""
-    if not db.setting('crystal_on', False):
-        return {'on': False}
-    d = STATE.get('crystal')
-    if d is None and os.path.exists(os.path.join(CRYSTAL, 'cm.json')):
+def start_finder_refresh(force=False):
+    """The Stock Finder's data (fin/finder.py) in its own thread: every stock's quote when a day old, the weekly lists,
+    then company numbers one stock a second, yours and your categories first. Only once the finder has been opened."""
+    if os.environ.get('BASIS_TEST') or STATE.get('finder_running') or not db.setting('finder_used', False):
+        return
+    st = db.setting('finder', {}) or {}
+    lists_at = (db.setting('finder_lists', {}) or {}).get('at')
+    STATE['finder_running'] = True
+    STATE['finder_progress'] = None
+
+    def run():
         try:
-            d = STATE['crystal'] = crystal.eras(crystal.analyze(CRYSTAL), CRYSTAL)
+            if force or finder._age_hours(st.get('prices_at')) > finder.PRICE_HOURS or st.get('prices_v') != finder.PRICES_V:
+                STATE['finder_step'] = 'prices'
+                finder.refresh_prices(db, sync.YH, log=log)
+            if force or finder._age_hours(lists_at) > finder.LIST_DAYS * 24:
+                STATE['finder_step'] = 'lists'
+                finder.refresh_lists(db, sync.YH, log=log)
+            if finder._age_hours((db.setting('finder_gdp', {}) or {}).get('at')) > 7 * 24:
+                try:                                      # GDP for the market-to-GDP number, once a week
+                    db.set_setting('finder_gdp', {**finder.fetch_gdp(), 'at': finder._now()})
+                except Exception as e:
+                    log('stock finder GDP:', e)
+            STATE['finder_step'] = 'facts'
+            STATE['finder_rows'] = None
+            picks = set((db.setting('finder_prefs', {}) or {}).get('cats') or [])
+            rows = finder.build(db, finder_held())
+            rows.sort(key=lambda r: ('owned' not in r['cats'], not (picks & set(r['cats'])), -(r.get('cap') or 0)))
+
+            def prog(i, n):
+                STATE['finder_progress'] = (i, n)
+            finder.crawl(db, sync.YH, [r['sym'] for r in rows], log=log, progress=prog)
         except Exception as e:
-            log('crystal:', e)
-    if d is None:
-        if not os.environ.get('BASIS_TEST'):
-            start_crystal_refresh()
-        return {'on': True, 'waiting': True}
-    return {**d, 'on': True}
+            log('stock finder:', e)
+        finally:
+            STATE['finder_running'] = False
+            STATE['finder_step'] = None
+            STATE['finder_rows'] = None
+    threading.Thread(target=run, daemon=True).start()
+
+
+def finder_held():
+    try:
+        return [p['symbol'] for p in model(stale_ok=True).get('positions') or [] if (p.get('qty') or 0) > 0]
+    except Exception:
+        return []
+
+
+def finder_rows():
+    """Every stock built (fin/finder.py build), kept until new data, or 30 seconds while numbers are coming in."""
+    st = db.setting('finder', {}) or {}
+    key = (st.get('prices_at'), (db.setting('finder_lists', {}) or {}).get('at'), STATE['data_v'],
+           int(time.time() // 30) if STATE.get('finder_running') else 0)
+    hit = STATE.get('finder_rows')
+    if hit and hit[0] == key:
+        return hit[1]
+    rows = finder.build(db, finder_held())
+    STATE['finder_rows'] = (key, rows)
+    return rows
+
+
+def finder_state(qs):
+    """The Stock Finder page: the stocks for the picks in qs (or the saved ones), the counts per category, how
+    expensive the market is, the Doom Dashboard's fear and how far the data has come."""
+    if not db.setting('finder_used', False):
+        db.set_setting('finder_used', True)
+    start_finder_refresh()
+    prefs = db.setting('finder_prefs', {}) or {}
+    cats = [c for c in (qs['cats'] if 'cats' in qs else ','.join(prefs.get('cats') or [])).split(',') if c]
+    lens = qs.get('lens') or prefs.get('lens') or 'big'
+    lens = lens if lens in finder.LENSES else 'big'
+    mode = qs.get('mode') or prefs.get('mode') or 'only'
+    own = qs.get('own') or prefs.get('own') or 'show'
+    try:
+        earn = int(qs['earn']) if qs.get('earn') not in (None, '') else int(prefs.get('earn') or 0)
+    except ValueError:
+        earn = 0
+    try:
+        budget = float(qs['budget']) if qs.get('budget') else None
+    except ValueError:
+        budget = None
+    rows = finder_rows()
+    kinds = finder.facets(rows)
+    if rows:                                              # a saved pick no stock is in any more is left out
+        cats = [c for c in cats if c in kinds]
+    dooms = finder.extras(db, 'doom')
+    for r in rows:                                        # kept doom-era values, when fresh
+        r['doom'] = dooms.get(r['sym'])
+    mine = finder.clean_mine(db.setting('finder_mine', {}))
+    res = finder.query(rows, cats, mode, lens, budget, own, qs.get('q', ''), min(400, int(qs.get('limit') or 100)),
+                       earn_days=earn or None, mine=mine)
+    st = db.setting('finder', {}) or {}
+    facts = finder.fresh_count(db)
+    try:
+        val = valuation.summary(db)
+        market_val = [{'key': k, 'name': v['name'], 'current': v['current'], 'verdict': (v['windows'].get('20') or {}).get('verdict')}
+                      for k, v in val['series'].items() if k in ('sp500_pe', 'cape', 'ndx_pe')]
+    except Exception:
+        market_val = []
+    gdp = finder.market_to_gdp(rows, db.setting('finder_gdp', {}) or {})
+    fear = None
+    try:
+        if not STATE.get('doom'):
+            build_doom()
+        now = (STATE.get('doom') or {}).get('now') or {}
+        if now.get('score') is not None:
+            fear = {'score': now['score'], 'label': doom.label(now['score']), 'high': now['score'] >= finder.FEAR_HIGH}
+    except Exception as e:
+        log('stock finder doom:', e)
+    return {'rows': [finder.slim(r) for r in res['rows']], 'total': res['total'], 'all': len(rows),
+            'facets': kinds, 'themes': {k: {'label': t['label'], 'about': t.get('about')} for k, t in finder.themes().items()},
+            'cats': cats, 'lens': lens, 'mode': mode, 'own': own, 'budget': budget,
+            'earn': earn, 'cols': prefs.get('cols'), 'mine': mine,
+            'mine_limits': [{'key': k, 'label': t, 'way': w, 'unit': u} for k, t, _, w, u in finder.MINE_LIMITS],
+            'mine_sorts': [{'key': k, 'label': t} for k, t, _, _ in finder.MINE_SORTS],
+            'peer_bar': finder.PEER_BAR, 'fear': fear, 'gdp': gdp,
+            'market': market_val,
+            'status': {'prices_at': st.get('prices_at'), 'lists_at': (db.setting('finder_lists', {}) or {}).get('at'),
+                       'facts': facts, 'running': bool(STATE.get('finder_running')), 'step': STATE.get('finder_step'),
+                       'progress': STATE.get('finder_progress')}}
+
+
+def finder_extras(qs):
+    """Doom-era values for the stocks on screen: what is kept now, and the rest read in the background (at most
+    finder.EXTRAS_MAX a request, one reading at a time)."""
+    syms = [x for x in (qs.get('doom') or '').upper().split(',') if SYM_OK(x)][:finder.EXTRAS_MAX]
+    have = finder.extras(db, 'doom', syms)
+    todo = [x for x in syms if x not in have]
+    stuck = time.time() - (STATE.get('finder_extras_at') or 0) > 600       # a reading that hung never blocks the next
+    if todo and (not STATE.get('finder_extras_running') or stuck):
+        STATE['finder_extras_running'], STATE['finder_extras_at'] = True, time.time()
+
+        def run():
+            try:
+                ctx = stock_ctx(model(stale_ok=True))
+                for x in todo:
+                    try:
+                        stock.refresh(db, sync.YH, x, log=log, news=False)
+                        stock.refresh_filings(db, x, log)
+                        data = finder.doom_of(stock_one(x, ctx))
+                    except Exception as e:
+                        log('stock finder doom-era value', x, str(e)[:80])
+                        data = None
+                    finder.keep_extra(db, 'doom', x, data)
+            finally:
+                STATE['finder_extras_running'] = False
+        threading.Thread(target=run, daemon=True).start()
+    return {'doom': have, 'pending': bool(todo) or bool(STATE.get('finder_extras_running'))}
+
+
+def finder_compare(qs):
+    """2 to 4 stocks side by side, whatever the page's picks: every number."""
+    syms = [x for x in (qs.get('syms') or '').upper().split(',') if SYM_OK(x)][:4]
+    by = {r['sym']: r for r in finder_rows()}
+    dooms = finder.extras(db, 'doom', syms)
+    out = []
+    for x in syms:
+        r = by.get(x)
+        if r:
+            out.append({**finder.slim(r), 'doom': dooms.get(x)})
+    return {'rows': out}
+
+
+def filing_of(sym):
+    """A bitcoin company's coins, debts and shares from its own SEC filing (fin/filings.py), when Basis has read it."""
+    return filings.treasury(filings.kept(db, sym), db.tuples('SELECT d, ratio FROM splits WHERE symbol=? ORDER BY d', (sym,)))
 
 
 def bitcoin_state(force=False, lite=False):
-    """The Bitcoin page (fin/bitcoin.py), kept a minute: sats held, the stack, the Crystal Ball's top and bottom in your
-    sats, a buying guide, and covered calls on the bitcoin held in shares. Refresh reads the published figures again.
+    """The Bitcoin page (fin/bitcoin.py), kept a minute: sats held, the stack, and covered
+    calls on the bitcoin held in shares. Refresh reads the published figures again.
     Only while the Bitcoin tab is switched on (setting bitcoin_on)."""
     if not db.setting('bitcoin_on', False):
         return {'on': False}
     hit = STATE.get('bitcoin') or (STATE.get('bitcoin_lite') if lite else None)
-    if hit and not force and time.time() - hit[0] < 60 and hit[1] == STATE['data_v']:
+    version = (STATE['data_v'], market.today(), market.session_now(), db.setting('btc_stack_start', 0))
+    if hit and not force and time.time() - hit[0] < 60 and hit[1] == version:
         return hit[2]
     m = model()
-    rules = dict(db.setting('option_rules', {}) or {})
-    line = float({**ALERT_DEFAULTS, **(db.setting('alerts', {}) or {})}['margin_threshold'])
+    rules = option_rules()
     if force:
         MENU.cache.clear()
         bitcoin.forget()
-    d = bitcoin.state(db, sync.YH, m, quotes_now(), crystal_state(), MENU, rules, line, lite=lite)
+    d = bitcoin.state(db, sync.YH, m, quotes_now(), MENU, rules, lite=lite, filing_of=filing_of)
     try:
-        bitcoin.record_stack(db, d)                  # a reading of the stack for the page's day and week views
+        # An older request can finish after an account was hidden.
+        with db.lock:
+            if version[0] == STATE['data_v'] and version[-1] == db.setting('btc_stack_start', 0):
+                bitcoin.record_stack(db, d)
     except Exception as e:
         log('stack reading:', e)
     if lite:
-        STATE['bitcoin_lite'] = (time.time(), STATE['data_v'], d)
+        STATE['bitcoin_lite'] = (time.time(), version, d)
         return d
-    d['btc_calls_alert'] = {**ALERT_DEFAULTS, **(db.setting('alerts', {}) or {})}.get('btc_calls', True)
-    STATE['bitcoin'] = (time.time(), STATE['data_v'], d)
+    d['btc_calls_alert'] = alert_settings().get('btc_calls', True)
+    STATE['bitcoin'] = (time.time(), version, d)
     return d
 
 
@@ -1086,11 +890,14 @@ def start_stock_refresh(m):
     STATE['stock_running'] = True
 
     def run():
+        filings.quiet.on = True                          # a page you open goes first
         try:
             n = 0
             for s in syms:
                 try:
-                    if stock.refresh(db, sync.YH, s, log=log, news=False):
+                    new = stock.refresh(db, sync.YH, s, log=log, news=False)
+                    stock.refresh_filings(db, s, log)
+                    if new:
                         n += 1
                         if n % 10 == 0:
                             STATE['stocks'] = None       # the list fills in as it goes
@@ -1103,217 +910,220 @@ def start_stock_refresh(m):
     threading.Thread(target=run, daemon=True).start()
 
 
+def _attempt(name, fn, *args, **kwargs):
+    """An unavailable feed must not cancel unrelated work."""
+    try:
+        return fn(*args, **kwargs)
+    except Exception as e:
+        log(name, e)
+        STATE['errors'].append(f"{datetime.now():%H:%M} {name}: {str(e)[:200]}")
+        del STATE['errors'][:-10]
+        return None
+
+
+def _split_gaps(m, quotes):
+    gaps = set()
+    for p in m.get('positions') or ():
+        sym = p['symbol']
+        if p.get('qty') and not sym.endswith('-USD') and sync.split_gap(db, sym, quotes.get(sym) or {}):
+            gaps.add(sym)
+    return gaps
+
+
+def _refresh_quotes(m, live, estimates=True):
+    # Session follows the exchange clock even when the feed fails. Only
+    # a real response earns a new timestamp and a Live chart reading.
+    try:
+        q = sync.quotes(db, live)
+        if not q:
+            raise ValueError('No quotes returned.')
+        STATE['sync'].update(quotes=datetime.now(timezone.utc).isoformat(timespec='seconds'),
+                             quote_count=len(q), quotes_failed=False)
+    except Exception:
+        STATE['sync'].update(quote_count=0, quotes_failed=True)
+        raise
+    finally:
+        STATE['sync']['session'] = market.session_now()
+        STATE['quote_v'] += 1
+    gaps = _split_gaps(m, sync.cached_quotes(db))
+    if gaps:
+        first = db.one(f"SELECT MIN(d) AS d FROM prices WHERE symbol IN ({','.join('?' * len(gaps))})", tuple(gaps))['d']
+        if sync.history(db, sorted(gaps), first, force=True, log=log):
+            bump()
+        if _split_gaps(m, sync.cached_quotes(db)):
+            return q                              # try again next refresh, never chart mixed units
+    if estimates:
+        _attempt('estimate', estimate_now, m)
+        STATE['quote_v'] += 1
+        record_live(market.session_now())
+    return q
+
+
+def _background(active):
+    """Start due jobs independently. Only the scheduling thread touches active."""
+    now, et = time.time(), market.eastern_now()
+    session = market.session_at(et)
+    today = et.date().isoformat()
+
+    def start(name, fn, every=0):
+        key = name + '_at'
+        if name in active and active[name].is_alive():
+            return
+        if every and now - STATE.get(key, 0) < every:
+            return
+        STATE[key] = now
+        active[name] = threading.Thread(target=lambda: _attempt(name, fn), daemon=True)
+        active[name].start()
+
+    def back_up():
+        backup(today)
+        STATE['backup_day'] = today
+
+    def broker():
+        if JOB['running'] or not snaptrade.public_state()['registered']:
+            return
+        ids = db.q('SELECT DISTINCT account_id FROM snap_accounts WHERE account_id IS NOT NULL')
+        if not ids:
+            return
+        loading = any(snaptrade.still_loading(db, r['account_id']) for r in ids)
+        interval = 300 if loading else 3600 if session == 'regular' else 6 * 3600
+        if now - STATE.get('snap_at', 0) >= interval:
+            STATE['snap_at'] = now
+            res = snaptrade.sync(db, log=log)
+            if res['new_rows'] or res['accounts']:
+                bump()
+            after_sync(res)
+
+    def rank():
+        if snaptrade.public_state()['registered'] and db.one('SELECT snap_id FROM snap_accounts LIMIT 1'):
+            if now - STATE.get('rank_at', 0) >= 12 * 3600:
+                STATE['rank_at'] = now - 11 * 3600
+                wealth_rank()
+                STATE['rank_at'] = now
+
+    def values():
+        valuation.refresh(db, sync.YH, log=log)
+        STATE['market'] = None
+
+    def money_supply():
+        m2.refresh(db)
+        bump()
+
+    def news():
+        saved = db.setting('briefing', {}) or {}
+        every = briefing.EVERY
+        if et.weekday() < 5 and 6 <= et.hour < 20 and alert_settings().get('news') and db.one('SELECT id FROM push_subs LIMIT 1'):
+            every = 3600
+        if saved and now - max(STATE.get('briefing_at', 0), saved.get('at') or 0) > every:
+            start_briefing_refresh()
+
+    def scores():
+        for name in ('refresh', 'refresh_old', 'refresh_hilo'):
+            _attempt('doom ' + name, getattr(doom, name), db, sync.YH, log=log)
+        build_doom()
+
+    if STATE.get('backup_day') != today:
+        start('backup', back_up)
+    start('broker', broker, 60)
+    start('update', lambda: update.check(db.setting('update', {}) or {}), 60)
+    start('wealth', rank, 60)
+    start('m2', money_supply, 86400)
+    start('macro', lambda: db.set_setting('macro_auto', macro.fomc_dates()), 7 * 86400 if db.setting('macro_auto') else 3600)
+    start('val', values, (3 if et.hour == 17 else 20) * 3600)
+    start('news', news, 60)
+    if db.setting('bitcoin_on', False):
+        start('btcstack', lambda: bitcoin_state(lite=True), bitcoin.STACK_EVERY)
+    late = (et.hour * 60 + et.minute - doom.FINAL) * 60 if market.trading_day(et) else -1
+    period = 600 if session == 'regular' else 3 * 3600
+    start('doom', scores, min(period, late + 60) if late >= 0 else period)
+    for rng, every in (('1d', {'regular': 120, 'pre': 300, 'post': 300}.get(session, 1800)),
+                       ('5d', 900 if session != 'closed' else 3600)):
+        start('intra_' + rng, lambda r=rng: build_intraday(r), every)
+
+    m, syms, live = needed_symbols()
+    start('alerts', lambda: alerts(m, session, et), 30)
+    start('stock', lambda: start_stock_refresh(m), 3600)
+    if JOB['running']:
+        return
+    first = min((a['first_date'] for a in m['accounts'] if a.get('first_date')), default=today)
+    since = (date.fromisoformat(first) - timedelta(days=45)).isoformat()
+    held = {p['symbol'] for p in m['positions']}
+    if held - STATE.get('held_seen', set()):
+        for key in ('history_at', 'profiles_at', 'dividends_at', 'ath_at'):
+            STATE[key] = 0
+    STATE['held_seen'] = held
+    if since < STATE.get('hist_start', since):
+        STATE['history_at'] = 0
+
+    def refresh(name, fn, *args):
+        if fn(db, *args, log=log):
+            bump()
+        STATE['sync'][name] = datetime.now().isoformat(timespec='seconds')
+
+    def history():
+        refresh('history', sync.history, syms, since)
+        STATE['hist_start'] = since
+
+    minutes = et.hour * 60 + et.minute - market.close_minute(et)
+    start('history', history, 1800 if 30 <= minutes < 60 else 6 * 3600)
+    interval = {'regular': 30, 'pre': 60, 'post': 60}.get(session, 60 if estimate.enabled(db) else 300)
+    start('quotes', lambda: _refresh_quotes(m, live), interval)
+    start('profiles', lambda: refresh('profiles', sync.profiles, sorted(set(syms).intersection(live))), 12 * 3600)
+    start('dividends', lambda: refresh('dividends', sync.dividends, sorted(held)), 6 * 3600)
+    start('ath', lambda: refresh('ath', sync.ath, sorted(held)), 6 * 3600)
+
+
 def worker():
-    last_hist = last_prof = last_div = last_q = 0
-    last_backup = None
+    active = {}
     time.sleep(2)
     while True:
-        try:
-            session = market.session_now()
-            now = time.time()
-            m, all_syms, live = needed_symbols()
-            first = min((a['first_date'] for a in m['accounts'] if a.get('first_date')), default=date.today().isoformat())
-            start = (date.fromisoformat(first) - timedelta(days=45)).isoformat()
-            et = market.eastern_now()
-            held_now = {p['symbol'] for p in m['positions']}
-            if not JOB['running'] and held_now - STATE.get('held_seen', set()):
-                last_hist = last_prof = last_div = 0             # a new holding: its history, sector and dividends now
-                STATE['held_seen'] = held_now
-            if not JOB['running'] and start < STATE.get('hist_start', start):
-                last_hist = 0                                    # the history reaches further back now: its prices too
-            if now - last_hist > 6 * 3600 or (et.hour == 16 and et.minute >= 30 and now - last_hist > 1800):
-                n = sync.history(db, all_syms, start, log=log)
-                last_hist = now
-                STATE['hist_start'] = start
-                STATE['sync']['history'] = datetime.now().isoformat(timespec='seconds')
-                if n:
-                    bump()
-            interval = {'regular': 30, 'pre': 60, 'post': 60}.get(session, 60 if estimate.enabled(db) else 300)
-            if now - last_q > interval:
-                q = sync.quotes(db, live)
-                last_q = now
-                try:
-                    estimate_now(m)
-                except Exception as e:
-                    log('estimate:', e)
-                STATE['quote_v'] += 1
-                STATE['sync']['quotes'] = datetime.now().isoformat(timespec='seconds')
-                STATE['sync']['session'] = session
-                STATE['sync']['quote_count'] = len(q)
-                record_live(session)
-            if now - last_prof > 12 * 3600:
-                if sync.profiles(db, [s for s in all_syms if s in set(live)], log=log):
-                    bump()
-                last_prof = now
-            if now - last_div > 6 * 3600:
-                held = [p['symbol'] for p in m['positions']]
-                if sync.dividends(db, held, log=log):
-                    bump()
-                last_div = now
-                STATE['sync']['dividends'] = datetime.now().isoformat(timespec='seconds')
-                if sync.ath(db, held, log=log):
-                    bump()
-            # intraday charts: 1D every 2 minutes in the session (5 in pre/after hours), 1W every 15
-            for rng, every in (('1d', {'regular': 120, 'pre': 300, 'post': 300}.get(session, 1800)),
-                               ('5d', 900 if session != 'closed' else 3600)):
-                if now - STATE.get('intra_at_' + rng, 0) > every:
-                    STATE['intra_at_' + rng] = now
-                    build_intraday(rng)
-            st = snaptrade.public_state()
-            loading = any(snaptrade.still_loading(db, r['account_id']) for r in db.q('SELECT DISTINCT account_id FROM snap_accounts WHERE account_id IS NOT NULL'))
-            if st['registered'] and not JOB['running'] and db.one('SELECT snap_id FROM snap_accounts LIMIT 1') and \
-                    now - STATE.get('snap_at', 0) > (300 if loading else 3600 if session == 'regular' else 6 * 3600):
-                STATE['snap_at'] = now
-                try:
-                    res = snaptrade.sync(db, log=log)
-                    if res['new_rows'] or res['accounts']:
-                        bump()
-                    after_sync(res)
-                except Exception as e:
-                    log('snaptrade sync:', e)
-            update.check(db.setting('update', {}) or {})
-            if st['registered'] and now - STATE.get('rank_at', 0) > 12 * 3600 and db.one('SELECT snap_id FROM snap_accounts LIMIT 1'):
-                STATE['rank_at'] = now
-                try:
-                    wealth_rank()
-                except Exception as e:
-                    STATE['rank_at'] = now - 11 * 3600         # try again in an hour
-                    log('wealth rank:', e)
-            if now - STATE.get('val_at', 0) > 20 * 3600 or (et.hour == 17 and now - STATE.get('val_at', 0) > 3 * 3600):
-                STATE['val_at'] = now
-                try:
-                    valuation.refresh(db, log=log)
-                    STATE['market'] = None
-                except Exception as e:
-                    log('valuation:', e)
-            # doom dashboard data (fundamentals daily, earnings history weekly, crowd mood every 6 hours) in its own thread
-            if now - STATE.get('dip_at', 0) > 1800:
-                STATE['dip_at'] = now
-                start_dip_refresh(m)
-            # trades Congress reported (Capitol Trades): the full history once (resumed every 10 minutes until it is all
-            # in), then new reports every 6 hours
-            if now - STATE.get('congress_at', 0) > (6 * 3600 if congress.state(db)['full'] else 600) and db.setting('congress_on', True):
-                STATE['congress_at'] = now
-                start_congress_refresh()
-            # the Bitcoin page's stack: a reading every few minutes, so its day and week views move as holdings and a
-            # company's bitcoin per share do
-            if now - STATE.get('btcstack_at', 0) > bitcoin.STACK_EVERY and db.setting('bitcoin_on', False):
-                STATE['btcstack_at'] = now
-                try:
-                    bitcoin_state(lite=True)
-                except Exception as e:
-                    log('stack reading:', e)
-            # Crystal Ball: once it has been opened, its data every hour (each source only when it is due)
-            if now - STATE.get('crystal_at', 0) > 3600 and os.path.exists(os.path.join(CRYSTAL, 'cm.json')) and db.setting('crystal_on', False):
-                STATE['crystal_at'] = now
-                start_crystal_refresh()
-            # Briefing: once it has been opened, the news every 3 hours (a pull also starts when the page is opened an hour on)
-            last_brief = max(STATE.get('briefing_at', 0), (db.setting('briefing', {}) or {}).get('at') or 0)
-            every = briefing.EVERY
-            if et.weekday() < 5 and 6 <= et.hour < 20 and {**ALERT_DEFAULTS, **(db.setting('alerts', {}) or {})}.get('news') \
-                    and db.one('SELECT id FROM push_subs LIMIT 1'):
-                every = 3600                                    # news alerts go out within the hour on weekdays
-            if db.setting('briefing') and now - last_brief > every:
-                start_briefing_refresh()
-            # stock analysis: holdings, watch list and recent look-ups (each part only when it is stale) in its own thread
-            if now - STATE.get('stock_at', 0) > 3600:
-                STATE['stock_at'] = now
-                start_stock_refresh(m)
-            # doom score: every 10 minutes in the session (CNN and the indexes move), every 3 hours otherwise; each
-            # refresh also keeps the day's highest and lowest reading
-            if now - STATE.get('doom_at', 0) > (600 if session == 'regular' else 3 * 3600):
-                STATE['doom_at'] = now
-                try:
-                    doom.refresh(db, sync.YH, log=log)
-                    doom.refresh_hilo(db, sync.YH, log=log)
-                    warchest.refresh_old(db, sync.YH, log=log)
-                    build_doom()
-                except Exception as e:
-                    log('doom:', e)
-            alerts(m, session, et)
-            if now - STATE.get('m2_at', 0) > 86400:
-                try:
-                    m2.refresh(db)
-                    bump()
-                except Exception as e:
-                    log('M2:', e)
-                STATE['m2_at'] = now
-            if now - STATE.get('macro_at', 0) > 7 * 86400 or not db.setting('macro_auto'):
-                try:
-                    db.set_setting('macro_auto', macro.fomc_dates())
-                except Exception as e:
-                    log('fomc calendar:', e)
-                STATE['macro_at'] = now
-            today = date.today().isoformat()
-            if last_backup != today:
-                backup(today)
-                last_backup = today
-        except Exception as e:
-            log('worker:', e)
-            traceback.print_exc()
-            STATE['errors'] = (STATE['errors'] + [f"{datetime.now():%H:%M} {e}"])[-10:]
+        _attempt('worker', _background, active)
         time.sleep(10)
 
 
 def menu_body(mn):
-    """The options menu in one line: shares to get back, the puts and calls that pass your rules, what to wait out."""
+    """The options menu in one line: the puts and calls that pass your rules, what to wait out."""
     puts = [f"{r['symbol']} {r['strike']:g}P {r['return_pct'] * 100:.1f}%" for r in mn['puts'] if r.get('meets_target')][:3]
-    calls = [f"{r['symbol']} {r['strike']:g}C {r['return_pct'] * 100:.1f}%" for r in mn['calls'] if r.get('pick') == 'target'][:3]
-    waits = sorted({x['symbol'] for x in mn['skips'] if 'wait' in x['reason'].lower()})
-    back = [f"{s} {v['rows'][0]['strike']:g}P" for s, v in (mn.get('buyback') or {}).items() if v['rows']]
-    return '; '.join(filter(None, [('To get back: ' + ', '.join(back)) if back else '', ('Puts: ' + ', '.join(puts)) if puts else '', ('Calls: ' + ', '.join(calls)) if calls else '',
-                                   ('Wait: ' + ', '.join(waits[:5])) if waits else '', ' '.join(mn['notes'][:1]) if mn['macro'] else '',
-                                   f"Goal: ${(mn.get('plan') or {})['goal']:,.0f} of premium this week" + (', what your margin loan costs' if mn['plan'].get('source') != 'set' else '') if (mn.get('plan') or {}).get('goal') else '']))
+    calls = [f"{r['symbol']} {r['strike']:g}C {r['return_pct'] * 100:.1f}%{' in ' + r['account'] if r.get('split') else ''}" for r in mn['calls'] if r.get('target')][:3]
+    waits = sorted({x['symbol'] for x in mn['skips'] if x.get('wait')})
+    return '; '.join(filter(None, [('Puts: ' + ', '.join(puts)) if puts else '', ('Calls: ' + ', '.join(calls)) if calls else '',
+                                   ('Wait: ' + ', '.join(waits[:5])) if waits else '', ' '.join(mn['notes'][:1]) if mn['macro'] else '']))
 
 
 def alerts(m, session, et):
     """Phone notifications. Each one is sent at most once per key (day or week), and only to devices that turned
     them on in Settings."""
-    cfg = {**ALERT_DEFAULTS, **(db.setting('alerts', {}) or {})}
+    cfg = alert_settings()
     today = et.date().isoformat()
     q = quotes_now()
-    regular = session == 'regular' and (q.get('VOO') or {}).get('marketState') == 'REGULAR'
+    regular = session == market.session_at(et) == 'regular' and (q.get('VOO') or {}).get('marketState') == 'REGULAR'
     # daily record after the close
-    if et.weekday() < 5 and et.hour * 60 + et.minute >= 16 * 60 + 10 and not db.one('SELECT d FROM daily WHERE d=?', (today,)):
+    if market.trading_day(et) and et.hour * 60 + et.minute >= market.close_minute(et) + 10 and not db.one('SELECT d FROM daily WHERE d=?', (today,)):
         last_bar = db.one("SELECT MAX(d) AS d FROM prices WHERE symbol='VOO'")['d']
         if last_bar == today:
             db.x('INSERT OR REPLACE INTO daily(d, net_worth, accounts_total, invested, day_change, data) VALUES(?,?,?,?,?,?)',
                  (today, m['net_worth'], m['accounts_total'], m['invested'], m['day_change'],
-                  json.dumps({a['name']: round(a['equity'], 2) for a in m['accounts']})))
+                  json.dumps({a['id']: round(a['equity'], 2) for a in m['accounts']})))
     def sent(k):
         return db.one('SELECT key FROM push_sent WHERE key=?', (k,))
-    # limit orders to leave overnight for the next open (fin/goal.py), at the hour picked in Settings
-    if cfg.get('open_orders', True) and m.get('sells_options') and not regular:
-        day, at = goal.night_due(et.replace(tzinfo=None), float(cfg.get('open_orders_hour', 22)))
-        key = 'openorders:' + day.isoformat()
-        if at <= et.replace(tzinfo=None) and not sent(key):
-            try:
-                pl = menu(force=True).get('plan') or {'due': [], 'live': True}
-                note = goal.night_alert(pl)
-                if note:
-                    push.once(db, key, note, log=log)
-                    goal.remember(db, pl, alerted=True)
-                else:
-                    db.x('INSERT OR IGNORE INTO push_sent(key) VALUES(?)', (key,))
-            except Exception as e:
-                log('open orders:', e)
     if not regular:
         return
     minutes = et.hour * 60 + et.minute
-    # a few minutes after the open: how last night's orders did against the real opening prices
-    night = (db.setting('open_orders', {}) or {}).get(today)
-    if minutes >= 9 * 60 + 35 and night and not night.get('checked'):
-        try:
-            goal.check(db, sync.YH, today, final=minutes >= 10 * 60 + 30)
-        except Exception as e:
-            log('open orders check:', e)
+    for mg in m['margin']:
+        if cfg['margin'] and mg['debt'] > 0 and mg['excess'] < cfg['margin_threshold']:
+            level = 'below' if mg['excess'] < 0 else 'thin'
+            push.once(db, f"margin:{today}:{mg['account_id']}:{level}", {
+                'title': 'Margin: below maintenance (estimate)' if level == 'below' else 'Margin cushion is thin',
+                'body': f"{mg['account']}: cushion about ${mg['excess']:,.0f}. Check your broker's margin screen.",
+                'url': '/risk', 'account_id': mg['account_id'], 'tag': f"margin:{mg['account_id']}"}, log=log)
     # Monday (or the first trading day of the week) after 9:45: the options menu
     week = '%d-W%02d' % et.isocalendar()[:2]
     if et.weekday() <= 1 and minutes >= 9 * 60 + 45:
         want_menu = cfg['monday_menu'] and m.get('sells_options') and not sent('menu:' + week)
         want_week = cfg.get('weekly', True) and not sent('week:' + week)
-        mn = menu(force=True) if want_menu else None
+        mn = _attempt('weekly menu', menu, force=True) if want_menu else None
         body = menu_body(mn) if mn else ''
+        when = f"{date.fromisoformat(mn['expiry']):%A} {mn['expiry'][5:].replace('-', '/')}" if mn else ''    # Thursday when Friday is a holiday
         if want_week:
             # the week that just ended and the options menu in one alert
             try:
@@ -1324,168 +1134,34 @@ def alerts(m, session, et):
             if not last.get('empty'):
                 text = week_line(last)
                 if mn:
-                    text += f" Options for Friday {mn['expiry'][5:].replace('-', '/')}: {body or 'nothing passes your rules this week.'}"
+                    text += f" Options for {when}: {body or 'nothing passes your rules this week.'}"
                     db.x('INSERT OR IGNORE INTO push_sent(key) VALUES(?)', ('menu:' + week,))
                 push.once(db, 'week:' + week, {'title': f"Last week: {last['ret'] * 100:+.1f}%", 'body': text, 'url': '/week', 'tag': 'week'}, log=log)
                 want_menu = False
         if want_menu and mn:
-            push.once(db, 'menu:' + week, {'title': f"Options for Friday {mn['expiry'][5:].replace('-', '/')}",
+            push.once(db, 'menu:' + week, {'title': f"Options for {when}",
                                             'body': body or 'Nothing passes your rules this week.', 'url': '/options', 'tag': 'menu'}, log=log)
     # covered calls on a bitcoin fund with calls expiring every weekday (IBIT): each trading morning from 9:45, the
     # ladder for the day (fin/bitcoin.py calls_alert)
     if cfg.get('btc_calls', True) and m.get('sells_options') and m.get('bitcoin_on') and minutes >= 9 * 60 + 45 and not sent('btccalls:' + today):
         try:
             daily = [c for c in bitcoin_state().get('calls') or () if c.get('daily') and (c.get('expiries') or [''])[0] == today]
-            g = m.get('premium_goal') or {}
             for c in daily:
-                if c.get('picks'):
+                if c.get('picks') and not c.get('stale'):          # held while the chain is old
                     note = bitcoin.calls_alert(c)
-                    if night:
-                        note['body'] = 'If last night\u2019s orders filled, those are done. ' + note['body']
-                    if g.get('goal'):
-                        note['body'] += f" This week ${g['so_far']:,.0f} of your ${g['goal']:,.0f} premium goal."
-                    push.once(db, f"btccalls:{today}:{c['symbol']}", note, log=log)
-            if daily or minutes >= 11 * 60:
+                    push.once(db, f"btccalls:{today}:{c['symbol']}:{c['account_id']}", note, log=log)
+            if daily and not any(c.get('stale') for c in daily) or minutes >= 11 * 60:
                 db.x('INSERT OR IGNORE INTO push_sent(key) VALUES(?)', ('btccalls:' + today,))
         except Exception as e:
             log('bitcoin call alerts:', e)
-    # covered calls due today on each holding's rhythm (fin/goal.py): each trading morning from 9:45, with the week
-    # against the premium goal
-    if cfg.get('calls_today', True) and m.get('sells_options') and minutes >= 9 * 60 + 45 and not sent('calls:' + today):
-        try:
-            pl = menu(force=True).get('plan')
-            skip = set()
-            if cfg['monday_menu']:
-                skip |= {x['symbol'] for x in pl['due'] if x.get('from_menu')}       # already on the Monday menu's alert
-            if cfg.get('btc_calls', True) and m.get('bitcoin_on'):
-                skip |= {c['symbol'] for c in bitcoin_state().get('calls') or () if c.get('daily')}   # their own ladder alert
-            note = goal.alert(pl, skip, night=bool(night))
-            if note:
-                push.once(db, 'calls:' + today, note, log=log)
-            else:
-                db.x('INSERT OR IGNORE INTO push_sent(key) VALUES(?)', ('calls:' + today,))
-        except Exception as e:
-            log('call alerts:', e)
-            if minutes >= 11 * 60:
-                db.x('INSERT OR IGNORE INTO push_sent(key) VALUES(?)', ('calls:' + today,))
-    # shares called away: ask whether to get them back (the Options page and a pop-up in the app ask too)
-    if cfg.get('called_away', True) and m.get('sells_options'):
-        for c in buyback.itm_calls(db, m, today):
-            n = int(round(c['qty']))
-            push.once(db, 'itm:' + c['key'], {
-                'title': f"{c['symbol']} {c['strike']:g} call is in the money",
-                'body': f"It expires {c['expiry'][5:].replace('-', '/')}. If {c['symbol']} closes over ${c['strike']:g}, your {n * 100} shares go. Want to keep them? Basis has rolls ready.",
-                'url': '/options', 'tag': 'itm'}, log=log)
-        # the roll window: a covered call in the money has most of its time value paid out, and rolling it now pays
-        # about what waiting would (fin/theta.py)
-        itm = [o for a in m['accounts'] for o in a.get('options') or () if o['qty'] < 0 and o['right'] == 'C' and o.get('status') == 'open'
-               and (o.get('underlying_price') or 0) > o['strike']]
-        if cfg.get('roll', True) and itm:
-            try:
-                keep = buyback.state(db)['keep']
-                for r in roll_state(m):
-                    tm, k = r.get('timing'), f"{r['account_id']}:{r['key']}"
-                    if not tm or tm.get('open') != 0 or not r.get('pick') or keep.get(k) == 'let':
-                        continue
-                    push.once(db, 'roll:' + k, roll_alert(r), log=log)
-            except Exception as e:
-                log('roll alerts:', e)
-        for e in buyback.pending(db, m, today):
-            n = int(round(e['contracts']))
-            push.once(db, 'called:' + e['key'], {
-                'title': f"{e['symbol']} shares {'probably ' if e['probable'] else ''}called away at ${e['strike']:g}",
-                'body': f"{n * 100} shares {'probably ' if e['probable'] else ''}went for ${e['strike']:g} on {e['date'][5:].replace('-', '/')}. Want them back? Basis can pitch puts until they are.",
-                'url': '/options', 'tag': 'called'}, log=log)
-    for mg in m['margin']:
-        if cfg['margin'] and mg['debt'] > 0 and mg['excess'] < cfg['margin_threshold']:
-            level = 'below' if mg['excess'] < 0 else 'thin'
-            push.once(db, f'margin:{today}:{level}', {
-                'title': 'Margin: below maintenance (estimate)' if level == 'below' else 'Margin cushion is thin',
-                'body': f"{mg['account']}: cushion about ${mg['excess']:,.0f}. Check your broker's margin screen.",
-                'url': '/risk', 'tag': 'margin'}, log=log)
-    # doom cycles: when one starts (the Doom dashboard turns on) and when one ends
-    cyc = ((STATE.get('doom') or {}).get('cycle') or {})
+    # doom cycles: when one starts (the Doom Dashboard turns on) and when one ends, from final closing scores only
     if cfg.get('doom', True):
-        cur = cyc.get('current')
-        if cur:
-            push.once(db, f"doom-start:{cur['start']}", {'title': f"Doom cycle started: score {cur['now']:.0f}",
-                      'body': 'The Doom dashboard is analyzing your stocks for dip buys.', 'url': '/doom', 'tag': 'doom'}, log=log)
-        done = (cyc.get('eras') or []) + (cyc.get('scares') or [])
-        last = max(done, key=lambda x: x['end']) if done else None
-        if last and last['end'] >= (et.date() - timedelta(days=4)).isoformat():
-            push.once(db, f"doom-end:{last['start']}", {'title': f"Doom cycle ended (peak {last.get('high') or last['peak']:.0f} on {(last.get('high_date') or last['peak_date'])[5:].replace('-', '/')})",
-                      'body': 'Ten trading days in a row under 45. It is now in the list of past cycles.', 'url': '/doom', 'tag': 'doom'}, log=log)
-    # Bollinger band setups that tested well, from 3:30 (Eastern): the close decides a setup, so near it
-    if cfg.get('bands', True) and m.get('trades_options') and minutes >= 15 * 60 + 30:
-        try:
-            ts = trade_state()
-        except Exception as e:
-            log('band alerts:', e)
-            ts = {}
-        n = sum(1 for _ in db.q("SELECT key FROM push_sent WHERE key LIKE ?", (f'band:{today}:%',)))
-        for x in ts.get('setups') or ():
-            if n >= 3:
-                break
-            if not x['good'] or sent(f"band:{today}:{x['symbol']}:{x['side']}"):
-                continue
-            st = x['tested']
-            what = 'calls' if x['right'] == 'C' else 'puts'
-            push.once(db, f"band:{today}:{x['symbol']}:{x['side']}", {
-                'title': f"{x['symbol']} is {x['side']} its {'upper' if x['side'] == 'above' else 'lower'} band",
-                'body': f"Bought {what} on setups like this made {st['avg'] * 100:+.0f}% a trade on average in testing, and {st['won'] * 100:.0f}% made money. "
-                        f"Basis has a contract to look at.", 'url': '/trade', 'tag': 'band'}, log=log)
-            n += 1
+        for key, note in doom.news(db, (STATE.get('doom') or {}).get('cycle') or {}, et.date()):
+            push.once(db, key, {**note, 'url': '/doom', 'tag': 'doom'}, log=log)
     base = m['net_worth'] - m['day_change']
     if base > 0 and abs(m['day_change']) / base * 100 >= cfg['big_move_pct']:
         push.once(db, f'move:{today}', {'title': f"Portfolio {'down' if m['day_change'] < 0 else 'up'} {abs(m['day_change']) / base * 100:.1f}% today",
                                          'body': f"${m['day_change']:+,.0f}. Net worth ${m['net_worth']:,.0f}.", 'url': '/', 'tag': 'move'}, log=log)
-
-
-def dip_state():
-    """The Doom dashboard: the cycle, the activation state and every stock's dip analysis (cached 5 minutes)."""
-    m = model()
-    key = (STATE['data_v'], STATE['quote_v'])
-    cached = STATE.get('dip')
-    if cached and cached['key'] == key and time.time() - cached['at'] < 300:
-        return cached['d']
-    if not STATE.get('doom'):
-        try:
-            build_doom()
-        except Exception as e:
-            log('doom summary:', e)
-    d = STATE.get('doom') or {}
-    cyc = (d.get('cycle') or {})
-    cur = cyc.get('current')
-    _, watch = dip_symbols(m)
-    spx = [(r['d'], r['value']) for r in db.q("SELECT d, value FROM macro_daily WHERE series='spx' AND d>=? ORDER BY d",
-                                               ((date.today() - timedelta(days=400)).isoformat(),))]
-    rows = dip.analyze(db, m, quotes_now(), watch, spx)
-    try:
-        ctx = stock_ctx(m)
-        for r in rows:
-            if stock.fetched(db, r['symbol']):
-                buy, sell = stock.smart_note(stock.smart(db, r['symbol'], stock._cached(db, r['symbol'], 'stock')[0] or {},
-                                                         ctx['today'], ctx['follow'], with_congress=ctx['congress']))
-                if buy:
-                    r['reasons'].insert(0, buy)
-                if sell:
-                    r['flags'].append(sell)
-    except Exception as e:
-        log('dip smart money:', e)
-    try:
-        chest = warchest.summary(db, m, doom.compute(db), personal_series(m))
-    except Exception as e:
-        log('war chest:', e)
-        traceback.print_exc()
-        chest = None
-    mg = (m.get('margin') or [None])[0] or {}
-    fresh = db.one("SELECT MAX(at) AS at FROM fundamentals WHERE kind='summary'") if rows else None
-    out = {'active': bool(cur), 'score': (d.get('now') or {}).get('score'), 'label': (d.get('now') or {}).get('label'),
-           'cycle': cyc, 'rows': rows, 'watch': watch, 'doom_watch': doom_watch(),
-           'margin': {'buffer': mg.get('excess'), 'debt': mg.get('debt'), 'crypto': mg.get('crypto')} if mg else None,
-           'updated': (fresh or {}).get('at'), 'weights': dip.WEIGHTS, 'warchest': chest}
-    STATE['dip'] = {'key': key, 'at': time.time(), 'd': out}
-    return out
 
 
 def moves_state():
@@ -1511,7 +1187,17 @@ def build_doom():
     m = model()
     personal = personal_series(m)
     c = doom.compute(db)
-    STATE['doom'] = doom.summary(db, personal)
+    q = quotes_now().get('^GSPC') or {}
+    et, live = market.eastern_now(), None                   # Buyability reads the live S&P 500 in market hours, else the close
+    if market.session_at(et) == 'regular' and q.get('regularMarketPrice') and (q.get('regularMarketTime') or 0) > time.time() - 3600:
+        live = (et.date().isoformat(), q['regularMarketPrice'])
+    d = doom.summary(db, personal, live)
+    if d and d['moved']:                                    # the past cycles were just stored for the first time, or worked out again: no alerts for them
+        for x in d['cycle']['eras'] + d['cycle']['scares']:
+            db.x('INSERT OR IGNORE INTO push_sent(key) VALUES(?)', (f"doom-end:{x['start']}",))
+        if d['cycle']['current']:
+            db.x('INSERT OR IGNORE INTO push_sent(key) VALUES(?)', (f"doom-start:{d['cycle']['current']['start']}",))
+    STATE['doom'] = d                                       # after the marks: the alerts read this from another thread
     STATE['doom_built'] = time.time()
     try:
         STATE['euphoria'] = euphoria.summary(db, personal, c)
@@ -1537,7 +1223,7 @@ def build_intraday(rng):
         m = model()
         syms = [p['symbol'] for p in m['positions']] + ['VOO', 'QQQM']
         bars = intraday.spark(sync.YH, syms, *intraday.RANGES[rng])
-        ser = intraday.series(m, bars, rng)
+        ser = intraday.series(m, bars, rng, db)
         if ser:
             STATE.setdefault('intra', {})[rng] = ser
     except Exception as e:
@@ -1548,6 +1234,8 @@ def record_live(session):
     """One point per quote refresh for the Live chart (net worth is already at the newest price)."""
     try:
         m = model()
+        if any(p.get('price_source') == 'statement' for p in m.get('positions', ())):
+            return  # A total that depends on a statement price is not a live reading.
         v = m['net_worth']                       # already at the newest price, after-hours and pre-market included
         sess = 'est' if m.get('estimate') else session      # a point that counts estimated prices
         db.x('INSERT OR REPLACE INTO live_points(ts, value, session, loan) VALUES(?,?,?,?)', (time.time(), v, sess, m.get('loan')))
@@ -1560,11 +1248,38 @@ def backup(today):
     d = paths.BACKUPS
     os.makedirs(d, mode=0o700, exist_ok=True)
     dst = os.path.join(d, f'finance-{today}.db')
-    if not os.path.exists(dst):
+    def valid(path):
+        if not os.path.isfile(path) or not os.path.getsize(path):
+            return False
+        try:
+            c = sqlite3.connect(path)
+            try:
+                c.execute('SELECT id FROM accounts LIMIT 1')
+                return c.execute('PRAGMA quick_check').fetchone() == ('ok',)
+            finally:
+                c.close()
+        except sqlite3.Error:
+            return False
+
+    if valid(dst):
+        return
+    fd, tmp = tempfile.mkstemp(dir=d, prefix='.finance-')
+    os.close(fd)
+    try:
         with db.lock:
-            db.c.execute(f"VACUUM INTO '{dst}'")
-        os.chmod(dst, 0o600)
-    for f in sorted(x for x in os.listdir(d) if x.startswith('finance-'))[:-14]:
+            db.c.execute('VACUUM INTO ?', (tmp,))
+        if not valid(tmp):
+            raise ValueError('The backup could not be verified.')
+        if os.path.isfile(dst) and os.path.getsize(dst):
+            # Keep an unreadable copy for recovery outside the daily backups.
+            with tempfile.NamedTemporaryFile(dir=d, prefix=f'.unverified-{today}-', delete=False) as saved:
+                with open(dst, 'rb') as old:
+                    shutil.copyfileobj(old, saved)
+        os.replace(tmp, dst)
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+    for f in sorted(x for x in os.listdir(d) if re.fullmatch(r'finance-\d{4}-\d\d-\d\d\.db', x))[:-14]:
         os.remove(os.path.join(d, f))
 
 
@@ -1578,7 +1293,7 @@ def setup_done():
     return not DESKTOP or bool((db.setting('first_run', {}) or {}).get('done'))
 
 
-def reconcile_new():
+def reconcile_new(completed=None):
     """Line up share counts with the broker for accounts linked since the last time (fin/reconcile.py setup). Each
     account goes through this once: after that, a difference is a trade still on its way and shows in Settings."""
     done = db.setting('snap_reconciled', None)
@@ -1586,7 +1301,10 @@ def reconcile_new():
     if done is None and not DESKTOP:
         done = [r['snap_id'] for r in rows]             # a copy set up before this existed: all were done by hand
         db.set_setting('snap_reconciled', done)
-    new = [r for r in rows if r['snap_id'] not in set(done or []) and not snaptrade.still_loading(db, r['account_id'])]
+    # An account listed by the broker can still have failed to return balances or activity.
+    eligible = set(completed or ())
+    new = [r for r in rows if r['snap_id'] in eligible and r['snap_id'] not in set(done or [])
+           and not snaptrade.still_loading(db, r['account_id'])]
     if not new:
         return []
     changes = reconcile.setup(db, build_unmatched, lambda aid: snaptrade.broker_positions(db, aid), log=log,
@@ -1608,13 +1326,19 @@ def after_sync(res):
     """What every SnapTrade sync is followed by: history read again where it had a gap (match those accounts again),
     a full pass after an update (match every account again, on the whole history), the first matching for accounts
     linked since, and for a week after that, taking back what it added once late trade rows land."""
-    if res.get('rechecked') and DESKTOP:
-        rematch([r['account_id'] for r in db.q('SELECT DISTINCT account_id FROM snap_accounts WHERE account_id IS NOT NULL')])
-    else:
-        rematch(res.get('refilled'))
-    reconcile_new()
+    completed = set(res.get('completed') or ())
+    if not completed:
+        return
+    with db.tx():
+        ready = {r['account_id'] for r in db.q('SELECT snap_id, account_id FROM snap_accounts')
+                 if r['snap_id'] in completed and r['account_id'] is not None}
+        if res.get('rechecked') and DESKTOP:
+            rematch(ready)
+        else:
+            rematch(ready.intersection(res.get('refilled') or ()))
+        reconcile_new(completed)
     try:
-        if reconcile.heal(db, build_unmatched, lambda aid: snaptrade.broker_positions(db, aid), log=log):
+        if reconcile.heal(db, build_unmatched, lambda aid: snaptrade.broker_positions(db, aid) if aid in ready else (None, None), log=log):
             bump()
     except Exception as e:
         log('share matching heal:', e)
@@ -1629,8 +1353,19 @@ def rematch(accounts):
     done = set(db.setting('snap_reconciled', None) or [])
     seen = db.setting('snap_setup', {}) or {}
     for aid in set(accounts):
-        db.x("DELETE FROM opening WHERE account_id=? AND (note LIKE '%to match the broker (SnapTrade)%' OR note LIKE 'inferred: sold before any buy%')", (aid,))
-        db.x("DELETE FROM adjustments WHERE account_id=? AND note LIKE '%to match the broker (SnapTrade)%'", (aid,))
+        # Notes are editable. Only an unchanged row with a saved copy is
+        # known to be ours. Leave older, unverifiable entries alone.
+        entry = seen.get(str(aid), {})
+        if entry.get('snap_id') and not db.one('SELECT 1 FROM snap_accounts WHERE account_id=? AND snap_id=?',
+                                               (aid, entry['snap_id'])):
+            continue
+        saved = [('opening', row) for row in entry.get('inferred', [])]
+        saved.extend((x.get('table'), x.get('saved')) for x in entry.get('syms', {}).values())
+        for table, row in saved:
+            if table not in ('opening', 'adjustments') or not row or row.get('account_id') != aid:
+                continue
+            if db.one(f'SELECT * FROM {table} WHERE id=?', (row['id'],)) == row:
+                db.x(f'DELETE FROM {table} WHERE id=? AND account_id=?', (row['id'], aid))
         done -= {r['snap_id'] for r in db.q('SELECT snap_id FROM snap_accounts WHERE account_id=?', (aid,))}
         seen.pop(str(aid), None)
     db.set_setting('snap_reconciled', sorted(done))
@@ -1644,13 +1379,20 @@ def first_sync():
     """After a brokerage is linked: read it, fetch the price history its holdings need, match share counts."""
     if JOB['running']:
         return {'ok': True}
-    JOB.update(running=True, error=None, done=False, step='Reading your accounts from SnapTrade')
+    JOB.update(running=True, error=None, done=False, read=0, step='Reading your accounts from SnapTrade')
+
+    def read_accounts():
+        result = snaptrade.sync(db, log=log)
+        JOB['read'] = result['accounts']
+        if not result['accounts'] and not result['loading']:
+            if result['errors']:
+                raise ValueError('No accounts could be read. Try again. ' + ' '.join(result['errors'])[:300])
+            raise ValueError('SnapTrade has no accounts to show yet. A broker can take a few minutes after it is linked. Try again shortly.')
+        return result
 
     def work():
         try:
-            res = snaptrade.sync(db, log=log)
-            if not res['accounts']:
-                raise ValueError('SnapTrade has no accounts to show yet. A broker can take a few minutes after it is linked. Try again shortly.')
+            res = read_accounts()
             # a connection made minutes ago: SnapTrade lists the holdings at once but gathers the history over a while.
             # Matching share counts before it is done would count everything as held from the day it was linked.
             waited, JOB['skip'] = 0, False
@@ -1662,14 +1404,14 @@ def first_sync():
                         break
                     time.sleep(1)
                 waited += 15
-                res = snaptrade.sync(db, log=log)
+                res = read_accounts()
             JOB['waiting'] = False
             STATE['snap_at'] = time.time()
             bump()
             JOB['step'] = 'Downloading price history for your holdings'
             m, all_syms, live = needed_symbols()
-            first = min((a['first_date'] for a in m['accounts'] if a.get('first_date')), default=date.today().isoformat())
-            sync.history(db, all_syms, (date.fromisoformat(first) - timedelta(days=45)).isoformat(), log=log,
+            first = min((a['first_date'] for a in m['accounts'] if a.get('first_date')), default=market.today().isoformat())
+            _attempt('history', sync.history, db, all_syms, (date.fromisoformat(first) - timedelta(days=45)).isoformat(), log=log,
                          progress=lambda i, n: JOB.update(step=f'Downloading price history for your holdings ({i} of {n})'))
             bump()
             JOB['step'] = 'Matching share counts with your broker'
@@ -1677,16 +1419,14 @@ def first_sync():
             JOB['step'] = 'Reading sectors, dividends and highs for your holdings'
             m, all_syms, live = needed_symbols()
             first = min((a['first_date'] for a in m['accounts'] if a.get('first_date')), default=first)
-            sync.history(db, all_syms, (date.fromisoformat(first) - timedelta(days=45)).isoformat(), log=log)
+            _attempt('history', sync.history, db, all_syms, (date.fromisoformat(first) - timedelta(days=45)).isoformat(), log=log)
             held = [p['symbol'] for p in m['positions']]
-            sync.profiles(db, [x for x in all_syms if x in set(live)], log=log)
-            sync.dividends(db, held, log=log)
-            sync.ath(db, held, log=log)
+            _attempt('profiles', sync.profiles, db, [x for x in all_syms if x in set(live)], log=log)
+            _attempt('dividends', sync.dividends, db, held, log=log)
+            _attempt('ath', sync.ath, db, held, log=log)
             STATE['held_seen'] = set(held)
             JOB['step'] = 'Getting live prices'
-            sync.quotes(db, live)
-            STATE['quote_v'] += 1
-            STATE['sync']['quotes'] = datetime.now().isoformat(timespec='seconds')
+            _attempt('quotes', _refresh_quotes, m, live, estimates=False)
             bump()
             cur = db.setting('first_run', {}) or {}
             if not cur.get('done'):
@@ -1711,7 +1451,7 @@ def first_sync():
 _conn_cache = {'at': 0, 'rows': []}
 
 
-def first_run_state():
+def first_run_state(local=True, manage=True):
     """What the welcome page shows: is a key saved, is a brokerage linked, how the first sync is going, is Claude here."""
     st = snaptrade.public_state()
     conns, err = [], None
@@ -1727,15 +1467,17 @@ def first_run_state():
         conns, err = _conn_cache['rows'], _conn_cache.get('error')
     cur = db.setting('first_run', {}) or {}
     return {'mode': paths.MODE, 'version': paths.version(), 'ready': setup_done(), 'has_keys': st['has_keys'], 'key_tail': st['key_tail'],
-            'connections': conns, 'error': err, 'job': dict(JOB), 'agent': agent.info(), 'agent_step': cur.get('agent_step', ''),
-            'accounts': db.one('SELECT COUNT(*) AS n FROM snap_accounts')['n'],
-            'folder': paths.APP, 'data_folder': os.path.dirname(paths.DATA) if DESKTOP else ''}
+            'connections': conns, 'error': err, 'job': dict(JOB), 'agent': agent.info() if manage else {'available': False},
+            'local': local, 'manage': manage, 'service': SERVICE, 'platform': phone.platform(),
+            'agent_step': cur.get('agent_step', ''),
+            'accounts': JOB.get('read', db.one('SELECT COUNT(*) AS n FROM snap_accounts WHERE synced_at IS NOT NULL AND last_error IS NULL')['n']),
+            'folder': paths.APP if local else '', 'data_folder': os.path.dirname(paths.DATA) if local and DESKTOP else ''}
 
 
 OPEN_HOSTS = ('snaptrade.com', 'github.com', 'claude.ai', 'claude.com', 'anthropic.com', 'connoraherne.com', 'tailscale.com')
 
 
-def open_link(url):
+def open_link(url, local=True):
     """Open a web address in the computer's own browser (the app's window is not where you sign in to a broker).
     Only https addresses of the few sites this program sends people to."""
     u = urllib.parse.urlparse(str(url or ''))
@@ -1743,19 +1485,27 @@ def open_link(url):
     testing = bool(os.environ.get('BASIS_TEST')) and host == '127.0.0.1'      # the stand-in SnapTrade used by tests
     if not testing and (u.scheme != 'https' or not any(host == h or host.endswith('.' + h) for h in OPEN_HOSTS)):
         raise ValueError('That address is not one this program opens.')
-    if DESKTOP and not os.environ.get('BASIS_TEST'):
-        threading.Thread(target=webbrowser.open, args=(u.geturl(),), daemon=True).start()
-        return {'opened': True}
+    if local and DESKTOP and not SERVICE and not os.environ.get('BASIS_TEST'):
+        try:
+            if webbrowser.open(u.geturl()):
+                return {'opened': True}
+        except (OSError, webbrowser.Error):
+            pass
     return {'opened': False, 'url': u.geturl()}
 
 
 def restart(snap=''):
     """Desktop: ask the launcher (basis.pyw) for a restart by leaving a note and exiting with code 75. If the program
     does not come back, the launcher restores snapshot `snap`."""
-    STATE['restarting'] = True                           # nothing else may start in the moment before the exit
-    with open(os.path.join(DATA, 'restart.json'), 'w', encoding='utf-8') as f:
-        json.dump({'snap': snap or '', 'at': time.time()}, f)
-    threading.Timer(0.6, lambda: os._exit(75)).start()
+    if SERVICE and os.environ.get('FIN_LAUNCHED') != '1':
+        raise ValueError('Run the Linux installer again to enable safe restarts.')
+    restore.write(os.path.join(DATA, 'restart.json'), json.dumps({'snap': snap or '', 'at': time.time()}).encode())
+    STATE['restarting'] = True
+    try:
+        threading.Timer(0.6, lambda: os._exit(75)).start()
+    except Exception:
+        STATE['restarting'] = False
+        raise
 
 
 if DESKTOP:
@@ -1767,7 +1517,7 @@ TYPES = {'.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=u
          '.svg': 'image/svg+xml', '.png': 'image/png', '.webmanifest': 'application/manifest+json',
          '.woff2': 'font/woff2', '.json': 'application/json'}
 CSP = ("default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; "
-       "connect-src 'self' wss://ws-feed.exchange.coinbase.com; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")   # the Crystal Ball's live price
+       "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
 
 
 class H(BaseHTTPRequestHandler):
@@ -1777,13 +1527,31 @@ class H(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         pass
 
-    def _host_ok(self):
-        host = (self.headers.get('Host') or '').lower()
-        return host in CONFIG['hosts'] or host in PHONE_HOSTS
-
     def _local(self):
-        """Asked on the computer Basis runs on, not from a phone through Tailscale (which also arrives from 127.0.0.1)."""
-        return (self.headers.get('Host') or '').lower() in CONFIG['hosts']
+        # Tailscale Serve also connects over loopback. Only direct requests count as local.
+        return (self.client_address[0] in ('127.0.0.1', '::1')
+                and (self.headers.get('Host') or '').lower() in CONFIG['hosts']
+                and not any(k.lower().startswith(('forwarded', 'x-forwarded-', 'tailscale-', 'x-real-ip'))
+                            for k in self.headers))
+
+    def _host_ok(self):
+        if len(self.headers.get_all('Host', [])) != 1:
+            return False
+        return self._local() or self.headers['Host'].lower() in phone.hosts(db)
+
+    def _manage(self):
+        return self._local() or (self.headers['Host'].lower() in phone.hosts(db)
+                                 and phone.saved(db).get('allow_changes') is True)
+
+    def _permitted(self, path):
+        if path == '/api/bye':
+            return self._local() and self._write_ok()
+        if path in ('/api/servermode', '/api/computer', '/api/quit'):
+            return self._local()
+        if path in ('/customize', '/recover', '/static/recover.js', '/static/recover.html',
+                    '/api/update', '/api/agent') or path.startswith(('/api/agent/', '/api/update/')):
+            return self._manage()
+        return True
 
     def _send(self, code, body, ctype='application/json', extra=None):
         if isinstance(body, (dict, list)):
@@ -1808,8 +1576,9 @@ class H(BaseHTTPRequestHandler):
 
     def _body(self, limit=1_000_000):
         n = int(self.headers.get('Content-Length') or 0)
-        if n > limit:
-            raise ValueError('too large')
+        if n < 0 or n > limit:
+            self.close_connection = True
+            raise ValueError('Invalid request size.')
         return self.rfile.read(n) if n else b''
 
     def _json(self, limit=1_000_000):
@@ -1832,10 +1601,12 @@ class H(BaseHTTPRequestHandler):
         u = urllib.parse.urlparse(self.path)
         qs = dict(urllib.parse.parse_qsl(u.query))
         p = u.path
+        if not self._permitted(p):
+            return self._err(403, 'Program controls are off for other devices.')
         if p != '/api/status':
             STATE['seen'] = time.time()                 # the launcher reads this to tell an open window from a closed one
         try:
-            if p == '/' or p in ('/positions', '/income', '/analysis', '/risk', '/options', '/activity', '/settings', '/market', '/doom', '/euphoria', '/assets', '/customize', '/stock', '/crystal', '/tax', '/briefing', '/week', '/trade', '/advice', '/bitcoin'):
+            if p == '/' or p in ('/positions', '/income', '/analysis', '/risk', '/options', '/activity', '/settings', '/market', '/doom', '/euphoria', '/assets', '/customize', '/stock', '/tax', '/briefing', '/week', '/advice', '/bitcoin', '/finder'):
                 return self._file('index.html')
             if p == '/recover':
                 return self._file('recover.html')
@@ -1861,13 +1632,11 @@ class H(BaseHTTPRequestHandler):
                 return self._file(p[len('/static/'):])
             if p == '/api/model':
                 m = model(force=qs.get('force') == '1', stale_ok=True)
-                return self._send(200, slim(m))
+                result = slim(m)
+                result['app'].update(local=self._local(), manage=self._manage(), servermode=self._local() and servermode.supported())
+                return self._send(200, result)
             if p == '/api/options':
                 return self._send(200, menu(force=qs.get('refresh') == '1'))
-            if p == '/api/wheel':
-                return self._send(200, wheel_trades())
-            if p == '/api/theta':
-                return self._send(200, theta_state())
             if p == '/api/phone':
                 return self._send(200, phone_state(self._local()))
             if p == '/api/servermode':
@@ -1877,22 +1646,19 @@ class H(BaseHTTPRequestHandler):
                 if not text:
                     return self._err(400, 'nothing to draw')
                 return self._send(200, qr.svg(text), 'image/svg+xml', {'Cache-Control': 'private, max-age=3600'})
-            if p == '/api/buyback':
-                return self._send(200, buyback_state(model(stale_ok=True)))
             if p == '/api/btc-stack':
-                return self._send(200, {'points': bitcoin.stack_points(db, float(qs.get('since') or 0))})
+                since = float(qs.get('since') or 0)
+                pts = bitcoin.stack_points(db, since, lambda: bitcoin_state(lite=True).get('stack'))
+                return self._send(200, {'points': pts, 'co_events': bitcoin.stack_co_events(db, pts, since),
+                                        'start': db.setting('btc_stack_start', 0)})
             if p == '/api/briefing':
                 return self._send(200, briefing_state((qs.get('s') or '').upper()[:20] or None))
             if p == '/api/week-peek':
                 return self._send(200, week_peek())
             if p == '/api/week':
                 return self._send(200, week_state(qs.get('week')))
-            if p == '/api/sellfirst':
-                return self._send(200, sell_first(qs))
             if p == '/api/advice':
                 return self._send(200, advice_state(force=qs.get('refresh') == '1'))
-            if p == '/api/trades':
-                return self._send(200, trade_state(force=qs.get('refresh') == '1'))
             if p == '/api/briefing/img':
                 try:
                     body, ctype = briefing.image(db, BRIEFING, qs.get('id') or '')
@@ -1909,7 +1675,7 @@ class H(BaseHTTPRequestHandler):
             if p == '/api/setup':
                 return self._send(200, setup_data())
             if p == '/api/first-run':
-                return self._send(200, first_run_state())
+                return self._send(200, first_run_state(self._local(), self._manage()))
             if p == '/api/update':
                 return self._send(200, update.state(db.setting('update', {}) or {}))
             if p == '/api/ping':
@@ -1924,13 +1690,13 @@ class H(BaseHTTPRequestHandler):
                 notes, last = push.desk_since(db, qs.get('after'))
                 notes = notes if on else []
                 return self._send(200, {'on': on, 'notes': notes, 'last': last,
-                                        'alerts': {**ALERT_DEFAULTS, **(db.setting('alerts', {}) or {})}})
+                                        'alerts': alert_settings()})
             if p == '/api/push':
                 if not push.AVAILABLE:
                     return self._send(200, {'available': False})
                 return self._send(200, {'available': True, 'public_key': push.public_key(), 'devices': push.public_subs(db),
-                                        'alerts': {**ALERT_DEFAULTS, **(db.setting('alerts', {}) or {})},
-                                        'macro': [x for x in (db.setting('macro_auto', []) or []) if x['d'] >= date.today().isoformat()][:8]})
+                                        'alerts': alert_settings(),
+                                        'macro': [x for x in (db.setting('macro_auto', []) or []) if x['d'] >= market.today().isoformat()][:8]})
             if p == '/api/intraday':
                 rng = qs.get('range', '1d')
                 if rng == 'live':
@@ -1957,21 +1723,19 @@ class H(BaseHTTPRequestHandler):
                     STATE['market'] = valuation.summary(db, quotes_now())
                     STATE['market_at'] = time.time()
                 return self._send(200, STATE['market'])
-            if p == '/api/dip':
-                return self._send(200, dip_state())
             if p == '/api/stock':
                 return self._send(200, stock_state(qs.get('s')))
-            if p == '/api/crystal':
-                return self._send(200, crystal_state())
+            if p == '/api/finder':
+                return self._send(200, finder_state(qs))
+            if p == '/api/finder/extras':
+                return self._send(200, finder_extras(qs))
+            if p == '/api/finder/compare':
+                return self._send(200, finder_compare(qs))
             if p == '/api/bitcoin':
                 qs = (self.path.split('?', 1) + [''])[1]
                 return self._send(200, bitcoin_state(force='refresh=1' in qs, lite='lite=1' in qs))
             if p == '/api/stocks':
                 return self._send(200, stocks_state())
-            if p == '/api/congress':
-                return self._send(200, congress_lately())
-            if p == '/api/congress/member':
-                return self._send(200, congress_member(qs.get('id', '')))
             if p == '/api/moves':
                 return self._send(200, moves_state())
             if p == '/api/doom':
@@ -2007,6 +1771,8 @@ class H(BaseHTTPRequestHandler):
                                         'restarting': bool(STATE.get('restarting')), 'idle': round(time.time() - STATE['seen'], 1),
                                         'closed': STATE.get('bye', 0) >= STATE['seen'], 'keep_on': keep_on(),
                                         'sync': STATE['sync'], 'errors': STATE['errors'], 'session': market.session_now()})
+            if not p.startswith('/api/') and '.' not in p:   # a page another version had: the dashboard
+                return self._send(302, b'', 'text/plain', {'Location': '/'})
             return self._err(404, 'not found')
         except ValueError as e:
             return self._err(400, str(e))
@@ -2016,12 +1782,17 @@ class H(BaseHTTPRequestHandler):
 
     def do_POST(self):
         if not self._host_ok():
+            self.close_connection = True
             return self._err(421, 'unknown host')
         if not self._write_ok():
+            self.close_connection = True
             return self._err(403, 'forbidden')
         u = urllib.parse.urlparse(self.path)
         qs = dict(urllib.parse.parse_qsl(u.query))
         p = u.path
+        if not self._permitted(p):
+            self.close_connection = True
+            return self._err(403, 'That action is restricted on this device.')
         STATE['seen'] = time.time()
         try:
             if p == '/api/import':
@@ -2029,18 +1800,23 @@ class H(BaseHTTPRequestHandler):
                 acct = int(qs.get('account') or 0)
                 if not db.one('SELECT id FROM accounts WHERE id=?', (acct,)):
                     return self._err(400, 'pick an account')
-                name = urllib.parse.unquote(self.headers.get('X-Filename') or 'upload.csv')[:200]
-                res = imports.import_file(db, acct, name, data)
-                bump()
+                name = imports.statement_name(urllib.parse.unquote(self.headers.get('X-Filename') or ''))[:200]
+                try:
+                    res = imports.import_file(db, acct, name, data)
+                except OSError:
+                    return self._err(500, 'Could not save the statement. Check the storage space and folder permissions.')
+                bump(edit=True)
                 return self._send(200, res)
             body = self._json(48_000_000 if p == '/api/agent' else 1_000_000)      # a chat message can carry images
-            if p in ('/api/servermode', '/api/computer', '/api/quit') and not self._local():
-                return self._err(403, 'That only works on the computer Basis runs on.')
+            if p == '/api/open':
+                return self._send(200, open_link(body.get('url'), local=self._local()))
+            if p == '/api/phone' and body.get('action') != 'seen' and not self._local():
+                return self._err(403, 'Only this computer can change phone access.')
             if p == '/api/phone':
                 return self._send(200, phone_action(body, self.headers.get('User-Agent') or '', self._local()))
             res = post_action(p, body)
             if p != '/api/agent':
-                bump()
+                bump(edit=True)
             return self._send(200, res)
         except ValueError as e:
             return self._err(400, str(e))
@@ -2063,18 +1839,16 @@ def slim(m):
     out = dict(m)
     out['positions'] = [{k: v for k, v in p.items() if k != 'lots'} for p in m['positions']]
     out['history'] = {**m['history'], 'accounts': [{k: v for k, v in a.items() if k != 'flow'} for a in m['history'].get('accounts') or ()]}
-    today = date.today().isoformat()
+    today = market.today().isoformat()
     out['macro'] = [x for x in (db.setting('macro_auto', []) or []) if x['d'] >= today and x['label'] == 'FOMC decision'][:3]
     ph = phone.saved(db)
     out['app'] = {'mode': paths.MODE, 'version': paths.version(), 'ready': setup_done(),
-                  'alerts': push.AVAILABLE and (not DESKTOP or bool(ph.get('host'))), 'phone_url': CONFIG.get('phone_url'),
+                  'alerts': push.AVAILABLE and bool(ph.get('host')),
                   'estimates': estimate.enabled(db), 'platform': phone.platform(), 'service': SERVICE,
-                  'servermode': servermode.supported(), 'phone': ph.get('url')}
+                  'servermode': servermode.supported(), 'phone': ph.get('url'), 'edition': edition.NAME}
     # accounts SnapTrade is still gathering history for: their holdings show from today until it is done
     out['snap_loading'] = [r['name'] for r in db.q('SELECT name, id FROM accounts WHERE NOT hidden AND id IN (SELECT account_id FROM snap_accounts)')
                            if snaptrade.still_loading(db, r['id'])]
-    out['called_away'] = buyback.pending(db, m, m['today'], price_now) if m.get('sells_options') else []
-    out['calls_itm'] = buyback.itm_calls(db, m, m['today']) if m.get('sells_options') else []
     wr = db.setting('wealth_rank', {}) or {}
     if wr.get('readings'):
         out['wealth_rank'] = {'readings': [{'as_of': d, **v} for d, v in sorted(wr['readings'].items())], 'checked': wr.get('checked')}
@@ -2086,7 +1860,7 @@ def activity(qs):
     acct = qs.get('account')
     sym = (qs.get('symbol') or '').upper()
     kind = qs.get('kind') or ''
-    limit = min(int(qs.get('limit') or 400), 3000)
+    limit = max(0, min(int(qs.get('limit') or 400), 3000))
     sql = ('SELECT r.id, r.account_id, r.import_id, r.fp, r.data, r.activity_date, a.name AS account '
            'FROM raw_rows r JOIN accounts a ON a.id=r.account_id')
     where, args = ['NOT a.hidden'], []
@@ -2094,35 +1868,33 @@ def activity(qs):
         where.append('r.account_id=?')
         args.append(int(acct))
     rows = db.q(sql + (' WHERE ' + ' AND '.join(where) if where else '') + ' ORDER BY r.activity_date DESC, r.import_id, r.pos', args)
-    # inside the dates an uploaded file covers, the file's rows are the record and SnapTrade's copies of the same
-    # trades are left out, exactly as the numbers are worked out (fin/imports.py account_events)
-    windows = {w['account_id']: (w['a'], w['b']) for w in db.q(
-        "SELECT account_id, MIN(activity_date) AS a, MAX(activity_date) AS b FROM raw_rows WHERE fp NOT LIKE 'snap:%' "
-        "AND fp NOT LIKE 'snapshot:%' GROUP BY account_id")}
+    # Use the same coverage, boundary matches and assignment dates as the ledger.
+    events = {}
+    for aid in {r['account_id'] for r in rows}:
+        events.update((e['row_id'], e) for e in imports.account_events(db, aid)[0] if e.get('row_id'))
+    pairs = {fx.pair(e['currency']) for e in events.values() if e.get('currency')}
+    if pairs:
+        analytics._in_dollars(events.values(), analytics.Prices(db, pairs))
     out = []
     for r in rows:
-        win = windows.get(r['account_id'])
-        if win and r['fp'].startswith('snap:') and win[0] < (r['activity_date'] or '') < win[1]:
-            continue
-        data = json.loads(r['data'])
-        if 'positions' in data:
+        if r['fp'].startswith('snapshot:'):
+            data = json.loads(r['data'])
             e = {'date': r.get('activity_date') or '', 'kind': 'snapshot', 'sub': 'positions', 'symbol': '',
                  'desc': f"Positions snapshot ({len(data['positions'])} holdings)", 'amount': 0, 'code': 'SNAP'}
         else:
-            e = imports.normalize_row(r['fp'], data)
+            e = events.get(r['id'])
             if not e:
                 continue
         if sym and e.get('symbol') != sym and not (e.get('option') and e['option']['underlying'].rstrip('0123456789') == sym):
             continue
         if kind and e['kind'] != kind and not (kind == 'option' and e['kind'].startswith('option')):
             continue
-        out.append({'id': r['id'], 'account': r['account'], 'import_id': r['import_id'], 'date': e['date'],
+        out.append({'id': r['id'], 'account': r['account'], 'account_id': r['account_id'], 'import_id': r['import_id'], 'date': e['date'],
                     'kind': e['kind'], 'sub': e.get('sub'), 'code': e.get('code'), 'symbol': e.get('symbol'),
                     'qty': e.get('qty'), 'price': e.get('price'), 'amount': e.get('amount'), 'desc': e.get('desc'),
-                    'option': e.get('option')})
-        if len(out) >= limit:
-            break
-    return {'rows': out, 'total': len(out)}
+                    'option': e.get('option'), 'missing_fx': e.get('missing_fx')})
+    out.sort(key=lambda r: r['date'], reverse=True)
+    return {'rows': out[:limit], 'total': len(out)}
 
 
 def symbol_detail(sym):
@@ -2167,31 +1939,60 @@ def snap_state():
 
 
 def setup_data():
-    return {'accounts': db.q('SELECT * FROM accounts ORDER BY sort, id'),
-            'imports': db.q('SELECT * FROM imports ORDER BY id DESC'),
+    statements = db.q('SELECT id, account_id, filename, broker, rows_total, rows_added, first_date, '
+                      'last_date, sha256, undone, created FROM imports ORDER BY id DESC')
+    for row in statements:
+        row['filename'] = imports.statement_name(row['filename'])
+    log = db.q('SELECT * FROM log ORDER BY id DESC LIMIT 50')
+    for row in log:
+        if row['what'] == 'import':
+            try:
+                detail = json.loads(row['detail'])
+                if isinstance(detail, dict) and isinstance(detail.get('file'), str):
+                    detail['file'] = imports.statement_name(detail['file'])
+                    row['detail'] = json.dumps(detail)
+            except (TypeError, ValueError):
+                row['detail'] = ''
+    return {'crypto_sources': imports.crypto_sources(db),
+            'accounts': db.q('SELECT * FROM accounts ORDER BY sort, id'),
+            'imports': statements,
             'opening': db.q('SELECT * FROM opening ORDER BY account_id, symbol'),
             'balances': db.q('SELECT * FROM balances ORDER BY account_id, d'),
             'manual': db.q('SELECT * FROM manual ORDER BY id'),
             'basis': db.q('SELECT * FROM basis ORDER BY account_id, symbol, d'),
             'maintenance': db.setting('maintenance', {}) or {},
+            'maintenance_by_account': db.setting('maintenance_by_account', {}) or {},
             'type_groups': analytics.type_groups(db),
-            'option_rules': {**options.DEFAULT_RULES, **(db.setting('option_rules', {}) or {})},
-            'log': db.q('SELECT * FROM log ORDER BY id DESC LIMIT 50')}
+            'option_rules': option_rules(),
+            'log': log}
 
 
 def _num(v, allow_none=True):
-    if v in (None, ''):
-        if allow_none:
-            return None
-        raise ValueError('number required')
-    return float(str(v).replace('$', '').replace(',', ''))
+    value = util.money(v)
+    if value is None and (not allow_none or v not in (None, '')):
+        raise ValueError('Number required.')
+    return value
 
 
 def _d(v):
     return date.fromisoformat(str(v)).isoformat()
 
 
+PROGRAM_LOCK = threading.RLock()
+
+
 def post_action(p, b):
+    # An update and a Customize request must not both pass the busy checks before either starts.
+    if p in ('/api/agent', '/api/update'):
+        with PROGRAM_LOCK:
+            return _post_action(p, b)
+    return _post_action(p, b)
+
+
+def _post_action(p, b):
+    if p == '/api/crypto-source':
+        imports.choose_crypto_source(db, int(b.get('crypto') or 0), int(b['source']) if b.get('source') else None)
+        return {'ok': True}
     if p == '/api/import/undo':
         n = imports.undo_import(db, int(b['id']))
         return {'removed': n}
@@ -2199,24 +2000,32 @@ def post_action(p, b):
         name = (b.get('name') or '').strip()[:60]
         if not name:
             raise ValueError('name required')
-        kind = b.get('kind') if b.get('kind') in ('taxable', 'roth', 'traditional', 'hsa', 'crypto', 'other') else 'taxable'
-        broker = (b.get('broker') or 'other').strip()[:30].lower()
+        current = db.one('SELECT * FROM accounts WHERE id=?', (int(b['id']),)) if b.get('id') else {}
+        if current is None:
+            raise ValueError('No such account.')
+        kind = (b.get('kind') or current.get('kind') or 'taxable').strip().lower().replace('401(k)', '401k')
+        if kind not in ('taxable', 'crypto', 'other', *util.SHELTERED) and kind != current.get('kind'):
+            raise ValueError('Unknown account type.')
+        broker = (b.get('broker') or current.get('broker') or 'other').strip()[:30].lower()
         if b.get('id'):
             db.x('UPDATE accounts SET name=?, broker=?, kind=?, margin=? WHERE id=?',
-                 (name, broker, kind, 1 if b.get('margin') else 0, int(b['id'])))
+                 (name, broker, kind, int(bool(b.get('margin', current['margin']))), int(b['id'])))
             return {'id': int(b['id'])}
-        i = db.x('INSERT INTO accounts(name, broker, kind, margin, sort) VALUES(?,?,?,?,?)',
-                 (name, broker, kind, 1 if b.get('margin') else 0, 10))
+        i = db.add_account(name, broker, kind, int(bool(b.get('margin'))), 10)
         db.log('account added', name)
         return {'id': i}
     if p == '/api/account/hide':
         aid = int(b['id'])
-        acct = db.one('SELECT name FROM accounts WHERE id=?', (aid,))
-        if not acct:
-            raise ValueError('no such account')
         hide = bool(b.get('hidden'))
-        db.x('UPDATE accounts SET hidden=? WHERE id=?', (1 if hide else 0, aid))
-        db.log('account turned off' if hide else 'account turned on', acct['name'])
+        with db.tx():
+            acct = db.one('SELECT name, hidden FROM accounts WHERE id=?', (aid,))
+            if not acct:
+                raise ValueError('no such account')
+            if bool(acct['hidden']) == hide:
+                return {'id': aid, 'hidden': hide}
+            db.x('UPDATE accounts SET hidden=? WHERE id=?', (int(hide), aid))
+            bitcoin.start_stack(db)
+            db.log('account turned off' if hide else 'account turned on', acct['name'])
         if not hide:
             STATE['held_seen'] = set()          # its holdings may have gone without new prices: read them all again
         # the 1D and 1W charts are built from the holdings: build them again. The Live chart's points held the old
@@ -2225,12 +2034,14 @@ def post_action(p, b):
         STATE['intra_at_1d'] = STATE['intra_at_5d'] = 0
         db.x('DELETE FROM live_points')
         STATE['doom'] = STATE['euphoria'] = None    # their "your portfolio" rows come from the model: built again on the next visit
+        STATE['bitcoin'] = STATE['bitcoin_lite'] = None
+        bump(edit=True)
+        if db.setting('bitcoin_on', False):
+            _attempt('stack', bitcoin_state, lite=True)
         return {'id': aid, 'hidden': hide}
     if p == '/api/account/delete':
         aid = int(b['id'])
-        if db.one('SELECT id FROM raw_rows WHERE account_id=? LIMIT 1', (aid,)):
-            raise ValueError('This account has imported rows. Undo its imports first.')
-        db.x('DELETE FROM accounts WHERE id=?', (aid,))
+        db.delete_account(aid)
         return {'ok': True}
     if p == '/api/balance':
         aid = int(b['account_id'])
@@ -2240,7 +2051,7 @@ def post_action(p, b):
             v = -abs(v)
             kind = 'cash'
         i = db.x('INSERT INTO balances(account_id, d, kind, value, note) VALUES(?,?,?,?,?)',
-                 (aid, _d(b.get('d') or date.today().isoformat()), kind, v, (b.get('note') or '')[:200]))
+                 (aid, _d(b.get('d') or market.today().isoformat()), kind, v, (b.get('note') or '')[:200]))
         db.log('balance confirmed', {'account': aid, 'kind': kind, 'value': v})
         return {'id': i}
     if p == '/api/balance/delete':
@@ -2248,20 +2059,25 @@ def post_action(p, b):
         return {'ok': True}
     if p == '/api/maintenance':
         aid = int(b['account_id'])
-        # the rates first, so a total entered with them calibrates only what is still without a rate
-        overrides = db.setting('maintenance', {}) or {}
-        for sym, pct in (b.get('overrides') or {}).items():
-            sym = sym.strip().upper()
-            if pct in (None, ''):
-                overrides.pop(sym, None)
-            else:
-                overrides[sym] = max(0.0, min(100.0, float(pct)))
-        db.set_setting('maintenance', overrides)
-        bump()
         known = _num(b.get('requirement'))
+        # the rates first, so a total entered with them calibrates only what is still without a rate
+        with db.tx():
+            if not db.one('SELECT id FROM accounts WHERE id=?', (aid,)):
+                raise ValueError('Pick an account.')
+            rates = db.setting('maintenance_by_account', {}) or {}
+            overrides = rates.setdefault(str(aid), {})
+            changes = b.get('rates', b.get('overrides')) or {}
+            for sym, pct in changes.items():
+                sym = sym.strip().upper()
+                if pct in (None, ''):
+                    overrides.pop(sym, None)
+                else:
+                    overrides[sym] = max(0.0, min(100.0, _num(pct, False)))
+            db.set_setting('maintenance_by_account', rates)
+        bump()
         if known:
             m = model(force=True)
-            mg = next((x for x in m['margin'] if x['account'] == db.one('SELECT name FROM accounts WHERE id=?', (aid,))['name']), None)
+            mg = next((x for x in m['margin'] if x['account_id'] == aid), None)
             acct = db.one('SELECT maint_scale FROM accounts WHERE id=?', (aid,))
             cur = acct['maint_scale'] or 1.0
             if mg and mg['requirement'] > 0:
@@ -2270,18 +2086,19 @@ def post_action(p, b):
                 free = mg['requirement'] - fixed
                 scale = max(0.2, min(4.0, cur * (known - fixed) / free)) if free > 0 and known > fixed else cur
                 db.x('UPDATE accounts SET maint_scale=?, maint_note=? WHERE id=?',
-                     (round(scale, 4), f"Holdings with the broker's own rate use it; the rest are scaled so {_mdy(date.today())} matches the ${known:,.0f} maintenance you entered.", aid))
+                     (round(scale, 4), f"Holdings with the broker's own rate use it; the rest are scaled so {_mdy(market.today())} matches the ${known:,.0f} maintenance you entered.", aid))
                 bump()
-        elif b.get('overrides'):
+        elif changes:
             # every holding has the broker's own rate now: nothing is left for an old calibration to stretch
             m = model(force=True)
-            name = db.one('SELECT name FROM accounts WHERE id=?', (aid,))['name']
-            mg = next((x for x in m['margin'] if x['account'] == name), None)
+            mg = next((x for x in m['margin'] if x['account_id'] == aid), None)
             if mg and not any(r['why'] not in ('short put held as cash', 'your rate', 'long option') for r in mg['rows']):
                 db.x("UPDATE accounts SET maint_scale=NULL, maint_note='' WHERE id=?", (aid,))
                 bump()
         return {'ok': True, 'rates': len(overrides)}
     if p == '/api/agent':
+        if update.busy() or STATE.get('restarting'):
+            raise ValueError('Wait for the update or restart to finish.')
         cfg = db.setting('agent', {}) or {}
         new = dict(cfg)
         if b.get('model') in agent.MODELS:
@@ -2328,50 +2145,43 @@ def post_action(p, b):
             except Exception as e:
                 log('doom summary:', e)
         return moves.save(db, model(), STATE.get('doom') or {}, quotes_now(), b)
-    if p == '/api/dip/watch':
+    if p == '/api/watch':
         sym = (b.get('symbol') or '').strip().upper()
         if not sym or len(sym) > 12 or not all(ch.isalnum() or ch in '.-' for ch in sym):
             raise ValueError('symbol')
-        w = doom_watch()
+        w = watch_list()
         if b.get('remove'):
             w = [x for x in w if x != sym]
         elif sym not in w:
             w.append(sym)
         db.set_setting('doom_watch', w)
-        STATE['dip'] = None
+        STATE['stocks'] = None
         if not b.get('remove'):
             def fetch():
                 try:
-                    first = (date.today() - timedelta(days=4 * 366)).isoformat()
+                    first = (market.today() - timedelta(days=4 * 366)).isoformat()
                     sync.history(db, [sym], first, log=log)
                     sync.quotes(db, [sym])
                     STATE['quote_v'] += 1
-                    dip.refresh(db, sync.YH, [(sym, 'stock')], log=log)
+                    stock.refresh(db, sync.YH, sym, log=log, news=False)
                 except Exception as e:
-                    log('dip watch', sym, e)
-                STATE['dip'] = None
+                    log('watch', sym, e)
+                STATE['stocks'] = None
             threading.Thread(target=fetch, daemon=True).start()
         return {'watch': w}
-    if p == '/api/congress/follow':
-        pid = str(b.get('id') or '')
-        if not pid or len(pid) > 12 or not pid.isalnum():
-            raise ValueError('member')
-        f = [x for x in congress.followed(db) if x != pid] + ([pid] if b.get('follow') else [])
-        db.set_setting('congress_follow', f)
-        STATE['stocks'] = STATE['dip'] = None
-        return {'follow': f}
     if p == '/api/margin-rate':
-        acct = db.one('SELECT broker FROM accounts WHERE id=?', (int(b['account_id']),))
-        if not acct:
+        aid = int(b['account_id'])
+        if not db.one('SELECT 1 FROM accounts WHERE id=?', (aid,)):
             raise ValueError('pick an account')
         rates = db.setting('margin_rates', {}) or {}
+        key = f'account:{aid}'
         if b.get('rate') in (None, ''):
-            rates.pop(acct['broker'], None)               # back to the rate the interest charges imply
+            rates[key] = 'cleared'                       # ignore even a legacy broker schedule
         else:
-            rate = float(b['rate']) / 100
+            rate = _num(b['rate'], False) / 100
             if not 0 < rate < 0.3:
                 raise ValueError('Enter the rate as a percent a year, for example 6.25.')
-            rates[acct['broker']] = {'tiers': [[0, rate]], 'free': max(float(b.get('free') or 0), 0), 'note': 'the rate you entered'}
+            rates[key] = {'tiers': [[0, rate]], 'free': max(_num(b.get('free') or 0, False), 0), 'note': 'the rate you entered'}
         db.set_setting('margin_rates', rates)
         return {'ok': True}
     if p == '/api/margin-nudge':
@@ -2381,8 +2191,7 @@ def post_action(p, b):
         if target is None:
             raise ValueError('buffer')
         m = model(force=True)
-        name = db.one('SELECT name FROM accounts WHERE id=?', (aid,))['name']
-        mg = next((x for x in m['margin'] if x['account'] == name), None)
+        mg = next((x for x in m['margin'] if x['account_id'] == aid), None)
         if not mg:
             raise ValueError('not a margin account')
         cur = db.one('SELECT maint_scale FROM accounts WHERE id=?', (aid,))['maint_scale'] or 1.0
@@ -2392,7 +2201,7 @@ def post_action(p, b):
             raise ValueError('That buffer cannot be reached by changing the estimated rates; check the loan first.')
         scale = max(0.2, min(4.0, cur * want / free))
         db.x('UPDATE accounts SET maint_scale=?, maint_note=? WHERE id=?',
-             (round(scale, 4), f"Holdings with the broker's own rate use it; the rest are calibrated so the estimate matched the ${target:,.0f} buffer the broker showed on {_mdy(date.today())}.", aid))
+             (round(scale, 4), f"Holdings with the broker's own rate use it; the rest are calibrated so the estimate matched the ${target:,.0f} buffer the broker showed on {_mdy(market.today())}.", aid))
         db.log('margin estimate nudged', {'account': aid, 'buffer': target, 'estimate_before': mg['excess'], 'old_scale': cur, 'new_scale': scale})
         bump()
         return {'ok': True, 'before': mg['excess'], 'scale': scale}
@@ -2407,7 +2216,7 @@ def post_action(p, b):
                  (sym, qty, _num(b.get('cost')), (b.get('note') or '')[:200], int(b['id'])))
             return {'id': int(b['id'])}
         first = db.one('SELECT MIN(activity_date) AS d FROM raw_rows WHERE account_id=?', (aid,))['d']
-        as_of = (date.fromisoformat(first) - timedelta(days=1)).isoformat() if first else date.today().isoformat()
+        as_of = (date.fromisoformat(first) - timedelta(days=1)).isoformat() if first else market.today().isoformat()
         i = db.x('INSERT INTO opening(account_id, symbol, qty, cost, as_of, note) VALUES(?,?,?,?,?,?)',
                  (aid, sym, qty, _num(b.get('cost')), as_of, (b.get('note') or 'added by hand')[:200]))
         return {'id': i}
@@ -2419,6 +2228,11 @@ def post_action(p, b):
              (int(b['account_id']), b['symbol'].upper(), _d(b['d']), _num(b['cost'], False)))
         return {'ok': True}
     if p == '/api/manual':
+        if b.get('id'):
+            old = db.one('SELECT * FROM manual WHERE id=?', (int(b['id']),))
+            if not old:
+                raise ValueError('No such asset.')
+            b = {**old, **b}
         label = (b.get('label') or '').strip()[:60]
         if not label:
             raise ValueError('label required')
@@ -2455,19 +2269,14 @@ def post_action(p, b):
                          only=int(b['id']) if b.get('id') else None, log=log)
         return {'sent': n}
     if p == '/api/alerts':
-        cur = {**ALERT_DEFAULTS, **(db.setting('alerts', {}) or {})}
-        for k in ('monday_menu', 'margin', 'called_away', 'weekly', 'news', 'bands', 'roll', 'computer', 'btc_calls', 'calls_today', 'open_orders'):
+        cur = alert_settings()
+        for k in ('monday_menu', 'margin', 'weekly', 'news', 'computer', 'btc_calls'):
             if k in b:
                 cur[k] = bool(b[k])
         for k in ('margin_threshold', 'big_move_pct'):
             if k in b and b[k] not in (None, ''):
-                cur[k] = float(b[k])
-        if b.get('open_orders_hour') not in (None, ''):
-            h = float(b['open_orders_hour'])
-            if not (18 <= h < 24 or 0 <= h <= 9):
-                raise ValueError('Pick a time from 6 PM to 9 AM (Eastern).')
-            cur['open_orders_hour'] = h
-        db.set_setting('alerts', cur)
+                cur[k] = _num(b[k], False)
+        db.set_setting('alerts', {**(db.setting('alerts', {}) or {}), **cur})
         return cur
     if p == '/api/first-run':
         act = b.get('action')
@@ -2481,8 +2290,6 @@ def post_action(p, b):
             db.set_setting('first_run', {**cur, 'agent_step': str(b.get('value') or 'skipped')[:20]})
             return {'ok': True}
         raise ValueError('unknown action')
-    if p == '/api/open':
-        return open_link(b.get('url'))
     if p == '/api/quit':
         if not DESKTOP:
             raise ValueError('Only the desktop program quits this way.')
@@ -2503,12 +2310,14 @@ def post_action(p, b):
         act = b.get('action')
         if act == 'check':
             update.check(cfg, force=True)
+        elif act == 'code':                               # the Upgrade page: check a Premium code and keep it
+            update.unlock(b.get('code'))
         elif act == 'apply':
             if STATE.get('restarting'):
                 raise ValueError('Basis is restarting. Try again in a moment.')
             if agent._run['busy']:
                 raise ValueError('Claude is working in the Customize chat. Wait for it to finish, then update.')
-            return update.apply(agent.snapshot, restart)
+            return update.apply(agent.snapshot, restart, switch=b.get('to') or None)
         elif act == 'dismiss':
             update.dismiss()
         elif act == 'popup':                              # the pop-up for this version was closed: not again for it
@@ -2528,7 +2337,8 @@ def post_action(p, b):
         return snaptrade.public_state()
     if p == '/api/snaptrade/connect':
         try:
-            return {'url': snaptrade.Client().login_url(broker=(b.get('broker') or None))}
+            url = snaptrade.Client().login_url(broker=(b.get('broker') or None))
+            return open_link(url, local=False)
         except snaptrade.SnapError as e:
             raise ValueError(str(e))
     if p == '/api/snaptrade/sync':
@@ -2537,16 +2347,16 @@ def post_action(p, b):
         except snaptrade.SnapError as e:
             raise ValueError(str(e))
         STATE['snap_at'] = time.time()
+        done = set(db.setting('snap_reconciled', None) or [])
         if not JOB['running']:
             after_sync(res)
-        done = set(db.setting('snap_reconciled', None) or [])
-        if any(r['snap_id'] not in done for r in db.q('SELECT snap_id FROM snap_accounts WHERE account_id IS NOT NULL')):
-            first_sync()                                  # a brokerage linked just now: fetch its history and match its counts
-            res['first_sync'] = True
+            if res.get('loading') or any(sid not in done for sid in res.get('completed', ())):
+                first_sync()
+                res['first_sync'] = True
         return res
     if p == '/api/snaptrade/map':
-        db.x('UPDATE snap_accounts SET account_id=? WHERE snap_id=?', (int(b['account_id']), b['snap_id']))
-        return {'ok': True}
+        message = snaptrade.remap(db, b['snap_id'], int(b['account_id']))
+        return {'ok': True, 'message': message}
     if p == '/api/snaptrade/disconnect':
         try:
             snaptrade.Client().delete_connection(b['authorization_id'])
@@ -2559,16 +2369,20 @@ def post_action(p, b):
         if state['suspicious']:
             raise ValueError('The broker list looks incomplete; sync again before matching.')
         rows = state['diffs']
-        n = 0
-        for r in rows:
-            if b.get('symbol') and r['symbol'] != b['symbol']:
-                continue
-            reconcile.apply(db, r['account_id'], r, 'SnapTrade')
-            n += 1
-        return {'changed': n}
+        if 'symbol' in b or 'account_id' in b:
+            sym = (b.get('symbol') or '').strip().upper()
+            if not sym or not b.get('account_id'):
+                raise ValueError('Match needs both an account and a symbol.')
+            rows = [r for r in rows if r['account_id'] == int(b['account_id']) and r['symbol'] == sym]
+        with db.tx():
+            for r in rows:
+                reconcile.apply(db, r['account_id'], r, 'SnapTrade')
+        return {'changed': len(rows)}
     if p == '/api/reconcile':
         aid = int(b['account_id'])
         acct = db.one('SELECT name FROM accounts WHERE id=?', (aid,))
+        if not acct:
+            raise ValueError('No such account.')
         sym = (b.get('symbol') or '').strip().upper()
         theirs = _num(b.get('qty'), False)
         hidden = (db.one('SELECT hidden FROM accounts WHERE id=?', (aid,)) or {}).get('hidden')
@@ -2585,20 +2399,15 @@ def post_action(p, b):
         cur = db.setting('option_rules', {}) or {}
         for k in ('target_low', 'target_high'):
             if k in b:
-                cur[k] = float(b[k])
+                cur[k] = _num(b[k], False)
         if 'watch' in b:
             cur['watch'] = [s.strip().upper() for s in b['watch'] if s.strip()][:60]
         if 'macro_dates' in b:
             cur['macro_dates'] = sorted({_d(x) for x in b['macro_dates'] if x})
         if 'symbols' in b:
-            cur['symbols'] = {k.upper(): v for k, v in b['symbols'].items()}
-        if 'weekly_goal' in b:                             # none (or 0): what the margin loan costs a week
-            v = float(b['weekly_goal'] or 0)
-            if v < 0 or v > 1e7:
-                raise ValueError('Pick a weekly goal from $0 up.')
-            cur['weekly_goal'] = round(v, 2) or None
+            cur['symbols'] = save_symbol_rules(cur.get('symbols'), b['symbols'])
         db.set_setting('option_rules', cur)
-        bump() if 'weekly_goal' in b else STATE.update(menu=None)
+        bump()
         return {'ok': True}
     if p == '/api/estimates':
         on = bool(b.get('on'))
@@ -2610,27 +2419,6 @@ def post_action(p, b):
             log('estimate:', e)
         STATE['quote_v'] += 1
         return {'on': on}
-    if p == '/api/buyback':
-        m = model(stale_ok=True)
-        act, sym = b.get('action'), (b.get('symbol') or '').upper()
-        if act == 'answer':
-            plan = buyback.answer(db, m, b.get('key'), bool(b.get('yes')), m['today'], b.get('mode'), b.get('max'))
-            db.log(f"call-away {b.get('key')}: " + ('wants the shares back' if b.get('yes') else 'let them go'))
-        elif act == 'mode':
-            plan = buyback.set_mode(db, sym, b.get('mode'), b.get('max'))
-        elif act == 'stop':
-            plan = None
-            buyback.stop(db, m, sym)
-            db.log(f'stopped getting {sym} shares back')
-        elif act == 'keep':
-            plan = None
-            keep = b.get('keep')
-            buyback.keep_answer(db, str(b.get('key') or ''), None if keep is None else bool(keep))
-            db.log(f"call in the money {b.get('key')}: " + ('keep the shares' if keep else 'let them go' if keep is not None else 'asked again'))
-        else:
-            raise ValueError('unknown action')
-        STATE['menu'], STATE['menu_v'] = None, STATE.get('menu_v', 0) + 1
-        return {'ok': True, 'plan': plan}
     if p == '/api/tax':
         tax.save(db, b)
         return {'ok': True}
@@ -2661,7 +2449,7 @@ def post_action(p, b):
             db.set_setting('margin_on', bool(on))
         else:
             db.x("DELETE FROM settings WHERE key='margin_on'")     # back to reading it from the accounts
-        STATE['sell_ctx'] = STATE['dip'] = STATE['doom'] = STATE['euphoria'] = STATE['menu'] = STATE['advice'] = None   # pages built with or without margin
+        STATE['doom'] = STATE['euphoria'] = STATE['menu'] = STATE['advice'] = None   # pages built with or without margin
         bump()
         m = model(force=True)
         db.log('margin ' + ('on' if m['margin_on'] else 'off'), {'how': m['margin_how']})
@@ -2669,7 +2457,7 @@ def post_action(p, b):
     if p == '/api/account/margin':
         db.x('UPDATE accounts SET margin=? WHERE id=?', (1 if b.get('margin') else 0, int(b['id'])))
         db.log('account margin', {'id': int(b['id']), 'margin': bool(b.get('margin'))})
-        STATE['sell_ctx'] = STATE['dip'] = STATE['doom'] = STATE['euphoria'] = STATE['menu'] = STATE['advice'] = None
+        STATE['doom'] = STATE['euphoria'] = STATE['menu'] = STATE['advice'] = None
         bump()
         return {'ok': True}
     if p == '/api/country':
@@ -2678,19 +2466,10 @@ def post_action(p, b):
             db.set_setting('country', c)
         else:
             db.x("DELETE FROM settings WHERE key='country'")       # back to reading it from the accounts
-        STATE['sell_ctx'] = None
         bump()
         found = region.country(db)
         db.log('country set', {'country': found[0], 'how': found[1]})
         return {'country': found[0], 'how': found[1]}
-    if p == '/api/crystal-on':
-        on = bool(b.get('on'))
-        db.set_setting('crystal_on', on)
-        db.log('Crystal Ball turned ' + ('on' if on else 'off'))
-        bump()
-        if on and not os.environ.get('BASIS_TEST'):
-            start_crystal_refresh()
-        return {'on': on}
     if p == '/api/bitcoin-on':
         on = bool(b.get('on'))
         db.set_setting('bitcoin_on', on)
@@ -2698,38 +2477,50 @@ def post_action(p, b):
         STATE['bitcoin'] = STATE['bitcoin_lite'] = None
         bump()
         return {'on': on}
-    if p == '/api/congress-on':
-        on = bool(b.get('on'))
-        db.set_setting('congress_on', on)
-        db.log('Congress trades turned ' + ('on' if on else 'off'))
-        STATE['stocks'] = STATE['dip'] = None
-        STATE['congress_at'] = 0                      # on again: catch up with the trades reported meanwhile
-        bump()
-        return {'on': on}
+    if p == '/api/finder/prefs':
+        keep = {k: b[k] for k in ('cats', 'lens', 'mode', 'own', 'cols', 'earn') if k in b}
+        for k in ('cats', 'cols'):
+            if k in keep:
+                keep[k] = [str(c)[:40] for c in (keep[k] or []) if c][:40] if isinstance(keep[k], list) else None
+        if 'earn' in keep:
+            try:
+                keep['earn'] = max(0, min(90, int(keep['earn'] or 0)))
+            except (TypeError, ValueError):
+                keep.pop('earn')
+        db.set_setting('finder_prefs', {**(db.setting('finder_prefs', {}) or {}), **keep})
+        return {'ok': True}
+    if p == '/api/finder/mine':
+        mine = finder.clean_mine(b)
+        db.set_setting('finder_mine', mine)
+        return mine
+    if p == '/api/finder/refresh':
+        start_finder_refresh(force=True)
+        return {'running': bool(STATE.get('finder_running'))}
     if p == '/api/menu-pages':
         hide = [x for x in b.get('hidden') or [] if x in MENU_PAGES]
-        db.set_setting('menu_hidden', hide)
+        older = [x for x in db.setting('menu_hidden', []) or [] if x not in MENU_PAGES]
+        db.set_setting('menu_hidden', older + hide)
         bump()
         return {'hidden': hide}
-    if p == '/api/trades-options':
-        on = bool(b.get('on'))
-        db.set_setting('trades_options', on)
-        db.log('trading options turned ' + ('on' if on else 'off'))
-        STATE['trades'] = None
-        bump()
-        if on:
-            band_test()
-        return {'on': on}
     raise ValueError('unknown action')
 
 
 def main():
+    if DESKTOP and os.path.isfile(paths.MANIFEST):
+        release.check_dashboard(HERE)
+    try:
+        imports.uploads.migrate()
+    except (OSError, sqlite3.Error, ValueError) as e:
+        log('Could not move all statements. Original files were kept. Retry before reinstalling:', e)
+        STATE['errors'].append('Some old statements could not be moved. Check the old uploads folder before reinstalling.')
     if not DESKTOP:
         reconcile_new()                                   # only marks what an older copy already had as done
     threading.Thread(target=worker, daemon=True).start()
-    if DESKTOP:
-        threading.Thread(target=phone_start, daemon=True).start()
+    threading.Thread(target=phone_start, daemon=True).start()
     threading.Thread(target=clock_watch, daemon=True).start()
+    t = threading.Timer(90, start_finder_refresh)          # the Stock Finder's data, once it has been used
+    t.daemon = True
+    t.start()
     if SERVICE:
         import signal
         signal.signal(signal.SIGTERM, lambda *a: service_stop())

@@ -3,6 +3,7 @@ import json
 import os
 import sqlite3
 import threading
+from datetime import datetime
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS accounts(
@@ -57,6 +58,9 @@ CREATE TABLE IF NOT EXISTS log(id INTEGER PRIMARY KEY, at TEXT DEFAULT CURRENT_T
 """
 
 
+ACCOUNT_TABLES = ('imports', 'raw_rows', 'opening', 'basis', 'balances', 'snap_accounts', 'adjustments', 'snap_snapshots')
+
+
 class DB:
     def __init__(self, path):
         os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -75,8 +79,52 @@ class DB:
                 self.c.execute(f'ALTER TABLE accounts ADD COLUMN {col} {decl}')
         if 'currency' not in {r[1] for r in self.c.execute('PRAGMA table_info(symbols)')}:
             self.c.execute('ALTER TABLE symbols ADD COLUMN currency TEXT')     # what Yahoo quotes it in; prices are kept in US dollars
+        if 'whole_at' not in {r[1] for r in self.c.execute('PRAGMA table_info(symbols)')}:
+            self.c.execute('ALTER TABLE symbols ADD COLUMN whole_at TEXT')     # when its whole price history was last read in one go
+        # Keep the old setting for rollback. Even an empty map marks migration complete.
+        with self.tx():
+            if self.setting('maintenance_by_account') is None:
+                rates = self.setting('maintenance', {}) or {}
+                self.set_setting('maintenance_by_account', {
+                    str(r['id']): rates for r in self.q('SELECT id FROM accounts WHERE margin=1')})
+            if self.setting('snap_setup'):
+                from . import reconcile
+                reconcile.migrate_setup(self, self.setting('snap_setup'))
         if new:
             os.chmod(path, 0o600)
+
+    def add_account(self, name, broker, kind, margin, sort):
+        # Old versions could leave balances and other records behind after a deletion.
+        # Reserve those numbers too, including the highest previously issued number.
+        with self.tx():
+            last = max(self.setting('last_account_id', 0),
+                       self.one('SELECT MAX(id) AS i FROM accounts')['i'] or 0)
+            for table in ACCOUNT_TABLES:
+                last = max(last, self.one(f'SELECT MAX(account_id) AS i FROM {table}')['i'] or 0)
+            self.set_setting('last_account_id', last + 1)
+            return self.x('INSERT INTO accounts(id,name,broker,kind,margin,sort) VALUES(?,?,?,?,?,?)',
+                          (last + 1, name, broker, kind, margin, sort))
+
+    def has_records(self, a):
+        """Only an unused account can be reused automatically or deleted."""
+        aid = a['id']
+        return (any(self.one(f'SELECT 1 FROM {table} WHERE account_id=? LIMIT 1', (aid,)) for table in ACCOUNT_TABLES)
+                    or a.get('cash_known') is not None or a.get('maint_scale') is not None
+                    or self.setting('maintenance_by_account', {}).get(str(aid))
+                    or isinstance((self.setting('margin_rates') or {}).get(f'account:{aid}'), dict)
+                    or str(aid) in (self.setting('snap_setup') or {})
+                    or any(aid in (m.get('from'), m.get('to')) for m in
+                           (json.loads(r['data'] or '{}') for r in self.q("SELECT data FROM moves WHERE kind='transfer'"))))
+
+    def delete_account(self, aid):
+        with self.tx():
+            a = self.one('SELECT * FROM accounts WHERE id=?', (aid,))
+            if not a:
+                raise ValueError('No such account.')
+            if self.has_records(a):
+                raise ValueError('This account has records. Turn it off to keep its history.')
+            self.set_setting('last_account_id', max(aid, self.setting('last_account_id', 0)))
+            self.x('DELETE FROM accounts WHERE id=?', (aid,))
 
     def q(self, sql, args=()):
         with self.lock:
@@ -132,11 +180,33 @@ class _Tx:
 
     def __enter__(self):
         self.db.lock.acquire()
-        self.db.c.execute('BEGIN')
-        return self.db.c
+        try:
+            self.db.c.execute('BEGIN IMMEDIATE')
+            return self.db.c
+        except BaseException:
+            self.db.lock.release()
+            raise
 
     def __exit__(self, et, ev, tb):
         try:
-            self.db.c.execute('ROLLBACK' if et else 'COMMIT')
+            if et:
+                self.db.c.rollback()
+            else:
+                try:
+                    self.db.c.commit()
+                except BaseException:
+                    self.db.c.rollback()
+                    raise
         finally:
             self.db.lock.release()
+
+
+# ---- what Yahoo and the SEC gave for a stock, kept by kind (the fundamentals table) ------------------------------------
+def _cached(db, sym, kind):
+    r = db.one('SELECT data, at FROM fundamentals WHERE symbol=? AND kind=?', (sym, kind))
+    return (json.loads(r['data']) if r['data'] else None, r['at']) if r else (None, None)
+
+
+def _put(db, sym, kind, data):
+    db.x('INSERT OR REPLACE INTO fundamentals(symbol, kind, data, at) VALUES(?,?,?,?)',
+         (sym, kind, json.dumps(data) if data is not None else None, datetime.now().isoformat(timespec='seconds')))

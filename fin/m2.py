@@ -89,8 +89,10 @@ class M2:
         n = len(self.values)
         cagr = lambda years: (self.values[-1] / self.values[-1 - 12 * years]) ** (1 / years) - 1 if n > 12 * years else None
         three = (self.values[-1] / self.values[-4]) ** 4 - 1 if n > 4 else None
-        return {'month': self.months[-1], 'value': self.values[-1] * 1e9, 'yoy': self.yoy, 'three_month': three,
+        through = date.fromordinal(self.t[-1])               # the last month's anchor: an estimate from the day after
+        return {'hypothetical': True, 'published_through': self.months[-1], 'estimated_from': date.fromordinal(self.t[-1] + 1).isoformat(),
+                'month': self.months[-1], 'value': self.values[-1] * 1e9, 'yoy': self.yoy, 'three_month': three,
                 'cagr5': cagr(5), 'cagr10': cagr(10), 'cagr20': cagr(20),
                 'history': {'months': self.months[-121:], 'values': self.values[-121:]},
-                'note': f'M2 (seasonally adjusted) from the Federal Reserve\'s H.6 release, through {self.months[-1]}. '
-                        f'Days since then are estimated at the last 12 months\' pace ({self.yoy * 100:.2f}% a year).'}
+                'note': f"Hypothetical M2 fund. Published through {through:%B %Y}. Later values estimated at the previous year's growth rate. "
+                        'Historical figures include revisions.'}

@@ -4,6 +4,7 @@ Nasdaq's public dividend API (declared payments with pay dates). No keys.
 Yahoo answers 429 to long browser user agents coming from a non-browser client, so the plain 'Mozilla/5.0' agent is
 used on purpose. Quotes and quoteSummary need a cookie + crumb, fetched once and refreshed on 401.
 """
+import functools
 import http.cookiejar
 import json
 import threading
@@ -14,8 +15,20 @@ import urllib.request
 from datetime import date, datetime, timedelta, timezone
 
 UA = {'User-Agent': 'Mozilla/5.0'}
+SAME_SPLIT = 10          # days within which the same ratio again is one split, dated twice
 NASDAQ = {'User-Agent': 'Mozilla/5.0', 'Accept': 'application/json, text/plain, */*',
           'Origin': 'https://www.nasdaq.com', 'Referer': 'https://www.nasdaq.com/'}
+
+
+def once(splits):
+    """Each split one time: Yahoo can list the same one on two days, the day it was dated for first and the day the stock
+    traded at the new price. The later day is the right one."""
+    out = []
+    for d, ratio in splits:
+        out = [x for x in out if not (abs(x[1] - ratio) < 1e-9 and
+                                      (date.fromisoformat(d) - date.fromisoformat(x[0])).days <= SAME_SPLIT)]
+        out.append((d, ratio))
+    return out
 
 
 class Yahoo:
@@ -74,7 +87,7 @@ class Yahoo:
                     'preMarketPrice', 'preMarketChangePercent', 'preMarketTime', 'postMarketPrice', 'postMarketChangePercent',
                     'postMarketTime',
                     'trailingAnnualDividendRate', 'dividendRate', 'dividendYield', 'exDividendDate', 'dividendDate',
-                    'fiftyTwoWeekHigh', 'fiftyTwoWeekLow', 'regularMarketDayHigh', 'marketCap', 'bid', 'ask', 'currency',
+                    'fiftyTwoWeekHigh', 'fiftyTwoWeekLow', 'regularMarketDayHigh', 'regularMarketOpen', 'marketCap', 'bid', 'ask', 'currency',
                     'exchangeDataDelayedBy', 'quoteSourceName', 'earningsTimestamp')}
         return out
 
@@ -107,9 +120,9 @@ class Yahoo:
             else:
                 bars.append((d, c, a))
         ev = res.get('events') or {}
-        splits = sorted((datetime.fromtimestamp(int(k) + tz, timezone.utc).date().isoformat(),
-                         (v.get('numerator') or 1) / (v.get('denominator') or 1))
-                        for k, v in (ev.get('splits') or {}).items())
+        splits = once(sorted((datetime.fromtimestamp(int(k) + tz, timezone.utc).date().isoformat(),
+                              (v.get('numerator') or 1) / (v.get('denominator') or 1))
+                             for k, v in (ev.get('splits') or {}).items()))
         divs = sorted((datetime.fromtimestamp(int(k) + tz, timezone.utc).date().isoformat(), v.get('amount') or 0)
                       for k, v in (ev.get('dividends') or {}).items())
         return {'bars': bars, 'splits': splits, 'divs': divs, 'type': meta.get('instrumentType'),
@@ -184,7 +197,8 @@ class Yahoo:
 
 
 def nasdaq_dividends(symbol, etf=False):
-    """Declared and past cash dividends with pay dates: [{'ex', 'pay', 'record', 'declared', 'amount'}]."""
+    """Declared and past cash dividends with pay dates: [{'ex', 'pay', 'record', 'declared', 'amount'}]. None when Nasdaq
+    does not answer at all (it leaves some networks waiting instead of refusing them)."""
     sym = symbol.replace('-', '.')
     out = []
     for ac in (['etf', 'stocks'] if etf else ['stocks', 'etf']):
@@ -192,6 +206,10 @@ def nasdaq_dividends(symbol, etf=False):
         try:
             r = urllib.request.urlopen(urllib.request.Request(url, headers=NASDAQ), timeout=20)
             data = (json.loads(r.read()) or {}).get('data') or {}
+        except urllib.error.HTTPError:
+            continue
+        except OSError:                                       # a timeout or no connection: the other list hangs too
+            return None
         except Exception:
             continue
         rows = ((data.get('dividends') or {}).get('rows')) or []
@@ -218,8 +236,16 @@ def _mdy(s):
 
 # ---- US market clock -----------------------------------------------------------------------------------------------
 def eastern_now():
-    """Current New York time without zoneinfo data files: DST second Sunday of March to first Sunday of November."""
-    utc = datetime.now(timezone.utc)
+    return eastern(time.time())
+
+
+def today():
+    return eastern_now().date()
+
+
+def eastern(ts):
+    """New York wall time at a Unix timestamp, including on systems without zone data."""
+    utc = datetime.fromtimestamp(ts, timezone.utc)
     y = utc.year
     mar = date(y, 3, 8 + (6 - date(y, 3, 8).weekday()) % 7)
     nov = date(y, 11, 1 + (6 - date(y, 11, 1).weekday()) % 7)
@@ -229,23 +255,52 @@ def eastern_now():
     return (utc + timedelta(hours=off)).replace(tzinfo=None)
 
 
-def session_now():
-    """'regular', 'pre', 'post' or 'closed' by the clock (holidays come from Yahoo's marketState when known)."""
-    n = eastern_now()
-    if n.weekday() >= 5:
+def close_minute(d):
+    """Minutes after midnight Eastern. A holiday takes precedence over a short day."""
+    day = date(d.year, d.month, d.day)
+    early = ((day.month, day.day) in ((7, 3), (12, 24)) or
+             day.month == 11 and day.weekday() == 4 and 23 <= day.day <= 29)
+    return 780 if early and trading_day(day) else 960
+
+
+def close_time(d, before=0):
+    """The Eastern wall-clock time d's session ends, or that many minutes before it."""
+    m = close_minute(d) - before
+    return datetime(d.year, d.month, d.day, m // 60, m % 60)
+
+
+def trading_day(d):
+    return d.weekday() < 5 and date(d.year, d.month, d.day) not in _holidays(d.year)
+
+
+def week_end(d):
+    """The last trading session of d's week (Monday to Sunday): Friday, or the day before when Friday is a holiday."""
+    f = d + timedelta(days=4 - d.weekday())
+    while not trading_day(f):
+        f -= timedelta(days=1)
+    return f
+
+
+def session_at(t):
+    """'regular', 'pre', 'post' or 'closed' for an Eastern wall-clock time."""
+    if not trading_day(t):
         return 'closed'
-    m = n.hour * 60 + n.minute
-    if 570 <= m < 960:
-        return 'regular'
-    if 240 <= m < 570:
-        return 'pre'
-    if 960 <= m < 1200:
-        return 'post'
-    return 'closed'
+    m, end = t.hour * 60 + t.minute, close_minute(t)
+    return 'regular' if 570 <= m < end else 'pre' if 240 <= m < 570 else 'post' if end <= m < end + 240 else 'closed'
+
+
+def session_now():
+    """'regular', 'pre', 'post' or 'closed' by the exchange calendar."""
+    return session_at(eastern_now())
+
+
+@functools.lru_cache(maxsize=16)
+def _holidays(year):
+    return frozenset(market_holidays(year))
 
 
 def market_holidays(year):
-    """Days the New York Stock Exchange is closed in a year (the regular ones; one-off closures are not known here)."""
+    """Days the New York Stock Exchange is closed in a year."""
     from datetime import date as _date, timedelta as _td
 
     def nth(month, weekday, n):                      # the n-th given weekday of a month (n=-1: the last)
@@ -270,6 +325,11 @@ def market_holidays(year):
            nth(11, 3, 4), observed(_date(year, 12, 25))}
     if _date(year, 1, 1).weekday() != 5:             # a Saturday New Year's Day is not made up on the Friday before
         out.add(observed(_date(year, 1, 1)))
+    # Exceptional closures in the modern price history.
+    for day in ('2001-09-11', '2001-09-12', '2001-09-13', '2001-09-14', '2004-06-11',
+                '2007-01-02', '2012-10-29', '2012-10-30', '2018-12-05', '2025-01-09'):
+        if day.startswith(str(year)):
+            out.add(_date.fromisoformat(day))
     if year >= 2022:
         out.add(observed(_date(year, 6, 19)))
     return out

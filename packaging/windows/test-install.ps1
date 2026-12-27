@@ -36,15 +36,18 @@ Check (-not (Test-Path "$app\app\data")) 'no data is written into the program fo
 
 # close the window the hard way, then say what a closing page says
 $win | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
-try { Invoke-WebRequest "http://127.0.0.1:$port/api/bye" -UseBasicParsing -TimeoutSec 3 | Out-Null } catch {}
+Invoke-WebRequest "http://127.0.0.1:$port/api/bye" -Headers @{'X-Requested-With'='finance'} -UseBasicParsing -TimeoutSec 3 -ErrorAction Stop | Out-Null
 $gone = $false
-for ($i = 0; $i -lt 60 -and -not $gone; $i++) { Start-Sleep 1; $gone = $p.HasExited }
+for ($i = 0; $i -lt 330 -and -not $gone; $i++) { Start-Sleep 1; $gone = $p.HasExited }
 Check $gone 'closing the window stops the program'
 Check (-not (Status)) 'nothing is left listening'
 Get-Content "$env:LOCALAPPDATA\Basis\logs\basis.log" -ErrorAction SilentlyContinue | Select-Object -Last 12
 
+$extra = "$app\app\user-note.txt"
+Set-Content -Path $extra -Value 'keep'
 & "$app\unins000.exe" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART | Out-Null
 Start-Sleep 6
 Check (-not (Test-Path "$app\app\basis.pyw")) 'uninstall removes the program'
 Check (Test-Path "$env:LOCALAPPDATA\Basis\data") 'uninstall leaves your data'
+Check (Test-Path $extra) 'uninstall leaves files the owner added'
 if ($fails) { throw "$fails checks failed" } else { 'all passed' }

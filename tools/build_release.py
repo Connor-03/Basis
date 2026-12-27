@@ -15,26 +15,65 @@ import io
 import json
 import os
 import shutil
+import subprocess
+from pathlib import Path
 import sys
 import tarfile
 import urllib.request
 import zipfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+from fin import release
+
 DIST = os.path.join(ROOT, 'dist')
 TOP = ['server.py', 'basis.pyw', 'VERSION', 'README.md', 'LICENSE', 'CHANGELOG.md']
-FOLDERS = {'fin': ('.py',), 'agent': ('.md',), 'docs': ('.md',),
+NOTES = ['AGENTS.md', 'CLAUDE.md']                   # shipped when a version has them
+FOLDERS = {'fin': ('.py', '.json'), 'agent': ('.md',), 'docs': ('.md',),
            'web': ('.js', '.css', '.html', '.svg', '.png', '.ico', '.webmanifest', '.woff2', '.txt')}
 
 
-def files():
-    out = [f for f in TOP if os.path.isfile(os.path.join(ROOT, f))]
-    for folder, exts in FOLDERS.items():
-        for base, dirs, names in os.walk(os.path.join(ROOT, folder)):
-            dirs[:] = sorted(d for d in dirs if d != '__pycache__' and d != 'img')
-            for n in sorted(names):
-                if n.endswith(exts):
-                    out.append(os.path.relpath(os.path.join(base, n), ROOT).replace('\\', '/'))
+INSTALLER = 'packaging/linux/install.sh'
+PYTHON_SHA256 = {'3.12.10': '4acbed6dd1c744b0376e3b1cf57ce906f9dc9e95e68824584c8099a63025a3c3'}
+
+
+def tracked():
+    """Use the index in a checkout, or the release inventory when Git is unavailable."""
+    try:
+        output = subprocess.check_output(['git', '-C', ROOT, 'ls-files', '--cached', '-z', '--', '.'],
+                                         stderr=subprocess.PIPE)
+    except (FileNotFoundError, subprocess.CalledProcessError) as exc:
+        if isinstance(exc, subprocess.CalledProcessError) and (Path(ROOT) / '.git').exists():
+            raise RuntimeError('Git could not list the files in this checkout.') from exc
+        try:
+            manifest = json.loads((Path(ROOT) / 'MANIFEST.json').read_text(encoding='utf-8'))
+            if not isinstance(manifest['files'], dict):
+                raise ValueError('files')
+            names = set(manifest['files'])
+            if manifest.get('linux_installer'):
+                names.add(INSTALLER)
+            return names
+        except (OSError, ValueError, KeyError, TypeError) as err:
+            raise RuntimeError('Building Basis needs a Git checkout or the shipped MANIFEST.json.') from err
+    return {os.fsdecode(name) for name in output.split(b'\0') if name}
+
+
+def regular(rel):
+    if not rel or '\\' in rel or ':' in rel or any(p in ('', '.', '..') for p in rel.split('/')):
+        return False
+    p = Path(ROOT).resolve() / rel
+    return p.is_file() and p.resolve() == p
+
+
+def files(names=None):
+    out = []
+    for rel in sorted(tracked() if names is None else names):
+        parts = rel.split('/')
+        if rel not in TOP + NOTES and not (len(parts) > 1 and rel.endswith(FOLDERS.get(parts[0], ()))
+                                   and not {'__pycache__', 'img'}.intersection(parts)):
+            continue
+        if regular(rel):
+            out.append(rel)
     return out
 
 
@@ -42,21 +81,44 @@ def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
+def runtime(version):
+    expected = PYTHON_SHA256.get(version)
+    if not expected:
+        raise ValueError(f'No Python checksum for version {version}.')
+    url = f'https://www.python.org/ftp/python/{version}/python-{version}-embed-amd64.zip'
+    raw = urllib.request.urlopen(url, timeout=120).read()
+    if sha(raw) != expected:
+        raise ValueError('Python runtime checksum mismatch.')
+    return raw
+
+
 def main():
+    if '--python' in sys.argv:
+        pv = sys.argv[sys.argv.index('--python') + 1]
+        raw = runtime(pv)
+    names = tracked()
+    payload = files(names)
+    missing = (set(TOP) | {'web/fonts/OFL.txt'}) - set(payload)
+    if missing:
+        raise RuntimeError('Missing release files: ' + ', '.join(sorted(missing)))
+    include_linux = INSTALLER in names and regular(INSTALLER)
     with open(os.path.join(ROOT, 'VERSION'), encoding='utf-8') as f:
         version = f.read().strip()
-    shutil.rmtree(DIST, ignore_errors=True)
-    stage = os.path.join(DIST, 'stage', 'app')
-    os.makedirs(stage)
     manifest = {'version': version, 'files': {}}
     blobs = {}
-    for rel in files():
+    for rel in payload:
         with open(os.path.join(ROOT, rel), 'rb') as f:
             data = f.read()
         if rel.endswith(('.py', '.pyw', '.js', '.css', '.html', '.md', '.svg', '.webmanifest', '.txt')) or rel in ('VERSION', 'LICENSE'):
             data = data.replace(b'\r\n', b'\n')              # the same bytes whichever system built it
         blobs[rel] = data
         manifest['files'][rel] = sha(data)
+    if include_linux:
+        manifest['linux_installer'] = INSTALLER
+    release.require_files(blobs)
+    shutil.rmtree(DIST, ignore_errors=True)
+    stage = os.path.join(DIST, 'stage', 'app')
+    os.makedirs(stage)
     blobs['MANIFEST.json'] = json.dumps(manifest, indent=1, sort_keys=True).encode()
     name = f'basis-{version}-app.zip'
     with zipfile.ZipFile(os.path.join(DIST, name), 'w', zipfile.ZIP_DEFLATED) as z:
@@ -69,12 +131,11 @@ def main():
             os.makedirs(os.path.dirname(dst), exist_ok=True)
             with open(dst, 'wb') as f:
                 f.write(data)
-    linux(blobs)
+    if include_linux:
+        linux(blobs)
+    else:
+        print('Linux archive skipped because the installer is missing from the file list.')
     if '--python' in sys.argv:
-        pv = sys.argv[sys.argv.index('--python') + 1]
-        url = f'https://www.python.org/ftp/python/{pv}/python-{pv}-embed-amd64.zip'
-        print('fetching', url)
-        raw = urllib.request.urlopen(url, timeout=120).read()
         pdir = os.path.join(DIST, 'stage', 'python')
         zipfile.ZipFile(io.BytesIO(raw)).extractall(pdir)
         print('python', pv, len(os.listdir(pdir)), 'files, sha256', sha(raw))

@@ -1,31 +1,44 @@
 """Small helpers shared by the importers and the engine."""
+import math
 import re
 from datetime import date, datetime
 
-_MONEY = re.compile(r'^\(?-?\$?[\d,]*\.?\d*\)?$')
+SHELTERED = ('roth', 'traditional', 'hsa', 'ira', 'retirement', '401k', '401(k)')
+
+_NUMBER = re.compile(r'(?:(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?')
 
 
-def money(s):
-    """'$1,998.75' -> 1998.75, '($4.92)' -> -4.92, '' -> None."""
-    if s is None:
+def _number(value, quantity):
+    s = '' if value is None else str(value).strip()
+    if s.upper() in ('', '-', '--', 'N/A', 'NA'):
         return None
-    s = str(s).strip()
-    if not s:
-        return None
-    neg = s.startswith('(') and s.endswith(')') or s.startswith('-')
-    v = re.sub(r'[^\d.]', '', s)
-    if not v or v == '.':
-        return None
-    v = float(v)
+    if quantity:
+        s = s[:-1].rstrip() if s.endswith(('S', 's')) else s
+    neg = s.startswith('(') and s.endswith(')')
+    if neg:
+        s = s[1:-1].strip()
+    if not quantity and s.startswith('$'):
+        s = s[1:].lstrip()
+    elif not quantity and s.startswith(('-$', '+$')):
+        s = s[0] + s[2:].lstrip()
+    if not neg and s.startswith(('-', '+')):
+        neg, s = s[0] == '-', s[1:]
+    if not _NUMBER.fullmatch(s):
+        raise ValueError(f'Invalid number: {str(value)[:60]}')
+    v = float(s.replace(',', ''))
+    if not math.isfinite(v):
+        raise ValueError('Number out of range.')
     return -v if neg else v
 
 
+def money(s):
+    """Accept dollars, grouped thousands and parentheses for negative amounts."""
+    return _number(s, False)
+
+
 def num(s):
-    """Quantity: '3.3333' -> 3.3333, '100S' -> 100.0 (the S flag is read separately)."""
-    if s is None:
-        return None
-    s = re.sub(r'[^\d.\-]', '', str(s))
-    return float(s) if s not in ('', '.', '-') else None
+    """Quantities can end in the Robinhood S flag."""
+    return _number(s, True)
 
 
 def mdy(s):
@@ -53,12 +66,8 @@ def parse_option(desc):
     m = OPT_RE.match((desc or '').strip())
     if not m:
         return None
-    und, exp, right, strike = m.group(1), mdy(m.group(2)), m.group(3)[0], float(m.group(4).replace(',', ''))
+    und, exp, right, strike = m.group(1), mdy(m.group(2)), m.group(3)[0], money(m.group(4))
+    if not exp or not strike:
+        raise ValueError('Invalid contract expiry or strike.')
     return {'underlying': und, 'expiry': exp, 'right': right, 'strike': strike,
             'key': f'{und} {exp} {right} {strike:g}'}
-
-
-def occ_symbol(opt):
-    """Yahoo/OCC contract symbol, e.g. MSTR261120C00160000. Adjusted contracts (BYND1) keep their root."""
-    y, m, d = opt['expiry'].split('-')
-    return f"{opt['underlying']}{y[2:]}{m}{d}{opt['right']}{int(round(opt['strike'] * 1000)):08d}"

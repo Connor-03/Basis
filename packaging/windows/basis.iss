@@ -44,10 +44,6 @@ Name: "{autodesktop}\Basis"; Filename: "{app}\python\pythonw.exe"; Parameters: "
 [Run]
 Filename: "{app}\python\pythonw.exe"; Parameters: "-B -X utf8 ""{app}\app\basis.pyw"""; WorkingDir: "{app}\app"; Description: "Open Basis"; Flags: nowait postinstall skipifsilent
 
-[UninstallDelete]
-Type: filesandordirs; Name: "{app}\app"
-Type: filesandordirs; Name: "{app}\python"
-
 [Code]
 // Stop a running copy before its files are replaced or removed: only processes started from this install's folder.
 procedure StopBasis();
@@ -67,7 +63,28 @@ begin
 end;
 
 function InitializeUninstall(): Boolean;
+var
+  Code: Integer;
+  Python, App, Launcher: String;
 begin
+  Result := False;
   StopBasis();
+  Python := ExpandConstant('{app}\python\python.exe');
+  App := ExpandConstant('{app}\app');
+  Launcher := App + '\basis.pyw';
+  if FileExists(Launcher) and FileExists(Python) then
+  begin
+    if not Exec(Python, '-B -X utf8 "' + Launcher + '" --prepare-uninstall',
+                App, SW_HIDE, ewWaitUntilTerminated, Code) then
+      Exit;
+    if Code <> 0 then
+      Exit;
+  end
+  else if DirExists(App) then
+  begin
+    SuppressibleMsgBox('Reinstall Basis first so it can save statements and restore Windows settings.',
+                       mbError, MB_OK, IDOK);
+    Exit;
+  end;
   Result := True;
 end;

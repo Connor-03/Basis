@@ -1,0 +1,86 @@
+{
+  "about": "Stock Finder themes. A stock is in a theme when it is listed here, when Yahoo files it under one of the industries, or when its own business description names one of the words near its start (only in the sectors given). Lists checked 2026-12-10; a symbol no longer traded is simply not found.",
+  "themes": {
+    "bitcoin": {
+      "label": "Bitcoin",
+      "syms": ["MSTR", "XXI", "MARA", "RIOT", "CLSK", "CIFR", "HUT", "CORZ", "BTDR", "IREN", "WULF", "BITF", "HIVE", "BTBT", "GLXY", "COIN", "HOOD", "XYZ", "SMLR", "NAKA", "ABTC", "BLSH", "CRCL"],
+      "words": ["bitcoin"],
+      "about": "Bitcoin miners, companies that hold bitcoin as their treasury, and the exchanges, brokers and payment companies built around it, plus any company whose own description leads with bitcoin."
+    },
+    "ai": {
+      "label": "AI",
+      "syms": ["NVDA", "AMD", "AVGO", "TSM", "MU", "ARM", "MRVL", "ANET", "SMCI", "DELL", "ORCL", "MSFT", "GOOGL", "GOOG", "AMZN", "META", "PLTR", "SNOW", "CRWV", "NBIS", "AI", "SOUN", "PATH", "ALAB", "CRDO", "COHR", "LITE", "VRT", "IBM", "NOW", "APP", "TEM", "BBAI", "ASML"],
+      "words": ["artificial intelligence"],
+      "sectors": ["Technology", "Communication Services"],
+      "about": "The chips, networking, servers, clouds and software behind artificial intelligence, plus tech companies whose own description leads with it."
+    },
+    "chips": {
+      "label": "Chips",
+      "industries": ["Semiconductors", "Semiconductor Equipment & Materials"],
+      "about": "Companies Yahoo files under semiconductors or semiconductor equipment and materials."
+    },
+    "software": {
+      "label": "Software",
+      "industries": ["Software - Infrastructure", "Software - Application"],
+      "about": "Companies Yahoo files under software, infrastructure or applications."
+    },
+    "cyber": {
+      "label": "Cybersecurity",
+      "syms": ["CRWD", "PANW", "ZS", "FTNT", "S", "OKTA", "NET", "CYBR", "TENB", "QLYS", "RPD", "CHKP", "VRNS", "RBRK"],
+      "words": ["cybersecurity"],
+      "sectors": ["Technology"],
+      "about": "Companies that protect networks, devices, identities and data, plus tech companies whose own description leads with cybersecurity."
+    },
+    "fintech": {
+      "label": "Payments and fintech",
+      "syms": ["V", "MA", "PYPL", "XYZ", "AFRM", "SOFI", "HOOD", "COIN", "TOST", "FI", "FIS", "GPN", "NU", "UPST", "LC", "DLO", "PAYO", "FOUR", "AXP"],
+      "about": "Card networks, payment processors, online lenders, neobanks and trading apps."
+    },
+    "power": {
+      "label": "Power and the grid",
+      "syms": ["VST", "CEG", "NRG", "TLN", "GEV", "VRT", "ETN", "PWR", "BE"],
+      "about": "Power producers, grid equipment and data center power companies riding the demand for electricity."
+    },
+    "nuclear": {
+      "label": "Nuclear and uranium",
+      "syms": ["CCJ", "OKLO", "SMR", "NNE", "LEU", "BWXT", "UEC", "UUUU", "NXE", "DNN", "CEG"],
+      "industries": ["Uranium"],
+      "about": "Uranium miners and enrichers, reactor builders and nuclear power producers."
+    },
+    "space": {
+      "label": "Space",
+      "syms": ["RKLB", "ASTS", "LUNR", "PL", "RDW", "IRDM", "SATS", "VSAT", "BKSY", "FLY", "SPCE"],
+      "about": "Rocket launchers, satellite makers and operators, and lunar and space infrastructure companies."
+    },
+    "quantum": {
+      "label": "Quantum computing",
+      "syms": ["IONQ", "RGTI", "QBTS", "QUBT"],
+      "about": "Companies building quantum computers."
+    },
+    "defense": {
+      "label": "Aerospace and defense",
+      "industries": ["Aerospace & Defense"],
+      "about": "Companies Yahoo files under aerospace and defense."
+    },
+    "biotech": {
+      "label": "Biotech",
+      "industries": ["Biotechnology"],
+      "about": "Companies Yahoo files under biotechnology: drug developers, many of them not yet profitable."
+    },
+    "banks": {
+      "label": "Banks",
+      "industries": ["Banks - Diversified", "Banks - Regional"],
+      "about": "Companies Yahoo files under diversified and regional banks."
+    },
+    "reits": {
+      "label": "REITs",
+      "prefix": "REIT",
+      "about": "Real estate investment trusts: companies that own property and pay most of their income out as dividends."
+    },
+    "oil": {
+      "label": "Oil and gas",
+      "prefix": "Oil & Gas",
+      "about": "Oil and gas producers, refiners, pipelines and drilling and equipment companies."
+    }
+  }
+}

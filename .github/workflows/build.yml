@@ -20,6 +20,14 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - name: Check public release changes offline
+        run: |
+          python -B -X utf8 -m unittest discover -s tools -p "test_public*.py"
+          python -B -X utf8 tools/smoke_money.py
+          python -B -X utf8 tools/smoke_again.py
+          bash -n packaging/linux/install.sh
+          node --check web/app.js
+          node --input-type=module --check < web/whatsnew.js
       - name: End-to-end test
         run: python -B -X utf8 tools/smoke.py
       - name: Install and remove the home server download
@@ -32,15 +40,27 @@ jobs:
           mkdir -p "$RUNNER_TEMP/dl" && tar xzf dist/Basis-Linux.tar.gz -C "$RUNNER_TEMP/dl"
           HOME="$RUNNER_TEMP/home" "$RUNNER_TEMP/dl/basis/install.sh" </dev/null
           curl -fsS -H 'Host: 127.0.0.1:8470' http://127.0.0.1:8470/api/status
+          base="$RUNNER_TEMP/home/.local/share/basis"
+          echo keep > "$base/app/user-note.txt"
+          HOME="$RUNNER_TEMP/home" "$RUNNER_TEMP/dl/basis/install.sh" --uninstall </dev/null
+          test ! -d "$base/app"
+          grep -qx keep "$base"/backups/uninstall.*/app/user-note.txt
           HOME="$RUNNER_TEMP/home" "$RUNNER_TEMP/dl/basis/install.sh" --uninstall --purge </dev/null
 
   windows:
+    needs: linux
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - name: Check public release changes offline
+        run: python -B -X utf8 -m unittest discover -s tools -p "test_public*.py"
+      - name: Check financial calculations
+        run: python -B -X utf8 tools/smoke_money.py
+      - name: Check regressions
+        run: python -B -X utf8 tools/smoke_again.py
       - name: Build the program files and fetch the bundled Python
         run: python -B -X utf8 tools/build_release.py --python 3.12.10
       - name: End-to-end test on the bundled Python

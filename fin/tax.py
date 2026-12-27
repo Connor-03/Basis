@@ -8,11 +8,10 @@ What it counts, in taxable accounts only (IRAs, Roth and HSA accounts are left o
   how long it was held. Premium on an assigned contract is already in the shares' cost or sale (the engine moves it),
   so it is not counted twice. Index options (SPX, XSP, NDX, XND, RUT, VIX and their weeklies) are Section 1256
   contracts: 60% long-term, 40% short-term.
-- Wash sales: a loss sale with the same stock bought within 30 days before or after (in any account, a put assigned
-  to you included) is held back while the replacement shares are still held; bought in an IRA, it is lost. Coins are
-  property, not stock or securities, so the rule does not reach them (bills to change that have not passed as of 2026).
+- Wash sales: a taxable replacement purchase carries the loss in its cost and takes on the holding period of the shares
+  sold. Replacements in retirement accounts lose the deduction. Coins held directly are outside the rule.
 - Dividends: qualified (taxed like long-term gains) unless the payer is a REIT, a bond, money market or option-income
-  fund, or the shares were held 60 days or less; your own overrides win. Return of capital is not income. Interest,
+  fund, or the lot fails the holding period around the ex-date. Your own overrides win. Return of capital is not income. Interest,
   payments in lieu of dividends, stock lending and broker bonuses are ordinary income.
 
 The return: wages, business profit and other income from the settings plus all of the above; self-employment tax with
@@ -35,16 +34,21 @@ The plan (moves): every way Basis can see to pay less, each priced by running th
 Federal figures: Rev. Proc. 2024-40 (2025) and Rev. Proc. 2025-32 (2026); standard deductions as amended by the One Big
 Beautiful Bill Act (IRS IR-2025-103); NIIT thresholds from the IRS NIIT page; the loss limit from IRS Topic 409.
 Retirement figures: IRS Notice 2024-80 (2025) and Notice 2025-67 (2026). Social Security wage bases from the SSA.
-States: New Jersey's rate schedules (NJ-1040, 2020 and after) and exemptions (GIT overview); Alabama's rates and
+States: New Jersey's rate schedules (NJ-1040, 2020 and after) and exemptions (GIT overview), on this year's own gains less
+this year's own losses: it has no loss carried in from another year and none against other income; Alabama's rates and
 exemptions (revenue.alabama.gov) and its standard deduction chart (2025 Form 40 booklet, used for 2026 until a newer
 one is out); any other state as a flat rate you enter. An estimate, not tax advice: your 1099s are the record.
 """
 import json
+import re
 from collections import defaultdict
 from datetime import date, timedelta
 
+from . import market
+from .engine import anniversary, closes
+from .util import SHELTERED, money
+
 FILINGS = ('single', 'mfj', 'mfs', 'hoh')
-SHELTERED = ('roth', 'traditional', 'hsa', 'ira')            # account kinds that are not taxed year by year
 INDEX_1256 = {'SPX', 'SPXW', 'XSP', 'NDX', 'NDXP', 'XND', 'RUT', 'RUTW', 'VIX', 'VIXW', 'OEX', 'XEO', 'DJX'}
 ETF_OPTIONS = {'QQQ': 'NDX or XND', 'SPY': 'SPX or XSP', 'IWM': 'RUT', 'DIA': 'DJX'}   # the index option that does the same job
 ORDINARY_SUBS = ('interest', 'dividend_in_lieu', 'stock_lending', 'bonus')
@@ -183,9 +187,7 @@ def _fed(year, filing, ordinary, st, lt, qd, nii_base, itemized, x, elect):
         net = st + lt
         ord_gain, pref, st_loss, lt_loss = max(net, 0.0), 0.0, 0.0, max(-net, 0.0)
     limit = LOSS_LIMIT[filing]
-    use_st = min(st_loss, limit)
-    use_lt = min(lt_loss, limit - use_st)
-    deduct = use_st + use_lt
+    deduct = min(st_loss + lt_loss, limit)
 
     # self-employment: the tax, half of it off income, then a SEP or solo 401(k) and a traditional IRA
     wages, se = x.get('wages') or 0.0, x.get('se') or 0.0
@@ -257,6 +259,11 @@ def _fed(year, filing, ordinary, st, lt, qd, nii_base, itemized, x, elect):
     nii = max(0.0, nii_base + ord_gain + pref - deduct - inv_ded)
     niit = NIIT_RATE * max(0.0, min(nii, agi - NIIT_AT[filing]))
     total = income_tax - ftc - savers + niit + se_t + addl
+    # Schedule D Capital Loss Carryover Worksheet, lines 1-4. Taxable income
+    # here can be negative. Only the deduction absorbed reduces the carry.
+    absorbed = min(deduct, max(0.0, agi - deduction - q + deduct))
+    use_st = min(st_loss, absorbed)
+    use_lt = absorbed - use_st
     return {'agi': agi, 'magi': magi, 'deduction': deduction, 'standard': std, 'itemized': used, 'itemized_total': item, 'taxable': taxable,
             'ordinary_taxable': ord_taxable, 'preferred': pref_all, 'ordinary_tax': ord_tax, 'cg_tax': cg_tax,
             'cg_bands': {'0': at0, '15': at15, '20': at20}, 'niit': niit, 'nii': nii, 'total': total, 'income_tax': income_tax,
@@ -277,12 +284,14 @@ def al_standard(filing, agi):
     return max(floor, top - (int((agi - start) // band) + 1) * step)
 
 
-def state(code, filing, other, interest, divs, net_gain, fed_tax, s):
+def state(code, filing, other, interest, divs, net_gain, fed_tax, s, own_gain=None):
     """State tax on a year with other income `other`, interest, all dividends and the federal net capital gain (after
-    the loss limit). Returns (tax, details)."""
+    the loss limit and the loss carried in). own_gain: this year's own gains less its own losses, with neither. Returns
+    (tax, details)."""
     if code == 'nj':
-        # New Jersey taxes gains in their own category, short and long alike; Basis counts a net loss there as zero
-        gains = max(net_gain, 0.0)
+        # New Jersey taxes gains in their own category, short and long alike. A net loss there is zero, and a federal loss
+        # carried in from another year does not exist
+        gains = max(net_gain if own_gain is None else own_gain, 0.0)
         ex = 1000 * (2 if filing == 'mfj' else 1) + 1500 * int(s.get('dependents') or 0)
         taxable = max(0.0, other + interest + divs + gains - ex)
         tax, rate = _sched(taxable, NJ['b' if filing in ('mfj', 'hoh') else 'a'])
@@ -347,78 +356,293 @@ def _dividend_kind(sym, prof, over):
     return 'qualified', None
 
 
-def gather(db, model, year, settings, today):
-    """Everything the year's return needs from the accounts, plus the details shown on the page."""
+def long_term(bought, today):
+    return today > anniversary(bought)
+
+
+def _dividend_lots(model, symbols, today):
+    """Index each final lot fragment by the accounts that held it. A transfer is not a sale."""
+    lots, ratios = defaultdict(list), defaultdict(list)
+    for a in model['accounts']:
+        for sym, changes in (a.get('share_splits') or {}).items():
+            ratios[a['id'], sym] = changes
+
+    def add(aid, sym, row, bought, sold=None):
+        if sym not in symbols or not row.get('qty'):
+            return
+        # Work backwards through account changes to recover the share units at each ex-date.
+        until, qty = sold or today, row['qty']
+        route = list(row.get('route') or ())
+        owners = [src for src, _ in route] + [aid]
+        starts = [bought] + [day for _, day in route]
+        for owner, start in zip(reversed(owners), reversed(starts)):
+            splits = ratios[owner, sym]
+            lots[owner, sym].append((start, until, bought, sold, qty, splits))
+            if not start:
+                break
+            for d, ratio in splits:
+                if start < d <= until and ratio:
+                    qty /= ratio
+            until = start
+
+    for a in model['accounts']:
+        for sale in a.get('realized') or ():
+            if not sale.get('roc_excess'):
+                add(a['id'], sale['symbol'], sale, sale.get('acquired'), sale['date'])
+    for p in model['positions']:
+        for lot in p.get('lots') or ():
+            add(lot.get('account_id'), p['symbol'], lot, lot.get('date'))
+    for move in model.get('transit') or ():
+        for lot in move.get('pending_lots') or ():
+            add(move.get('from'), lot.get('symbol'), lot, lot.get('date'))
+    return lots
+
+
+def _dividend_ex(db, row):
+    """A record date need not be the ex-date. Use the broker's date or an unambiguous declaration."""
+    pay = row.get('pay_date') or row['date']
+    ex = row.get('ex_date')
+    if not ex:
+        dates = db.tuples('SELECT DISTINCT ex FROM divs WHERE symbol=? AND pay=? AND ex<=?',
+                          (row['symbol'], pay, pay))
+        if not dates:
+            # Yahoo often lists the ex-date alone. Use the sole date within 50 days of payment.
+            try:
+                early = (date.fromisoformat(pay) - timedelta(days=50)).isoformat()
+            except (TypeError, ValueError):
+                return None
+            dates = db.tuples('SELECT DISTINCT ex FROM divs WHERE symbol=? AND pay IS NULL AND ex>=? AND ex<=?',
+                              (row['symbol'], early, pay))
+        if len(dates) == 1:
+            ex = dates[0][0]
+    try:
+        if ex and ex <= pay:
+            return date.fromisoformat(ex)
+    except (TypeError, ValueError):
+        pass
+    return None
+
+
+def _dividend_fraction(db, a, row, lots, held, today, limit):
+    """Count the day of sale, omit the day of purchase. Open lots can still complete the window."""
+    ex = _dividend_ex(db, row)
+    day, sym = row['date'], row['symbol']
+    # Preserve the previous estimate only when the actual dates cannot be verified.
+    def estimate():
+        on = _held_on(a, sym, day, held)
+        before = _held_on(a, sym, (date.fromisoformat(day) - timedelta(days=61)).isoformat(), held)
+        return min(1.0, before / on) if on > 1e-9 else 1.0
+
+    if not ex:
+        return estimate(), 0.0, 'Ex-date unknown, so the holding period is an estimate.'
+    first, last = ex - timedelta(days=limit), ex + timedelta(days=limit)
+    eligible = qualified = pending = unknown = 0.0
+    ex_day = ex.isoformat()
+    for start, until, bought, sold, qty, splits in lots:
+        if (start and start >= ex_day) or until < ex_day:
+            continue
+        for d, ratio in splits:
+            if ex_day < d <= until and ratio:
+                qty /= ratio
+        eligible += qty
+        if not bought:
+            unknown += qty
+            continue
+        begin = max(first, date.fromisoformat(bought) + timedelta(days=1))
+        end = min(last, date.fromisoformat(sold or today))
+        if (end - begin).days + 1 > limit:
+            qualified += qty
+        elif not sold and (last - begin).days + 1 > limit:
+            pending += qty
+    missing = max(0.0, (row.get('shares') or 0) - eligible)
+    unknown += missing
+    eligible += missing
+    if eligible <= 1e-9:
+        return estimate(), 0.0, 'Holding dates unknown. Check the broker statement.'
+    why = []
+    if pending > 1e-9:
+        why.append(f'Open shares are on the way to qualify. The estimate assumes they reach {limit + 1} days.')
+    if eligible - qualified - pending - unknown > 1e-9:
+        why.append(f'Shares held {limit} days or less in the {2 * limit + 1}-day window are ordinary.')
+    if unknown > 1e-9:
+        why.append('Some holding dates are unknown. Check the broker statement.')
+        qualified += unknown * estimate()
+    if not why:
+        why.append(f'Held more than {limit} days in the {2 * limit + 1}-day window.')
+    return (qualified + pending) / eligible, pending / eligible, ' '.join(why)
+
+
+def _stock_sales(db, model, year, today, spare, adjusted):
+    """Match each replacement share once, in purchase order. Split a purchase
+    into its FIFO dispositions and its unsold remainder. A deferred loss goes
+    into that piece's cost, even when the resale lands in a different year.
+    Replay all years before filtering. Keep the broker's original lots intact."""
+    splits = defaultdict(list)
+    for r in db.q('SELECT symbol, d, ratio FROM splits WHERE d<=?', (today,)):
+        splits[r['symbol']].append((r['d'], r['ratio']))
+
+    def scale(sym, day):
+        factor = 1.0
+        for d, ratio in splits.get(sym, ()):
+            if d > day and ratio:
+                factor *= ratio
+        return factor
+
+    accounts = {a['id']: a for a in model['accounts']}
+    names = {a['name']: a['id'] for a in accounts.values()}
+    buys, dated, pool = {}, {}, defaultdict(list)
+    sales, opened, unknown = [], [], []
+
+    def piece(buy, qty, order=None):
+        part = {'buy': buy, 'qty': qty, 'left': qty, 'sold': order, 'matched': []}
+        if buy and qty > 0:
+            parts = pool[buy['symbol']]
+            part['piece'] = len(parts)
+            parts.append(part)
+        return part
+
+    for aid, a in accounts.items():
+        for i, tr in enumerate(a.get('trades') or ()):
+            sym = tr['symbol']
+            if tr['side'] != 'buy' or tr['date'] > today or _coin(sym, a.get('kind')):
+                continue
+            b = {'account': a['name'], 'account_id': aid, 'symbol': sym, 'date': tr['date'],
+                 'kind': a.get('kind'), 'put': tr.get('sub') == 'assignment', 'index': i, 'buy_id': tr.get('row_id')}
+            if not _taxed(a):
+                # No later disposal in a retirement account restores this loss.
+                piece(b, tr['qty'] * scale(sym, tr['date']))
+            elif tr.get('row_id') is not None:
+                buys[tr['row_id']] = b
+            else:
+                dated[aid, sym, tr['date']] = b
+
+    def purchase(row, aid, sym, d):
+        return buys.get(row.get('buy_id')) or dated.get((aid, sym, d))
+
+    for aid, a in accounts.items():
+        if not _taxed(a):
+            continue
+        for i, r in enumerate(a.get('realized') or ()):
+            if r['date'] > today:
+                continue
+            sym = r['symbol']
+            order = (r['date'], aid, r.get('sale_index', i))
+            b = purchase(r, aid, sym, r.get('acquired')) if not r.get('roc_excess') else None
+            part = piece(b, r['qty'] * scale(sym, r['date']), order)
+            row = dict(r, account_id=aid, account=a['name'], long=bool(r.get('long_term')))
+            if r['gain'] is None:
+                if r['date'].startswith(year):
+                    unknown.append(row)
+            else:
+                sales.append((order, row, part))
+    for p in model['positions']:
+        sym = p['symbol']
+        for lot in p.get('lots') or ():
+            aid = lot.get('account_id', names.get(lot.get('account')))
+            b = purchase(lot, aid, sym, lot.get('date'))
+            opened.append((sym, lot, piece(b, lot['qty'])))
+    for move in model.get('transit') or ():
+        for lot in move.get('pending_lots') or ():
+            piece(buys.get(lot['buy_id']), lot['qty'])
+    for parts in pool.values():
+        parts.sort(key=lambda x: (x['buy']['date'], x['buy']['account_id'], x['buy']['index'], x['sold'] or ('9999',)))
+
+    def fragments(part):
+        # Each match carries the loss in dollars and the old holding period.
+        yield from part['matched']
+        if part['left'] > 1e-9:
+            yield part['left'], 0.0, timedelta()
+
+    washes, counted = [], []
+    waiting = defaultdict(lambda: {'st': 0.0, 'lt': 0.0})
+    for order, sale, part in sorted(sales, key=lambda x: x[0]):
+        sym, aid = sale['symbol'], sale['account_id']
+        d = date.fromisoformat(sale['date'])
+        acquired = date.fromisoformat(sale['acquired']) if sale.get('acquired') else None
+        lo, hi = (d - timedelta(days=WASH_DAYS)).isoformat(), (d + timedelta(days=WASH_DAYS)).isoformat()
+        for qty, extra, duration in fragments(part):
+            gain = sale['gain'] * qty / part['qty'] - extra
+            long = long_term(acquired - duration, d) if acquired and duration else sale['long']
+            if sale['date'].startswith(year):
+                counted.append(dict(sale, gain=gain, long=long))
+            if gain >= -0.005 or _coin(sym, accounts[aid].get('kind')):
+                continue
+            need, lost, pending, by, ids = qty, 0.0, 0.0, [], []
+            for other in pool.get(sym, ()):
+                b = other['buy']
+                if b['date'] > hi or need <= 1e-9:
+                    break
+                if b['date'] < lo or other['left'] <= 1e-9 or b is part['buy']:
+                    continue
+                if other['sold'] and other['sold'] <= order:
+                    continue
+                n = min(need, other['left'])
+                other['left'] -= n
+                need -= n
+                amount = -gain * n / qty
+                if b['kind'] in SHELTERED:
+                    lost += amount
+                else:
+                    period = duration + (d - acquired if acquired else timedelta())
+                    other['matched'].append((n, amount, period))
+                    if other['sold'] is None:
+                        pending += amount
+                        waiting[sym]['lt' if long else 'st'] += amount
+                ids.append(b['account_id'])
+                by.append(f"{b['date']} in {b['account']}" + (' (put assigned)' if b['put'] else ''))
+            if need < qty - 1e-9 and sale['date'].startswith(year):
+                factor = part['qty'] / sale['qty']
+                amount = -gain * (qty - need) / qty
+                washes.append({'date': sale['date'], 'symbol': sym, 'account': sale['account'], 'account_id': aid,
+                               'loss': round(-gain, 2), 'shares': round(qty / factor, 6), 'replaced': round((qty - need) / factor, 6),
+                               'amount': round(amount, 2), 'lost': round(lost, 2), 'held_back': round(amount, 2),
+                               'long': long, 'by': by[:4], 'account_ids': ids[:4], 'still_held': pending > 0})
+    if spare is not None:
+        for parts in pool.values():
+            spare.extend(dict(x['buy'], left=x['left'], piece=x['piece']) for x in parts
+                         if x['sold'] is None and x['left'] > 1e-9)
+    if adjusted is not None:
+        for sym, lot, part in opened:
+            for qty, extra, duration in fragments(part):
+                # Only the unmatched fragment is available as a replacement. A transfer retains its purchase ID.
+                row = dict(lot, qty=qty, piece=part.get('piece') if not extra else None)
+                if lot.get('cost') is not None:
+                    row['cost'] = lot['cost'] * qty / lot['qty'] + extra
+                if duration and lot.get('date'):
+                    row['held_since'] = (date.fromisoformat(lot['date']) - duration).isoformat()
+                adjusted.setdefault(sym, []).append(row)
+    return counted, unknown, washes, waiting
+
+
+def gather(db, model, year, settings, today, adjusted=None, spare=None):
+    """The year's return and its details. Keep adjusted lots separate from broker cost."""
     y = str(year)
     accts = [a for a in model['accounts'] if _taxed(a)]
-    kinds = {a['id']: (a.get('kind') or 'taxable') for a in model['accounts']}
     syms = set()
     for a in accts:
         for r in a.get('income_rows') or ():
             if r.get('symbol'):
                 syms.add(r['symbol'])
-    prof = {r['symbol']: {'name': r['name'], **{k: v for k, v in json.loads(r['profile'] or '{}').items() if v is not None}} for r in db.q(
-        'SELECT symbol, name, profile FROM symbols WHERE symbol IN (%s)' % ','.join('?' * len(syms)), list(syms))} if syms else {}
+    prof = {r['symbol']: {'name': r['name'], 'type': r['type'], **{k: v for k, v in json.loads(r['profile'] or '{}').items() if v is not None}} for r in db.q(
+        'SELECT symbol, name, type, profile FROM symbols WHERE symbol IN (%s)' % ','.join('?' * len(syms)), list(syms))} if syms else {}
+    lots_by_owner = _dividend_lots(model, syms, today) if syms else {}
+    preferred = {sym for sym, info in prof.items() if info.get('preferred') is True
+                 or str(info.get('type') or '').upper() in ('PREFERRED', 'PREFERRED STOCK', 'PREFERRED_STOCK')
+                 or re.search(r'\bpreferred\b', info.get('name') or '', re.I)
+                 and info.get('type') not in ('ETF', 'MUTUALFUND')}
+    preferred.update(p['symbol'] for p in model['positions'] if p.get('class') == 'Preferred stock'
+                     and (prof.get(p['symbol']) or {}).get('type') not in ('ETF', 'MUTUALFUND'))
     held_now = defaultdict(float)
     for p in model['positions']:
         for x in p['accounts']:
             held_now[(x['id'], p['symbol'])] += x['qty']
 
     # ---- sales and wash sales ----
-    sales, unknown = [], []
-    for a in accts:
-        for r in a.get('realized') or ():
-            if not r['date'].startswith(y):
-                continue
-            row = {'date': r['date'], 'symbol': r['symbol'], 'account': a['name'], 'account_id': a['id'], 'qty': r['qty'],
-                   'proceeds': r['proceeds'], 'cost': r['cost'], 'gain': r['gain'], 'long': bool(r.get('long_term')),
-                   'acquired': r.get('acquired')}
-            (sales if r['gain'] is not None else unknown).append(row)
-    buys = []
-    for a in model['accounts']:
-        for t in a.get('trades') or ():
-            if t['side'] == 'buy' and (t['qty'] or 0) > 0 and not _coin(t['symbol'], kinds[a['id']]):
-                buys.append({'date': t['date'], 'symbol': t['symbol'], 'account': a['name'], 'account_id': a['id'], 'left': t['qty'],
-                             'kind': kinds[a['id']], 'put': t.get('sub') == 'assignment'})
-    buys.sort(key=lambda b: b['date'])
-    washes = []
-    for s in sorted((x for x in sales if x['gain'] < -0.005 and not _coin(x['symbol'], kinds[x['account_id']])), key=lambda x: x['date']):
-        d = date.fromisoformat(s['date'])
-        lo, hi = (d - timedelta(days=WASH_DAYS)).isoformat(), (d + timedelta(days=WASH_DAYS)).isoformat()
-        need, got, lost_q, by = s['qty'], 0.0, 0.0, []
-        for b in buys:
-            if b['symbol'] != s['symbol'] or not lo <= b['date'] <= hi or b['left'] <= 1e-9 or need <= 1e-9:
-                continue
-            if b['account_id'] == s['account_id'] and b['date'] == s['acquired']:
-                continue                                       # the lot that was sold, not a replacement
-            n = min(need, b['left'])
-            b['left'] -= n
-            need -= n
-            got += n
-            if b['kind'] in SHELTERED:
-                lost_q += n
-            by.append(f"{b['date']} in {b['account']}" + (' (put assigned)' if b['put'] else ''))
-        if got <= 1e-9:
-            continue
-        frac = got / s['qty']
-        amount = -s['gain'] * frac
-        lost = -s['gain'] * (lost_q / s['qty'])
-        # the replacement shares still held in a taxable account: the loss waits in their cost (sold since, it came back)
-        still = any(q > 1e-9 for (aid, sym), q in held_now.items() if sym == s['symbol'] and kinds.get(aid) not in SHELTERED)
-        held_back = lost + ((amount - lost) if still else 0.0)
-        washes.append({'date': s['date'], 'symbol': s['symbol'], 'account': s['account'], 'loss': round(-s['gain'], 2), 'shares': round(s['qty'], 6),
-                       'replaced': round(got, 6), 'amount': round(amount, 2), 'lost': round(lost, 2), 'held_back': round(held_back, 2),
-                       'long': s['long'], 'by': by[:4], 'still_held': still})
-
+    sales, unknown, washes, waiting = _stock_sales(db, model, y, today, spare, adjusted)
     st_stock = sum(s['gain'] for s in sales if not s['long'])
     lt_stock = sum(s['gain'] for s in sales if s['long'])
     wash_st = sum(w['held_back'] for w in washes if not w['long'])
     wash_lt = sum(w['held_back'] for w in washes if w['long'])
-    waiting = defaultdict(lambda: {'st': 0.0, 'lt': 0.0})          # held back in shares still held: free when they are sold
-    for w in washes:
-        if w['still_held'] and w['held_back'] - w['lost'] > 0.005:
-            waiting[w['symbol']]['lt' if w['long'] else 'st'] += w['held_back'] - w['lost']
-
     # ---- options ----
     st_opt = lt_opt = st_1256 = lt_1256 = 0.0
     etf_opt = defaultdict(float)
@@ -428,6 +652,11 @@ def gather(db, model, year, settings, today):
             if not r['date'].startswith(y) or r.get('to_basis'):
                 continue
             und = _und(r['underlying'])
+            if r.get('known') is False:
+                unknown.append({'date': r['date'], 'symbol': und, 'contract': r['key'], 'account': a['name'],
+                                'account_id': a['id'], 'qty': r['qty'], 'proceeds': max(0, r['pnl']),
+                                'cost': None, 'gain': None, 'long': False, 'acquired': None})
+                continue
             pnl = r['pnl'] or 0.0
             if und in INDEX_1256:
                 st_1256 += 0.4 * pnl
@@ -438,7 +667,7 @@ def gather(db, model, year, settings, today):
                 term = 'short'
             else:
                 opened = r.get('opened')
-                long = bool(opened and (date.fromisoformat(r['date']) - date.fromisoformat(opened)).days > 365)
+                long = bool(opened and long_term(date.fromisoformat(opened), date.fromisoformat(r['date'])))
                 if long:
                     lt_opt += pnl
                 else:
@@ -446,11 +675,11 @@ def gather(db, model, year, settings, today):
                 term = 'long' if long else 'short'
             if und in ETF_OPTIONS and term == 'short':
                 etf_opt[und] += pnl
-            opt_rows.append({'date': r['date'], 'symbol': und, 'contract': r['key'], 'how': r['how'], 'pnl': round(pnl, 2), 'term': term,
+            opt_rows.append({'account': a['name'], 'account_id': a['id'], 'date': r['date'], 'symbol': und, 'contract': r['key'], 'how': r['how'], 'pnl': round(pnl, 2), 'term': term,
                              'sold': bool(r.get('short'))})
 
     # ---- dividends, interest, other income ----
-    divs = defaultdict(lambda: {'amount': 0.0, 'qualified': 0.0, 'ordinary': 0.0, 'exempt': 0.0, 'kind': None, 'why': None})
+    divs = defaultdict(lambda: {'amount': 0.0, 'qualified': 0.0, 'ordinary': 0.0, 'exempt': 0.0, 'pending': 0.0, 'kind': None, 'why': None})
     interest = other_inc = roc = cil = foreign = margin_int = 0.0
     over = settings.get('dividends') or {}
     for a in accts:
@@ -464,18 +693,18 @@ def gather(db, model, year, settings, today):
                 kind, why = _dividend_kind(sym, prof.get(sym), over)
                 dv = divs[sym]
                 dv['amount'] += amt
-                if kind == 'qualified':
-                    # the 60-day holding rule, from the shares held 61 days before the payment against those on the day
-                    on = _held_on(a, sym, r['date'], held_now.get((a['id'], sym), 0.0))
-                    before = _held_on(a, sym, (date.fromisoformat(r['date']) - timedelta(days=61)).isoformat(), held_now.get((a['id'], sym), 0.0))
-                    part = min(1.0, before / on) if on > 1e-9 else 1.0
+                if kind == 'qualified' and sym not in (over.get('qualified') or ()):
+                    key = (a['id'], sym)
+                    part, pending, why = _dividend_fraction(db, a, r, lots_by_owner.get(key, ()),
+                                                            held_now[key], today, 90 if sym in preferred else 60)
                     dv['qualified'] += amt * part
                     dv['ordinary'] += amt * (1 - part)
-                    if part < 0.999:
-                        why = 'part held 60 days or less'
+                    dv['pending'] += amt * pending
                 else:
                     dv[kind] += amt
-                dv['kind'], dv['why'] = kind, why or dv['why']
+                dv['kind'] = kind
+                if why and why not in (dv['why'] or ''):
+                    dv['why'] = ' '.join(filter(None, (dv['why'], why)))
             elif sub == 'dividend':
                 other_inc += amt
             elif sub in ORDINARY_SUBS:
@@ -493,6 +722,9 @@ def gather(db, model, year, settings, today):
                     margin_int += -(r['amount'] or 0)
                 elif r['sub'] == 'tax_withheld':
                     foreign += -(r['amount'] or 0)
+    for dv in divs.values():
+        if dv['kind'] == 'qualified' and abs(dv['ordinary']) >= .005:
+            dv['kind'] = 'mixed' if abs(dv['qualified']) >= .005 else 'ordinary'
     qualified = sum(v['qualified'] for v in divs.values())
     ordinary_div = sum(v['ordinary'] for v in divs.values()) + other_inc
     exempt = sum(v['exempt'] for v in divs.values())
@@ -509,7 +741,7 @@ def gather(db, model, year, settings, today):
 
     # how much trading the taxable accounts did (coins aside): the trader election needs it to be a business
     stock_trades = [t for a in accts if (a.get('kind') or 'taxable') != 'crypto' for t in a.get('trades') or () if t['date'].startswith(y)]
-    opt_trades = [r for a in accts for r in a.get('opt_realized') or () if r['date'].startswith(y)]
+    opt_trades = [r for a in accts for r in closes(a.get('opt_realized')) if r['date'].startswith(y)]
     return {
         'st_stock': st_stock, 'lt_stock': lt_stock, 'st_options': st_opt, 'lt_options': lt_opt, 'st_1256': st_1256, 'lt_1256': lt_1256,
         'cash_in_lieu': cil, 'wash_st': wash_st, 'wash_lt': wash_lt,
@@ -539,7 +771,7 @@ def roth_seen(model, year):
 # ---- the return and what moves it --------------------------------------------------------------------------------
 def _num(v):
     try:
-        return float(v or 0)
+        return money(v) or 0.0
     except (TypeError, ValueError):
         return 0.0
 
@@ -573,37 +805,58 @@ def _return(year, s, g, extra_st=0.0, extra_lt=0.0, investing=True, more=None):
          'charity': s['charity'], 'inv_interest': g['margin_interest'] if investing else 0.0, 'inv_base': interest + odiv,
          'foreign': g['foreign_tax'] if investing else 0.0}
     f = federal(year, s['filing'], other + interest + odiv, st, lt, qd, nii_base=interest + odiv + qd, itemized=s['itemized'], x=x)
-    st_tax, sd = state(s['state'], s['filing'], other, interest, odiv + qd, f['net_gain'], f['total'] - f['se_tax'] - f['addl_medicare'], s)
+    st_tax, sd = state(s['state'], s['filing'], other, interest, odiv + qd, f['net_gain'], f['total'] - f['se_tax'] - f['addl_medicare'], s,
+                       own_gain=g['st'] + extra_st + g['lt'] + extra_lt if investing else 0.0)
     return f, st_tax, sd
 
 
-def pricer(db, model, today=None):
-    """This year's federal and state tax with extra short- and long-term gains: a function (st, lt) -> dollars, for
-    pricing sales the way the plan prices its moves (fin/sellfirst.py). Also the symbols a loss sold now would be a
-    wash sale on (bought in the last 30 days, or with a short put open), coins left out."""
-    today = today or model.get('today') or date.today().isoformat()
-    year = int(today[:4])
-    s = settings_for(db, year)
-    if not s['has']['roth_ira']:
-        s['roth_ira'] = roth_seen(model, year)
-    g = gather(db, model, year, s, today)
+def _wash_inputs(today, spare):
+    since = (date.fromisoformat(today) - timedelta(days=WASH_DAYS)).isoformat()
+    wash = defaultdict(list)
+    for b in spare:
+        if since <= b['date'] <= today:
+            wash[b['symbol']].append({'date': b['date'], 'account_id': b['account_id'], 'qty': b['left'],
+                                      'ira': b['kind'] in SHELTERED, 'piece': b['piece'], 'buy_id': b.get('buy_id')})
+    return dict(wash)
 
-    def total(st=0.0, lt=0.0):
-        f, st_tax, _ = _return(year, s, g, st, lt)
-        return f['total'] + st_tax
-    hv = _holdings(model, today)
-    wash = {sym for sym in set(hv['recent']) | set(hv['open_puts']) if not sym.endswith('-USD')}
-    return total, wash
+
+def _sale_gains(sales, buys):
+    """Taxable short and long gains from a proposed sale, after matching each replacement once."""
+    out = {'st': 0.0, 'lt': 0.0}
+    for s in sales:
+        out[s['term']] += s['qty'] * s['per']
+    # A sale removes just its own fragment, even after a transfer or a second purchase that day.
+    gone = defaultdict(float)
+    for s in sales:
+        if s['piece'] is not None:
+            gone[s['piece']] += s['qty']
+    spare = []
+    for b in sorted(buys, key=lambda b: b['date']):
+        left = b['qty'] if b['ira'] else b['qty'] - gone[b['piece']]
+        spare.append([left, b.get('buy_id')])
+    for s in sorted((s for s in sales if s['per'] < 0), key=lambda s: s['date'] or ''):
+        need = s['qty']
+        for b in spare:
+            if b[1] is not None and b[1] == s.get('buy_id'):
+                continue
+            n = min(need, b[0])
+            if n <= 1e-9:
+                continue
+            b[0] -= n
+            need -= n
+            out[s['term']] -= n * s['per']                 # the loss on these shares does not count this year
+    return out
 
 
 def build(db, model, today=None, year=None):
-    today = today or model.get('today') or date.today().isoformat()
+    today = today or model.get('today') or market.today().isoformat()
     year = int(year or today[:4])
     s = settings_for(db, year)
     seen = roth_seen(model, year)
     if not s['has']['roth_ira']:
         s['roth_ira'] = seen
-    g = gather(db, model, year, s, today)
+    adjusted, spare = {}, []
+    g = gather(db, model, year, s, today, adjusted=adjusted, spare=spare)
     f, st_tax, sd = _return(year, s, g)
     f0, st0, _ = _return(year, s, g, investing=False)
     total = f['total'] + st_tax
@@ -620,16 +873,17 @@ def build(db, model, today=None, year=None):
     safe = {'required': round(need, 2), 'paid': round(paid, 2), 'short': round(max(0.0, need - paid), 2),
             'under_1000': owe < 1000, 'uses_last_year': s['last_tax'] > 0}
 
-    live = _holdings(model, today)
+    live = _holdings(model, today, adjusted)
+    live['wash'] = _wash_inputs(today, spare)
     plan = _plan(year, today, s, g, f, total, live, safe, model)
 
-    notes = []
+    notes = list(model.get('notes') or [])
     if table_year != year:
         notes.append(f'{year} federal tables are not published yet: the {table_year} brackets are used.')
     if s['state'] == 'al' and year > 2025:
         notes.append("Alabama's standard deduction is from its 2025 Form 40 booklet until a newer one is out.")
     if g['unknown']:
-        notes.append(f"{len(g['unknown'])} sales have no known cost (proceeds ${sum(u['proceeds'] for u in g['unknown']):,.0f}) and are left out: "
+        notes.append(f"{len(g['unknown'])} sales have unknown cost or proceeds (known proceeds ${sum(u['proceeds'] or 0 for u in g['unknown']):,.0f}) and are left out: "
                      'add the cost on the Activity page or check your 1099-B.')
     if g['margin_interest'] > 0:
         if f['itemized'] and f['inv_interest'] > 0:
@@ -667,7 +921,7 @@ def build(db, model, today=None, year=None):
 
 
 # ---- the plan: every move, priced by working the return again --------------------------------------------------
-def _holdings(model, today):
+def _holdings(model, today, adjusted=None):
     """Taxable lots at today's prices: lots at a loss grouped to sell, long-term lots at a gain, every lot of a symbol,
     and the wash sale traps around each symbol."""
     kinds = {a['name']: (a.get('kind') or 'taxable') for a in model['accounts']}
@@ -678,7 +932,7 @@ def _holdings(model, today):
     for a in model['accounts']:
         for tr in a.get('trades') or ():
             if tr['side'] == 'buy' and tr['date'] >= since:
-                recent[tr['symbol']].append({'date': tr['date'], 'account': a['name'], 'ira': (a.get('kind') or 'taxable') in SHELTERED})
+                recent[tr['symbol']].append({'date': tr['date'], 'account': a['name'], 'account_id': a['id'], 'ira': (a.get('kind') or 'taxable') in SHELTERED})
     open_puts = defaultdict(list)
     for a in model['accounts']:
         for o in a.get('options') or ():
@@ -686,30 +940,36 @@ def _holdings(model, today):
                 open_puts[_und(o['underlying'])].append(o['key'])
     in_ira = {p['symbol'] for p in model['positions'] for x in p['accounts'] if kind_id.get(x['id']) in SHELTERED and x['qty'] > 1e-9}
     losers = defaultdict(lambda: {'qty': 0.0, 'cost': 0.0, 'value': 0.0, 'gain': 0.0, 'lots': []})
-    every = defaultdict(lambda: {'st': 0.0, 'lt': 0.0, 'qty': 0.0, 'value': 0.0, 'accounts': set(), 'coin': False})
-    winners, soon = [], []
+    every = defaultdict(lambda: {'st': 0.0, 'lt': 0.0, 'qty': 0.0, 'value': 0.0, 'accounts': set(), 'account_ids': set(), 'coin': False})
+    winners, soon, sales = [], [], defaultdict(list)
     unreal = {'st': 0.0, 'lt': 0.0}
     for p in model['positions']:
         px = p.get('price')
         if not px:
             continue
-        for lot in p.get('lots') or ():
-            kind = kinds.get(lot.get('account'))
-            if kind in SHELTERED or lot.get('cost') is None or lot['qty'] <= 1e-9:
+        for lot in (adjusted or {}).get(p['symbol'], p.get('lots')) or ():
+            kind = kind_id.get(lot.get('account_id'), kinds.get(lot.get('account')))
+            if kind in SHELTERED or lot.get('cost') is None or not lot.get('known', True) or lot['qty'] <= 1e-9:
                 continue
             gain = lot['qty'] * px - lot['cost']
-            held = (t - date.fromisoformat(lot['date'])).days if lot.get('date') else 0
-            term = 'lt' if held > 365 else 'st'
+            since_date = lot.get('held_since') or lot.get('date')
+            term = 'lt' if since_date and long_term(date.fromisoformat(since_date), t) else 'st'
             coin = _coin(p['symbol'], kind)
             unreal[term] += gain
             ev = every[p['symbol']]
             ev[term] += gain
             ev['qty'] += lot['qty']
             ev['value'] += lot['qty'] * px
+            aid = lot.get('account_id')
+            sales[p['symbol']].append({'account_id': aid, 'date': lot.get('date'),
+                                       'qty': lot['qty'], 'per': gain / lot['qty'], 'term': term,
+                                       'buy_id': lot.get('buy_id'), 'piece': lot.get('piece')})
             ev['accounts'].add(lot['account'])
+            if aid is not None:
+                ev['account_ids'].add(aid)
             ev['coin'] = coin
             if gain < 0:
-                gr = losers[(p['symbol'], lot['account'], term)]
+                gr = losers[(p['symbol'], lot['account'], aid, term)]
                 gr['qty'] += lot['qty']
                 gr['cost'] += lot['cost']
                 gr['value'] += lot['qty'] * px
@@ -718,15 +978,15 @@ def _holdings(model, today):
                 if lot.get('date'):
                     gr['lots'].append(lot['date'])
             elif term == 'lt' and gain > 0:
-                winners.append({'symbol': p['symbol'], 'account': lot['account'], 'acquired': lot.get('date'), 'qty': lot['qty'], 'value': lot['qty'] * px,
+                winners.append({'symbol': p['symbol'], 'account': lot['account'], 'account_id': aid, 'acquired': lot.get('date'), 'qty': lot['qty'], 'value': lot['qty'] * px,
                                 'gain': gain, 'price': px, 'coin': coin})
             if term == 'st' and gain > 0 and lot.get('date'):
-                turns = date.fromisoformat(lot['date']) + timedelta(days=366)
+                turns = anniversary(date.fromisoformat(since_date)) + timedelta(days=1)
                 if (turns - t).days <= 60:
-                    soon.append({'symbol': p['symbol'], 'account': lot['account'], 'qty': lot['qty'], 'gain': round(gain, 2), 'acquired': lot['date'],
+                    soon.append({'symbol': p['symbol'], 'account': lot['account'], 'account_id': aid, 'qty': lot['qty'], 'gain': round(gain, 2), 'acquired': lot['date'],
                                  'turns': turns.isoformat(), 'days': (turns - t).days})
     return {'losers': losers, 'every': every, 'winners': winners, 'soon': soon, 'unrealized': {k: round(v, 2) for k, v in unreal.items()},
-            'recent': recent, 'open_puts': open_puts, 'in_ira': in_ira}
+            'recent': recent, 'open_puts': open_puts, 'in_ira': in_ira, 'sales': sales}
 
 
 def _plan(year, today, s, g, f, total, live, safe, model):
@@ -748,48 +1008,66 @@ def _plan(year, today, s, g, f, total, live, safe, model):
 
     # ---- losses: what to sell, in the order to sell it, with the running total ----
     cands = []
-    for (sym, acct, term), gr in live['losers'].items():
+    for (sym, acct, aid, term), gr in live['losers'].items():
         if gr['gain'] > -50:
             continue
-        cands.append({'symbol': sym, 'accounts': [acct], 'term': term, 'qty': gr['qty'], 'value': gr['value'], 'st': gr['gain'] if term == 'st' else 0.0,
+        cands.append({'symbol': sym, 'accounts': [acct], 'account_ids': [aid], 'term': term, 'qty': gr['qty'], 'value': gr['value'], 'st': gr['gain'] if term == 'st' else 0.0,
                       'lt': gr['gain'] if term == 'lt' else 0.0, 'lots': sorted(gr['lots']), 'coin': gr['coin'], 'every': False, 'freed': 0.0})
     for sym, w in (g.get('waiting') or {}).items():
         ev = live['every'].get(sym)
         if not ev or ev['coin']:
             continue
-        st_all, lt_all = ev['st'] - w['st'], ev['lt'] - w['lt']
+        # The held-back cost is already in these lots. Keep the sell-all
+        # explanation only when it really sells the losing position.
+        st_all, lt_all = ev['st'], ev['lt']
         mine = sum(c['st'] + c['lt'] for c in cands if c['symbol'] == sym)
-        if st_all + lt_all < min(-50.0, mine - 1.0):
+        if st_all + lt_all <= min(-50.0, mine + 0.005):
             cands = [c for c in cands if c['symbol'] != sym]
-            cands.append({'symbol': sym, 'accounts': sorted(ev['accounts']), 'term': 'every', 'qty': ev['qty'], 'value': ev['value'], 'st': st_all, 'lt': lt_all,
+            ids = sorted(ev['account_ids'])
+            names = {a['id']: a['name'] for a in model['accounts']}
+            cands.append({'symbol': sym, 'accounts': [names[i] for i in ids] if ids else sorted(ev['accounts']), 'account_ids': ids, 'term': 'every', 'qty': ev['qty'], 'value': ev['value'], 'st': st_all, 'lt': lt_all,
                           'lots': [], 'coin': False, 'every': True, 'freed': w['st'] + w['lt']})
     for c in cands:
         sym = c['symbol']
+        if len(c['account_ids']) == 1:
+            c['account_id'] = c['account_ids'][0]
         if c['coin']:
             c.update(bought=[], open_put=False, in_ira=False, tier=0, rebuy=today)
             continue
-        own = {(a, d) for a in c['accounts'] for d in c['lots']}
-        bought = [b for b in live['recent'].get(sym, []) if (b['account'], b['date']) not in own and not (c['every'] and not b['ira'])]
+        own = {(aid, d) for aid in c['account_ids'] for d in c['lots']}
+        bought = [b for b in live['recent'].get(sym, []) if (b['account_id'], b['date']) not in own and not (c['every'] and not b['ira'])]
         c.update(bought=sorted(bought, key=lambda b: b['date'])[-3:], open_put=bool(live['open_puts'].get(sym)), in_ira=sym in live['in_ira'],
                  rebuy=(t + timedelta(days=WASH_DAYS + 1)).isoformat())
         c['tier'] = 2 if c['bought'] or c['open_put'] else 1
     cands.sort(key=lambda c: (c['tier'], c['st'] + c['lt']))
-    run_st = run_lt = 0.0
+    # A later sale can release the loss that an earlier one deferred to its replacement.
+    sold, parts = defaultdict(list), {}
+    st_sum = lt_sum = 0.0
     prev = total
     for c in cands:
-        run_st += c['st']
-        run_lt += c['lt']
-        now, f2 = bill(run_st, run_lt)
+        lots = [l for l in live['sales'][c['symbol']] if c['every'] or
+                (l['account_id'] in c['account_ids'] and l['term'] == c['term'] and l['per'] < 0)]
+        sym = c['symbol']
+        sold[sym].extend(lots)
+        old = parts.get(sym, {'st': 0.0, 'lt': 0.0})
+        parts[sym] = _sale_gains(sold[sym], live['wash'].get(sym, ()))
+        st_sum += parts[sym]['st'] - old['st']
+        lt_sum += parts[sym]['lt'] - old['lt']
+        c['loss'] = round(-(c['st'] + c['lt']), 2)
+        c['st'], c['lt'] = parts[sym]['st'] - old['st'], parts[sym]['lt'] - old['lt']
+        deferred = round(c['loss'] + c['st'] + c['lt'], 2)
+        c['disallowed'] = max(0.0, deferred)
+        c['freed'] = max(0.0, c['freed'] - deferred)
+        now, _ = bill(st_sum, lt_sum)
         c['saves'] = round(prev - now, 2)
         c['running'] = round(total - now, 2)
-        c['loss'] = round(-(c['st'] + c['lt']), 2)
         prev = now
     enough = -1
     for i, c in enumerate(cands):
         if c['saves'] >= max(1.0, 0.002 * c['loss']):
             enough = i
     for i, c in enumerate(cands):
-        c['carry'] = i > enough
+        c['carry'] = i > enough and c['st'] + c['lt'] < -.005
         for k in ('qty', 'value', 'st', 'lt', 'freed'):
             c[k] = round(c[k], 6 if k == 'qty' else 2)
     use = cands[:enough + 1]
@@ -797,18 +1075,18 @@ def _plan(year, today, s, g, f, total, live, safe, model):
     saved_losses = round(total - bill(loss_st, loss_lt)[0], 2) if use else 0.0
     carry_all = 0.0
     if cands:
-        fa = bill(run_st, run_lt)[1]
+        fa = bill(st_sum, lt_sum)[1]
         carry_all = round(fa['carry_st'] + fa['carry_lt'] - f['carry_st'] - f['carry_lt'], 2)
     if cands and this_year:
         moves.append({'key': 'losses', 'title': 'Take losses before the year ends', 'by': dec31, 'saves': saved_losses, 'kind': 'now',
-                      'do': ((f"Sell the holding at the top of this list: its loss" if len(use) == 1 else f"Sell the {len(use)} holdings at the top of this list: their losses")
-                             + (' wipes' if len(use) == 1 else ' wipe') + " out this year's gains and" + (' takes' if len(use) == 1 else ' take') + f" up to {_law(LOSS_LIMIT[s['filing']])} off your other income. " if use else
-                             (f"This year's gains are already wiped out and the {_law(LOSS_LIMIT[s['filing']])} against other income is used, " if f['carry_st'] + f['carry_lt'] > 0
-                              else 'At the income in your settings these losses save nothing this year, ')
-                             + 'so they would carry into next year and wipe out gains then. ')
+                      'do': (("The first sale" if len(use) == 1 else f"The first {len(use)} sales")
+                             + f" could save {money_text(saved_losses)} this year after wash sales. " if use else
+                             'Recent purchases disallow these losses under the wash sale rule. ' if all(not c['carry'] for c in cands) else
+                             'At the income in your settings these sales save nothing this year. Only allowed losses can carry forward. ')
                             + (f"Losses past that carry into next year ({money_text(carry_all)} if you sold them all). " if carry_all > 0.5 and use else '')
                             + 'Tell your broker which lots to sell (the ones listed): it sells the oldest first unless you choose. '
-                            + 'Coins can be bought straight back; a stock or fund needs 31 days, in every account, or the loss waits.',
+                            + 'Coins can be bought straight back. Wait 31 days to buy a stock or fund again in any account. '
+                            + 'A replacement in an IRA can permanently disallow the loss.',
                       'rows': cands[:60], 'enough': enough + 1})
 
     # ---- gains at 0%: fill the 0% band with long-term gains and buy straight back ----
@@ -854,7 +1132,7 @@ def _plan(year, today, s, g, f, total, live, safe, model):
                 if left <= 1:
                     break
                 part = min(1.0, left / w['gain'])
-                take.append({'symbol': w['symbol'], 'account': w['account'], 'acquired': w['acquired'], 'qty': round(w['qty'] * part, 6),
+                take.append({'symbol': w['symbol'], 'account': w['account'], 'account_id': w.get('account_id'), 'acquired': w['acquired'], 'qty': round(w['qty'] * part, 6),
                              'value': round(w['value'] * part, 2), 'gain': round(w['gain'] * part, 2), 'coin': w['coin'], 'all': part > 0.999})
                 left -= w['gain'] * part
             taken = sum(x['gain'] for x in take)
@@ -990,7 +1268,9 @@ def _plan(year, today, s, g, f, total, live, safe, model):
         elif m['key'] == 'plan':
             together['plan'] = m['solo']['amount'] if m['solo']['saves'] >= m['sep']['saves'] else m['sep']['amount']
     combined = round(total - bill(loss_st if this_year else 0.0, loss_lt if this_year else 0.0, **together)[0], 2)
-    sell_all = round(bill(st=live['unrealized']['st'], lt=live['unrealized']['lt'])[0] - total, 2)
+    all_sales = [_sale_gains(lots, live['wash'].get(sym, ())) for sym, lots in live['sales'].items()]
+    gains = {term: round(sum(x[term] for x in all_sales), 2) for term in ('st', 'lt')}
+    sell_all = round(bill(**gains)[0] - total, 2)
     return {'moves': moves, 'combined': combined, 'losses': cands[:60], 'enough': enough + 1, 'soon': soon[:20], 'sell_all': sell_all,
             'carry_all': carry_all, 'open': this_year or today <= oct15}
 
@@ -1009,17 +1289,17 @@ def save(db, b):
         s['state'] = b['state']
     for k in ('state_rate', 'dependents'):
         if k in b:
-            s[k] = _num(b[k])
+            s[k] = money(b[k]) or 0.0
     for k in FLAGS:
         if k in b:
             s[k] = b[k] in (True, 1, '1', 'true', 'on', 'yes')
-    y = str(int(b.get('year') or date.today().year))
+    y = str(int(b.get('year') or market.today().year))
     for k in YEARLY:
         if k in b:
             if k == 'roth_ira' and b[k] in ('', None):
                 (s.get(k) or {}).pop(y, None)            # blank: back to what Basis sees deposited
                 continue
-            s.setdefault(k, {})[y] = _num(b[k])
+            s.setdefault(k, {})[y] = money(b[k]) or 0.0
     if 'dividend' in b:                              # {symbol, kind: 'qualified' | 'ordinary' | None}
         sym, kind = str(b['dividend'].get('symbol') or '').upper(), b['dividend'].get('kind')
         d = s.setdefault('dividends', {})

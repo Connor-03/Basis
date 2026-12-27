@@ -12,6 +12,7 @@ import json
 import os
 import shutil
 import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -25,10 +26,12 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
+from fin import p256, premium  # noqa: E402
 PY = os.path.abspath(sys.argv[sys.argv.index('--python') + 1]) if '--python' in sys.argv else sys.executable
 WIN = sys.platform == 'win32'
-MOCK, GH, APP = 8461, 8462, 8463
+MOCK, GH, APP = (int(os.environ.get('BASIS_TEST_PORT') or 8461) + n for n in range(3))
 RELEASE = {}                                      # what the stand-in GitHub serves
+SIGNER = 0x1234567890abcdef                        # a made-up signing key for the stand-in Premium server
 FAILS = []
 
 
@@ -92,6 +95,10 @@ def publish(app, version, change):
             files[rel] = f.read()
     files['VERSION'] = (version + '\n').encode()
     change(files)
+    publish_files(files, version)
+
+
+def publish_files(files, version):
     manifest = {'version': version, 'files': {k: hashlib.sha256(v).hexdigest() for k, v in files.items()}}
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, 'w', zipfile.ZIP_DEFLATED) as z:
@@ -107,6 +114,101 @@ def publish(app, version, change):
                                                       {'name': 'SHA256SUMS.txt', 'browser_download_url': f'{base}/SHA256SUMS.txt'}]}).encode()})
 
 
+def premium_answer(code, version, blob, signer=None, name=None):
+    """What the maker's server says for one code: signed, under the SHA-256 of the code. The download goes beside it."""
+    file = f'{"0a" * 20}/basis-premium-{version}.zip'
+    body = json.dumps({'id': name or premium.name_of(code), 'version': version, 'file': file, 'sha256': hashlib.sha256(blob).hexdigest(), 'notes': 'Test'})
+    r, s = p256.sign(signer or SIGNER, body.encode())
+    RELEASE.update({f'/premium/{premium.name_of(code)}.json': json.dumps({'body': body, 'sig': (r.to_bytes(32, 'big') + s.to_bytes(32, 'big')).hex()}).encode(),
+                    '/premium/' + file: blob})
+
+
+def start_free(app):
+    """The update checks start on GitHub's side, whichever Basis was built; upgrade() then moves between the two."""
+    line = b"NAME = 'free'\n"
+    with open(os.path.join(app, 'fin', 'edition.py'), 'wb') as f:
+        f.write(line)
+    path = os.path.join(app, 'MANIFEST.json')
+    with open(path, encoding='utf-8') as f:
+        manifest = json.load(f)
+    manifest['files']['fin/edition.py'] = hashlib.sha256(line).hexdigest()
+    with open(path, 'w', encoding='utf-8') as f:
+        json.dump(manifest, f)
+
+
+def upgrade(app):
+    """Settings, Upgrade: a code opens Premium, updates then come from there, and free Basis comes back."""
+    good, other = 'BASIS-ABCD-EFGH-JKMN-PQRS', 'BASIS-0000-1111-2222-3333'
+    cur = call('/api/status')[1]['version']
+
+    def build(version, edition, extra):
+        publish(app, version, lambda files: files.update({'fin/edition.py': f"NAME = '{edition}'\n".encode(), **extra}))
+        return RELEASE[f'/basis-{version}-app.zip']
+
+    def switch(to, version):
+        before = call('/api/status')[1].get('started')
+        r = call('/api/update', {'action': 'apply', 'to': to} if to else {'action': 'apply'})
+        if r[0] != 200:
+            return None
+        return wait(lambda: (lambda d: d if d.get('app') == 'basis' and d.get('started') != before and d.get('version') == version else None)(call('/api/status')[1]), 180, 'the program to come back')
+
+    blob = build(cur, 'premium', {'web/extra.js': b'// only in Premium\n', 'AGENTS.md': b'x\n'})
+    RELEASE.clear()
+    code, u = call('/api/update')
+    ok(u['premium'] == {'edition': 'free', 'code': None, 'off': False}, 'Premium starts closed, with no code')
+    ok(call('/api/update', {'action': 'apply', 'to': 'premium'})[0] == 400, 'without a code there is no Premium')
+    ok(call('/api/update', {'action': 'code', 'code': 'hello'})[0] == 400, 'something that is not a code is refused')
+    ok(call('/api/update', {'action': 'code', 'code': good})[0] == 400, 'a code nobody was given is refused')
+    premium_answer(good, cur, blob, signer=SIGNER + 1)
+    ok(call('/api/update', {'action': 'code', 'code': good})[0] == 400, 'an answer signed by someone else is refused')
+    premium_answer(good, cur, blob, name=premium.name_of(other))
+    ok(call('/api/update', {'action': 'code', 'code': good})[0] == 400, "another code's answer is refused")
+    ok(call('/api/update')[1]['premium']['code'] is None, 'and none of them was kept')
+    premium_answer(good, cur, blob)
+    code, u = call('/api/update', {'action': 'code', 'code': good.lower().replace('-', ' ')})
+    ok(code == 200 and u['premium']['code'] == 'BASIS-...-PQRS' and good not in json.dumps(u), 'a good code is kept, however it was typed, and not shown again')
+    RELEASE['/premium/' + '0a' * 20 + f'/basis-premium-{cur}.zip'] = blob[:-1] + b'?'
+    call('/api/update', {'action': 'apply', 'to': 'premium'})
+    r = wait(lambda: (lambda d: d if d.get('error') and not d['busy'] else None)(call('/api/update')[1]), 30, 'the damaged download to be refused')
+    ok(bool(r) and 'checksum' in r['error'] and not os.path.exists(os.path.join(app, 'web', 'extra.js')), f"a damaged download is not installed ({r and r['error']})")
+    premium_answer(good, cur, blob)
+    ok(bool(switch('premium', cur)), 'Premium goes in and the program restarts')
+    code, u = call('/api/update')
+    ok(u['premium']['edition'] == 'premium' and u['last'].get('switched') == 'premium' and os.path.exists(os.path.join(app, 'web', 'extra.js')), 'it is Premium now, with its own files')
+    code, m = call('/api/model', timeout=90)
+    ok(code == 200 and m['app']['edition'] == 'premium' and len(m['positions']) >= 14, 'the data is untouched')
+    newer = '9.9.20'
+    free_new = build(newer, 'free', {})
+    premium_answer(good, cur, blob)
+    ok(call('/api/update', {'action': 'check'})[1]['available'] is False, 'Premium does not look at the free releases')
+    premium_answer(good, newer, free_new)
+    call('/api/update', {'action': 'check'})
+    call('/api/update', {'action': 'apply'})
+    r = wait(lambda: (lambda d: d if d.get('error') and not d['busy'] else None)(call('/api/update')[1]), 30, 'the wrong edition to be refused')
+    ok(bool(r) and 'other Basis' in r['error'], 'a free build is not taken for a Premium one')
+    premium_answer(good, newer, build(newer, 'premium', {'web/extra.js': b'// newer\n'}))
+    ok(call('/api/update', {'action': 'check'})[1]['available'] and bool(switch(None, newer)), 'a Premium update comes from the same place')
+    del RELEASE[f'/premium/{premium.name_of(good)}.json']
+    code, u = call('/api/update', {'action': 'check'})
+    ok(code == 200 and u['premium']['off'] and not u['available'] and u['premium']['edition'] == 'premium', 'a code turned off stops the updates, Premium stays')
+    build(cur, 'free', {})
+    call('/api/update', {'action': 'apply', 'to': 'free'})
+    r = wait(lambda: (lambda d: d if d.get('error') and not d['busy'] else None)(call('/api/update')[1]), 30, 'the older free version to be refused')
+    ok(bool(r) and 'not out yet' in r['error'], 'going back never means an older version')
+    build(newer, 'free', {})
+    with open(os.path.join(app, 'MANIFEST.json'), encoding='utf-8') as f:
+        ok('web/extra.js' in json.load(f)['files'], 'the file list knows what Premium brought')
+    z = zipfile.ZipFile(io.BytesIO(RELEASE[f'/basis-{newer}-app.zip']))
+    names = {n: z.read(n) for n in z.namelist() if n not in ('MANIFEST.json', 'web/extra.js', 'AGENTS.md')}
+    publish_files(names, newer)
+    ok(bool(switch('free', newer)), 'free Basis goes back in')
+    code, u = call('/api/update')
+    ok(u['premium']['edition'] == 'free' and u['premium']['code'] == 'BASIS-...-PQRS' and not os.path.exists(os.path.join(app, 'web', 'extra.js'))
+       and not os.path.exists(os.path.join(app, 'AGENTS.md')), "Premium's files are gone and the code is still there")
+    code, m = call('/api/model', timeout=90)
+    ok(code == 200 and len(m['positions']) >= 14, 'the data is still untouched')
+
+
 def estimates():
     """The overnight estimate's math, offline: a known model comes back out of the fit, and a futures and Bitcoin
     move since the last trade moves the price by it."""
@@ -120,6 +222,9 @@ def estimates():
 
         def setting(self, k, default=None):
             return self.s.get(k, default)
+
+        def q(self, sql, args=()):
+            return []                                     # no dividends
 
     rnd = random.Random(7)
     es = [rnd.gauss(0, 0.01) for _ in range(250)]
@@ -149,11 +254,11 @@ def estimates():
     # a spot fund starts from its 4 PM close, not a thin after-hours trade under it
     t1 = t0 + 3600
     estimate._BARS['bars']['BTC-USD'] = [(t0 - 600, 60000.0), (t1 - 600, 58000.0)]
-    quotes['FND'] = {'regularMarketPrice': 40.0, 'regularMarketTime': t0, 'postMarketPrice': 37.0, 'postMarketTime': t1}
-    db.s['est_models']['models']['FND'] = {'factors': [['ES=F', 0.0], ['BTC-USD', 1.0]], 'r2': 0.999}
+    quotes['IBIT'] = {'regularMarketPrice': 40.0, 'regularMarketTime': t0, 'postMarketPrice': 37.0, 'postMarketTime': t1}
+    db.s['est_models']['models']['IBIT'] = {'factors': [['ES=F', 0.0], ['BTC-USD', 1.0]], 'r2': 0.999}
     estimate.session = lambda et=None: 'closed'
     try:
-        e = estimate.compute(db, quotes, ['FND'])['quotes'].get('FND')
+        e = estimate.compute(db, quotes, ['IBIT'])['quotes'].get('IBIT')
     finally:
         estimate.session = real
     ok(bool(e) and abs(e['price'] - 40 * 57000 / 60000) < 1e-6 and e['close'] == 40.0 and e['base'] == 37.0,
@@ -183,232 +288,333 @@ def stocks():
     db.many('INSERT INTO stock_daily(symbol, d, close, adj) VALUES(?,?,?,?)', rows)
     vd, vc, va = stock.daily(db, 'VOO')
     doom = {'cycle': {'eras': [{'start': '2020-02-24', 'peak_date': '2020-03-16', 'end': '2020-08-07', 'peak': 94, 'name': 'COVID crash'}],
-                      'current': {'start': '2026-11-02', 'peak_date': '2026-11-20', 'peak': 81, 'end': None}}}
+                      'current': {'start': '2026-11-02', 'peak_date': '2026-11-20', 'peak': 81, 'end': None, 'era': True}}}
     eu = {'cycle': {'past': [{'start': '2020-11-27', 'peak_date': '2021-02-10', 'end': '2021-04-16', 'peak': 80, 'era': True, 'name': 'Vaccine rally'}]}}
     a = stock.analyze(db, 'TST', {'today': '2026-11-24', 'price': 88.0, 'doom': doom, 'euphoria': eu, 'voo': stock.Series(vd, vc, va)})
     era, now = a['doom_eras'][0], a['doom_eras'][-1]
     ok(abs(era['fall'] + 0.40) < 1e-9 and abs(era['over'] - 0.30) < 1e-9, f"an era's fall and the euphoria peak after it are read ({era['fall']:.2f}, {era['over']:.2f})")
     ok(now['open'] and abs(now['fall'] + 0.20) < 1e-9, 'the doom cycle that is on is measured the same way')
     r = a['range']
-    ok(abs(r['doom_value'] - 66) < 1e-6 and abs(r['target'] - 143) < 1e-6 and not r['doom_solid'],
-       f"doom-era value and euphoria target follow from them ({r['doom_value']:.2f}, {r['target']:.2f}; one era is thin)")
+    dm, tm = r['doom_methods'][0], r['target_methods'][0]
+    ok(abs(dm['value'] - 66) < 1e-6 and abs(tm['value'] - 143) < 1e-6 and r['doom_value'] is None and r['target'] is None and not r['doom_solid'],
+       f"each reading follows from them ({dm['value']:.2f}, {tm['value']:.2f}); one era is too few for a value")
     ok(stock._usable([20, 400, 30, 25], 300) == [20, 30, 25] and stock._usable([20, 400, 30], 300) == [], 'extreme P/Es are left out, and so is a reading that is often extreme')
+    # closes kept by 1.0.8, which did not note a stock's splits, are read again at once: past earnings need them
+    class Y:
+        n = 0
+
+        def history(self, s, start):
+            self.n += 1
+            return {'bars': [('2026-11-20', 10.0, 10.0)], 'splits': [('2024-06-10', 10.0)], 'divs': [], 'type': 'EQUITY', 'name': s}
+    y = Y()
+    stock._put(db, 'OLD', 'daily', {'last': '2026-11-20', 'full': time.time(), 'events': '', 'type': 'EQUITY', 'name': 'Old'})
+    stock._daily(db, y, 'OLD')
+    stock._daily(db, y, 'OLD')
+    ok(y.n == 1 and stock._cached(db, 'OLD', 'daily')[0]['splits'] == [['2024-06-10', 10.0]], 'after an update from 1.0.8 a stock\'s splits are read at once, one time')
     shutil.rmtree(tmp, ignore_errors=True)
 
 
-def congress_math():
-    """Congress trades, offline: a report is read into a trade (shares, option terms, kind), and a stock's members and
-    net buying come out of the trades."""
-    from fin import congress
-    t = {'_txId': 1, '_politicianId': 'X000001', 'txDate': '2026-07-24', 'pubDate': '2026-08-24T10:00:00Z', 'txType': 'buy',
-         'price': None, 'size': 100, 'sizeRangeLow': None, 'value': 3000000, 'owner': 'spouse', 'chamber': 'house',
-         'comment': 'Description: Purchased 100 call options with a strike price of $100 and an expiration date of 6/17/27.',
-         'asset': {'assetType': 'stock-options', 'assetTicker': None}, 'issuer': {'issuerTicker': 'ABC:US', 'issuerName': 'Abc Corp'},
-         'politician': {'firstName': 'Pat', 'lastName': 'Doe', 'party': 'democrat', '_stateId': 'ca'}}
-    r = congress._row(t)
-    opt = json.loads(r[20])
-    ok(r[6] == 'ABC' and r[10] == 'buy' and opt == {'contracts': 100, 'right': 'C', 'strike': 100.0, 'expiry': '2027-06-17'},
-       'a reported option trade is read (ticker, strike, expiry)')
-    ok(congress._kind({'txType': 'buy', 'comment': 'Exercised 50 call options purchased 1/14/25'}) == 'exercise'
-       and congress._kind({'txType': 'sell', 'comment': 'Contribution of 7,704 shares to a Donor-Advised Fund'}) == 'gift',
-       'exercised calls and gifts are not counted as buys and sales')
-    ok(congress.occ({'ticker': 'ABC', 'opt': opt}) == 'ABC270617C00100000' and congress.range_of(3000000) == (1000001, 5000000),
-       'its contract symbol and reported range are worked out')
-    mk = lambda i, who, kind, d, size, price, exact=True: congress._trade({
-        'tx_id': i, 'pol_id': who, 'name': who, 'party': 'democrat', 'chamber': 'house', 'state': 'CA', 'ticker': 'ABC', 'issuer': 'Abc',
-        'asset': 'stock', 'tx_type': kind, 'kind': kind, 'tx_date': d, 'pub_date': d, 'price': price, 'size': size, 'exact': exact,
-        'value': 8000, 'owner': 'spouse', 'comment': '', 'url': '', 'opt': None})
-    trades = [mk(1, 'A', 'buy', '2026-07-24', 10000, 184.89), mk(2, 'A', 'buy', '2026-07-28', 5000, 166.84),
-              mk(3, 'B', 'sell', '2026-09-01', 100, 200.0), mk(4, 'B', 'buy', '2025-01-01', 50, 50.0, False),
-              mk(5, 'C', 'sell', '2026-10-01', 50, 100.0, False)]
-    m = {x['id']: x for x in congress.members(trades)}
-    want = (10000 * 184.89 + 5000 * 166.84) / 15000
-    ok(abs(m['A']['avg_buy'] - want) < 1e-9 and m['A']['buy_shares'] == 15000 and m['B']['sell_n'] == 1,
-       f"a member's shares and average price are added up ({m['A']['avg_buy']:.2f})")
-    rc = congress.recent(trades, '2026-11-25', 180)
-    ok(rc['buyers'] == ['A'] and rc['sellers'] == ['B'] and abs(rc['net'] - (10000 * 184.89 + 5000 * 166.84 - 20000)) < 1e-6,
-       'net buying in the last 6 months counts the dollars each way, leaving out a member under $15,000')
-    ok(congress.recent(trades, '2026-11-25', 180, ['C'])['sellers'] == ['B', 'C'], 'unless you follow them')
+def split_math():
+    """One split, two dates: Yahoo first dates it the day before the stock trades at the new price, or lists both days."""
+    from fin import db as dbm, market, sync
+    tmp = tempfile.mkdtemp(prefix='basis-split-')
+    db = dbm.DB(os.path.join(tmp, 'finance.db'))
+    kept = lambda s: db.tuples('SELECT d, ratio FROM splits WHERE symbol=? ORDER BY d', (s,))                    # noqa: E731
+    ok(market.once([('2023-10-13', 0.1), ('2023-10-16', 0.1)]) == [('2023-10-16', 0.1)], 'a split listed on two days counts once, on the later one')
+    two = [('2026-01-05', 2.0), ('2026-01-08', 3.0), ('2026-02-05', 2.0)]
+    ok(market.once(two) == two, 'splits of another ratio, or weeks apart, are each their own')
 
+    class Moved:
+        day = '2026-11-19'
 
-def _pdf(pieces):
-    """A one-page PDF with Helvetica strings at (x, y), its content inflated with zlib: a stand-in for an e-filed
-    House report."""
-    import zlib
-    esc = lambda t: t.replace('\\', '\\\\').replace('(', '\\(').replace(')', '\\)')
-    body = zlib.compress(('BT /F1 9 Tf\n' + '\n'.join(f'1 0 0 1 {x} {y} Tm ({esc(t)}) Tj' for x, y, t in pieces) + '\nET').encode('latin-1'))
-    objs = [b'<< /Type /Catalog /Pages 2 0 R >>', b'<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
-            b'<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>',
-            b'<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
-            b'<< /Length %d /Filter /FlateDecode >>\nstream\n' % len(body) + body + b'\nendstream']
-    return b'%PDF-1.4\n' + b''.join(b'%d 0 obj\n' % i + o + b'\nendobj\n' for i, o in enumerate(objs, 1)) + b'trailer << /Root 1 0 R >>\n%%EOF\n'
-
-
-def congress_filings_math():
-    """The official filings, offline: a House report's table is read out of a PDF (a scanned one is told apart), a
-    Senate report's table out of its page, names are matched to members, and the rows land in the shape Capitol
-    Trades' do. Rows read from a filing give way once Capitol Trades lists that filing, and a failing Capitol Trades
-    turns to the filings, which tests never read."""
-    import tempfile
-    from fin import congress, congress_filings as cf, db as fdb, pdftext
-    ok(pdftext.rc4(b'Key', b'Plaintext').hex() == 'bbf316e8d940af0ad3', 'RC4 (locked House PDFs) matches the known test vector')
-    head = [(25, 700, 'ID'), (65, 700, 'Owner'), (104, 700, 'Asset'), (262, 700, 'Transaction'), (326, 700, 'Date'),
-            (383, 700, 'Notification'), (447, 700, 'Amount'), (525, 700, 'Cap.'), (262, 690, 'Type'), (383, 690, 'Date'), (525, 690, 'Gains >')]
-    row = lambda y, owner, asset, typ, d, amt: ([(65, y, owner)] if owner else []) + [(104, y, asset), (262, y, typ), (326, y, d), (383, y, d), (447, y, amt)]
-    pdf = _pdf([(485, 760, 'Filing ID #20099999')] + head
-               + row(670, 'SP', 'Bloom Energy Corporation Class A', 'P', '07/24/2026', '$1,000,001 -')
-               + [(104, 660, 'Common Stock (BE) [ST]'), (447, 660, '$5,000,000'), (104, 650, 'F'), (131, 650, 'S'), (154, 650, ': New'),
-                  (104, 640, 'D'), (152, 640, ': Purchased'), (210, 640, '10,000'), (245, 640, 'shares.')]
-               + row(620, 'SP', 'Bloom Energy Corporation Class A', 'P', '07/24/2026', '$500,001 - $1,000,000')
-               + [(104, 610, 'Common Stock (BE) [OP]'),
-                  (104, 600, 'D'), (152, 600, ': Purchased 100 call options with a strike price of $100 and an expiration date of 6/17/27.')]
-               + row(580, '', 'US Treasury Bill [GS]', 'S (partial)', '08/03/2026', '$1,001 - $15,000')
-               + [(104, 570, 'S'), (131, 570, 'O'), (154, 570, ': Brokerage > IRA'),
-                  (25, 550, '* For the complete list of asset type abbreviations, please visit the Clerk.'),
-                  (43, 530, 'D: Independent professionally managed account.')])
-    txs = cf.house_trades(pdftext.pages(pdf))
-    ok(len(txs or []) == 3 and txs[0]['asset'] == 'Bloom Energy Corporation Class A Common Stock (BE) [ST]' and txs[0]['amount'] == '$1,000,001 - $5,000,000'
-       and txs[2]['type'] == 'S (partial)', f"a House report's trades are read from the PDF, wrapped lines joined ({len(txs or [])} trades)")
-    scanned = _pdf([]).replace(b'/Font << /F1 4 0 R >>', b'/XObject << /Im0 4 0 R >>')
-    ok(cf.house_trades(pdftext.pages(scanned)) is None, 'a scanned report (no text) is told apart')
-    m = {'id': 'X000001', 'name': 'Pat Doe', 'party': 'democrat', 'state': 'CA'}
-    f = {'url': f'{cf.HOUSE}/ptr-pdfs/2026/20099999.pdf', 'filed': '2026-08-20'}
-    rows = [congress._row(cf.house_item(m, f, tx, i)) for i, tx in enumerate(txs or [])]
-    if len(rows) == 3:
-        a, b, c = rows
-        ok(a[0] < 0 and a[0] == congress._row(cf.house_item(m, f, txs[0], 0))[0] and len({r[0] for r in rows}) == 3,
-           'each row gets a negative id that stays the same for the same row of the same filing')
-        ok(a[1:12] == ('X000001', 'Pat Doe', 'democrat', 'house', 'CA', 'BE', 'Bloom Energy Corporation Class A Common Stock', 'stock', 'buy', 'buy', '2026-07-24')
-           and a[12:18] == ('2026-08-20', None, 10000.0, 1, 3000000, 'spouse'),
-           'a House stock buy: ticker, day, the middle of the range, and the shares the description gives')
-        ok(json.loads(b[20] or 'null') == {'contracts': 100, 'right': 'C', 'strike': 100.0, 'expiry': '2027-06-17'} and b[8] == 'stock-options',
-           'a House option buy keeps its contracts, strike and expiry')
-        ok(c[6] is None and c[10] == 'sell' and c[16] == 8000 and c[17] == 'not-disclosed' and c[18] == 'Subholding Of: Brokerage > IRA',
-           'a partial sale with no ticker and no owner code, and nothing after the table is taken in')
-    page = '''<table><thead><tr><th>#</th><th>Transaction Date</th></tr></thead><tbody>
-      <tr><td>1</td><td> 11/05/2026 </td><td>Self</td><td><a href="https://finance.yahoo.com/quote/NVDA">NVDA</a></td>
-        <td> NVIDIA Corporation - Common Stock </td><td>Stock</td><td>Purchase</td><td>$1,001 - $15,000</td><td>--</td></tr>
-      <tr><td>2</td><td>08/20/2026</td><td>Joint</td><td>--</td><td> Williams Companies, Inc. (WMB)
-        <div class="text-muted">Option Type: Call <br/><em>Strike price:</em> $75.00 <br> <em>Expires:</em> 2026-08-21</div></td>
-        <td>Stock Option</td><td>Sale (Partial)</td><td>Over $50,000,000</td><td>Notified Sept 1</td></tr></tbody></table>'''
-    st = cf.senate_trades(page)
-    sf = {'url': f'{cf.SENATE}/search/view/ptr/99dc7269-2f99-4c8b-8d0c-a3a91328af84/', 'filed': '2026-11-25'}
-    sr = [congress._row(cf.senate_item(m, sf, tx, i)) for i, tx in enumerate(st)]
-    ok(len(sr) == 2 and sr[0][6] == 'NVDA' and sr[0][9] == 'buy' and sr[0][11] == '2026-11-05' and sr[0][16] == 8000 and sr[0][17] == 'self'
-       and sr[1][8] == 'stock-options' and sr[1][9] == 'sell' and sr[1][16] == 50000001 and congress.range_of(sr[1][16]) == (50000001, None)
-       and sr[1][18] == 'Option Type: Call Strike price: $75.00 Expires: 2026-08-21 Notified Sept 1',
-       "a Senate report's trades are read from its page (ticker, side, range, owner, the option's note)")
-    pool = [{'id': 'H1', 'name': 'Ann Lee', 'party': 'democrat', 'chamber': 'house', 'state': 'CA', 'district': 11, 'last': ['lee'], 'first': {'ann'}},
-            {'id': 'H2', 'name': 'Bo Lee', 'party': 'republican', 'chamber': 'house', 'state': 'TX', 'district': 3, 'last': ['lee'], 'first': {'bo'}},
-            {'id': 'S1', 'name': 'Rick Scott', 'party': 'republican', 'chamber': 'senate', 'state': 'FL', 'district': None, 'last': ['scott'], 'first': {'rick'}},
-            {'id': 'S2', 'name': 'Tim Scott', 'party': 'republican', 'chamber': 'senate', 'state': 'SC', 'district': None, 'last': ['scott'], 'first': {'tim'}}]
-    ok((cf.match(pool, 'house', 'Lee', 'Ann M.', 'CA', 11) or {}).get('id') == 'H1' and cf.match(pool, 'house', 'Lee', 'Ann', 'NY', 4) is None
-       and (cf.match(pool, 'senate', 'Scott', 'Tim') or {}).get('id') == 'S2' and cf.match(pool, 'senate', 'Scott', '') is None,
-       'official names are matched to members by state and district or by name, never across states or on a guess')
-    # in a throwaway database: Capitol Trades' rows win over rows from the same filing; prices come from closes kept
-    folder = tempfile.mkdtemp(prefix='basis-congress-')
-    d = fdb.DB(os.path.join(folder, 'test.db'))
-    congress.init(d)
-    official = [cf.house_item(m, f, tx, i) for i, tx in enumerate(txs or [])]
-    g = {'url': f'{cf.HOUSE}/ptr-pdfs/2026/20088888.pdf', 'filed': '2026-08-21'}           # the same report filed again
-    again = [cf.house_item(m, g, tx, i) for i, tx in enumerate(txs or [])]
-    congress._store(d, official)
-    unseen = congress._unseen(d)
-    kept = unseen(again + official[:1])
-    ok(len(again) == 3 and unseen.dropped == 2 and [r[0] for r in kept] == [again[2]['_txId'], official[0]['_txId']],
-       'a trade already kept from another filing is not added again (one with no ticker is matched by its filing only)')
-    congress._put(d, kept)
-    d.x('CREATE TABLE IF NOT EXISTS stock_daily(symbol TEXT NOT NULL, d TEXT NOT NULL, close REAL NOT NULL, adj REAL, PRIMARY KEY(symbol, d))')
-    d.x("INSERT INTO stock_daily VALUES('BE', '2026-07-23', 25.0, 25.0)")
-    bt = {t['tx_id']: t for t in congress.for_symbol(d, 'BE')}
-    first = bt.get(rows[0][0]) if rows else None
-    ok(bool(first) and first['price'] == 25.0 and first['exact'] and first['dollars'] == 250000.0 and len(bt) == 2,
-       'a row read from a filing gets the last close kept before its day, and its shares are worth that')
-    ct = {'_txId': 77, '_politicianId': 'X000001', 'txDate': '2026-07-24', 'txType': 'buy', 'price': 26.0, 'size': 10000, 'sizeRangeLow': None,
-          'value': 3000000, 'chamber': 'house', 'filingURL': f['url'], 'asset': {'assetType': 'stock', 'assetTicker': 'BE:US'},
-          'issuer': {'issuerName': 'Bloom Energy Corp', 'issuerTicker': 'BE:US'}, 'politician': {'firstName': 'Pat', 'lastName': 'Doe', 'party': 'democrat', '_stateId': 'ca'}}
-    late = cf.house_item(m, {'url': f'{cf.HOUSE}/ptr-pdfs/2026/20077777.pdf', 'filed': '2026-08-22'}, (txs or [{}])[0], 0) if txs else None
-    if late:                                         # a filing Capitol Trades skips, with a trade it has from another one
-        congress._put(d, [congress._row(late)])
-    congress._store(d, [ct])
-    said = []
-    gone = congress._drop_covered(d, log=lambda *a: said.append(' '.join(map(str, a))))
-    left = [r['tx_id'] for r in d.q('SELECT tx_id FROM congress_trades ORDER BY tx_id')]
-    ok(gone == 4 and len(left) == 2 and 77 in left and again and again[2]['_txId'] in left and congress.state(d)['official'] == 1,
-       f'once Capitol Trades lists a filing or the same trade, those rows give way to its own ({gone} replaced, {len(left)} left)')
-    real_page, real_official, before = congress._page, congress.official, os.environ.get('BASIS_TEST')
+        def history(self, s, start):
+            return {'bars': [('2026-11-20', 10.0, 10.0)], 'splits': [(self.day, 8.0)] if self.day else [], 'divs': [], 'type': 'EQUITY', 'name': s, 'currency': 'USD'}
+    was, sync.YH = sync.YH, Moved()
     try:
-        def broken(n):
-            raise ValueError('not the shape expected')
-        congress._page, congress.official = broken, lambda db, log=print, force=False: 5
-        ok(congress.refresh(d, log=lambda *a: said.append(' '.join(map(str, a)))) == 5 and any('Capitol Trades failed' in s for s in said),
-           'a failing Capitol Trades turns the refresh to the official filings, and says so')
-        congress.official = real_official
-        os.environ['BASIS_TEST'] = '1'
-        ok(congress.official(d, log=lambda *a: said.append(' '.join(map(str, a))), force=True) == 0 and 'not read in tests' in said[-1],
-           'tests never read the official filings')
+        db.many('INSERT INTO splits(symbol, d, ratio) VALUES(?,?,?)', [('OLD', '2023-10-13', 0.1), ('OLD', '2023-10-16', 0.1), ('OLD', '2025-10-16', 0.1)])
+        sync.history(db, ['MOVE'], '2026-11-01', force=True, log=lambda *a: None)
+        first = kept('MOVE')
+        Moved.day = '2026-11-20'
+        sync.history(db, ['MOVE'], '2026-11-01', force=True, log=lambda *a: None)
+        ok(first == [('2026-11-19', 8.0)] and kept('MOVE') == [('2026-11-20', 8.0)], 'a split Yahoo moves to a later day replaces the one kept before')
+        Moved.day = None
+        sync.history(db, ['MOVE'], '2026-11-01', force=True, log=lambda *a: None)
+        ok(kept('MOVE') == [('2026-11-20', 8.0)], 'and stays when an answer leaves it out')
+        ok(kept('OLD') == [('2023-10-16', 0.1), ('2025-10-16', 0.1)], 'doubles kept from before are cleaned up')
+        # Yahoo restates the days before a split, and the adjusted closes before a dividend: Basis reads them all again
+        days = [f'2026-11-{d:02d}' for d in range(2, 29)]
+
+        class Scale:
+            close, adj, asked, upto = 1.0, 1.0, [], 20
+
+            def history(self, s, start):
+                self.asked.append(start)
+                return {'bars': [(d, 100.0 * self.close, 100.0 * self.close * (self.adj if d < '2026-11-21' else 1)) for d in days[:self.upto] if d >= start],
+                        'splits': [], 'divs': [], 'type': 'EQUITY', 'name': s, 'currency': 'USD'}
+        y = sync.YH = Scale()
+        read = lambda **kw: ([setattr(Scale, k, v) for k, v in kw.items()], Scale.asked.clear(),                     # noqa: E731
+                             sync.history(db, ['SCALE'], '2026-11-02', force=True, log=lambda *a: None), list(y.asked))[-1]
+        row = lambda d: db.tuples("SELECT close, adj FROM prices WHERE symbol='SCALE' AND d=?", (d,))[0]             # noqa: E731
+        ok(read() == ['2026-11-02'] and read(upto=22) == ['2026-11-11'], 'prices that still fit are read for the last 10 days only')
+        ok(read(upto=24, adj=0.99) == ['2026-11-13', '2026-11-02'] and row('2026-11-03') == (100.0, 99.0) and row('2026-11-23') == (100.0, 100.0),
+           'after a dividend the whole history is read again, so a return over it counts the dividend')
+        ok(read(upto=26, close=0.1) == ['2026-11-15', '2026-11-02'] and abs(row('2026-11-03')[0] - 10.0) < 1e-9, 'after a split too, so no old price stays on the old scale')
+        ok(read() == ['2026-11-17'], 'and then only the last days again')
+        db.x("UPDATE symbols SET whole_at=NULL WHERE symbol='SCALE'")
+        ok(read() == ['2026-11-02'] and read() == ['2026-11-17'], 'prices from an older version are read whole once')
     finally:
-        congress._page, congress.official = real_page, real_official
-        if before is None:
-            os.environ.pop('BASIS_TEST', None)
-        else:
-            os.environ['BASIS_TEST'] = before
-        d.c.close()
-        shutil.rmtree(folder, ignore_errors=True)
+        sync.YH = was
+    shutil.rmtree(tmp, ignore_errors=True)
 
 
-def crystal_math():
-    """Crystal Ball, offline: a made-up Bitcoin with a four-year wave on a power law. The cycles are found in the
-    windows after each halving, every question gets a crowd, and the takes are replayed on past cycles."""
-    import math
-    import tempfile
-    from datetime import date, timedelta
-    from fin import crystal
-    ok(crystal._carry([0.56, 0.69, 0.75])[1] == 'drift' and crystal._carry([1.08, 1.01, 1.05]) == (1.05, 'median'),
-       'a reading that moved the same way every cycle follows its drift, otherwise its median')
-    ok(crystal.elections(2026, 2026, midterm=True) == [date(2026, 11, 3)] and crystal.elections(2028, 2028) == [date(2028, 11, 7)],
-       'US election days come out right')
-    folder = tempfile.mkdtemp(prefix='basis-crystal-')
-    start, today = date(2010, 7, 18), date.today() - timedelta(days=1)
-    peak0 = date(2013, 12, 4)
-    cm, prices = {}, []
-    for i in range((today - start).days + 1):
-        d = start + timedelta(days=i)
-        g = (d - date(2009, 1, 3)).days
-        p = 10 ** (-16.3 + 5.63 * math.log10(g)) * math.exp(1.1 * math.cos(2 * math.pi * (d - peak0).days / 1440) + 0.03 * math.sin(i * 1.7))
-        prices.append(p)
-        real = sum(prices[-400:]) / len(prices[-400:])
-        sup = 21e6 * (1 - 0.5 ** (g / 1461 / 4))
-        cm[d.isoformat()] = [p, p * sup, p / real, sup, 900 * p / 2 ** (g // 1461), 10 ** (2 + g / 700), 5e5]
-    crystal._save(folder, 'cm', cm)
-    crystal._save(folder, 'cdd_ce', {d: 5e6 for d in cm})
-    a = crystal.analyze(folder)
-    tops = [c['top'] for c in a['cycles']]
-    inside = all(0 <= (date.fromisoformat(c['top']) - date.fromisoformat(c['halving'])).days <= 730 and c['bottom'] > c['top'] for c in a['cycles'])
-    ok(len(tops) == 4 and inside, f'a cycle top in the two years after each halving, its bottom after it ({tops})')
-    crowds = {q: (Q['crowd'] or {}).get('mid') for q, Q in a['questions'].items()}
-    ok(all(crowds.values()), f'every question has a crowd ({crowds})')
-    ok(any(t['record'] for t in a['questions']['bottom_price']['takes']) and a['questions']['top_date']['record'],
-       'takes are replayed on past cycles')
-    ok(a['questions']['top_date']['crowd']['mid'] > a['as_of'], 'the next top is ahead')
-    w = a['weeks200']
-    sundays = [d for d in sorted(cm) if date.fromisoformat(d).weekday() == 6 and d < a['as_of']]
-    last = sundays[-1]
-    avg = sum(cm[d][0] for d in sundays[-200:]) / 200
-    ok(w and w['since'] == sundays[199] and w['weeks'] == len(sundays) - 199 and abs(w['series'][-2][1] - (cm[last][0] / avg - 1)) < 1e-3
-       and w['lower'] == sum(1 for r in w['series'][:-1] if r[1] < w['now']),
-       'the 200-week average is the mean of 200 weekly closes, and today is ranked against every weekly close')
-    # eras: a window the price sits in is entered, and its low is the lowest reading inside it
-    a['now'].update(top='2025-10-06', bottom_set=False)
-    a['questions']['bottom_price']['crowd'] = {'lo': 1.0, 'mid': 2.0, 'hi': 1e9}
-    a['questions']['bottom_date']['crowd'] = {'lo': '2025-10-07', 'mid': '2025-12-01', 'hi': '2026-03-01'}
-    crystal.eras(a, folder)
-    e = a['bottom_era']
-    inside = [v[0] for d, v in cm.items() if '2025-10-07' <= d <= '2026-03-01' and d <= a['cm_last']]
-    ok(e and e['entered'] and e['low']['price'] == min(inside) and os.path.exists(os.path.join(folder, 'bottom-era.json')),
-       'the bottom era is entered and keeps its lowest reading')
-    ok('top_era' in a and isinstance(a['past_top_eras'], list), 'the top era is followed')
-    shutil.rmtree(folder, ignore_errors=True)
+def wallet_math():
+    """A Bitcoin wallet's transactions (Sparrow's CSV): read, and lined up with withdrawals from another account."""
+    from types import SimpleNamespace
+    from fin import analytics, imports
+    csv_ = (b'Date (UTC),Label,Value,Balance,Fee,Value (USD),Txid\n'
+            b'2026-01-05 21:00:00,From the exchange,399000,399000,,,aa\n2026-01-06 10:00:00,Bought elsewhere,200000,599000,,,bb\n'
+            b'2026-02-02 17:00:00,Back,-599000,0,1000,,cc\n\n# Historical USD values are approximate.\n')
+    rows = imports.parse_wallet(csv_)
+    ok(imports.sniff(csv_) == 'wallet' and [r['sats'] for r in rows] == [399000, 200000, -599000] and rows[2]['fee'] == 1000,
+       'a Sparrow wallet export is recognized and read, footer left out')
+    ev = imports._wallet_event(rows[1])
+    ok(ev['kind'] == 'transfer_sec' and ev['symbol'] == 'BTC-USD' and abs(ev['qty'] - 0.002) < 1e-12 and ev['note'] == 'Bought elsewhere',
+       'each transaction is coins moved in or out, with its label')
+    t = lambda d, side, q, note=None: {'date': d, 'symbol': 'BTC-USD', 'side': side, 'qty': q, 'sub': 'transfer', 'note': note}
+    broker = SimpleNamespace(trades=[t('2026-01-05', 'out', 0.004), t('2026-02-02', 'in', 0.00598)])
+    wallet = SimpleNamespace(trades=[t('2026-01-05', 'in', 0.00399, 'From the exchange'), t('2026-01-06', 'in', 0.002, 'Bought elsewhere'),
+                                     t('2026-02-02', 'out', 0.00599, 'Back')])
+    px = SimpleNamespace(_factor=lambda sym, d: 1.0)
+    deals = analytics._coin_deals([broker, wallet], ['Broker', 'Vault'], lambda s: True, px,
+                                  ['2026-01-05', '2026-01-06', '2026-02-02'])['BTC-USD']
+    m1, r, m2 = deals['2026-01-05'][0], deals['2026-01-06'][0], deals['2026-02-02'][0]
+    ok(m1['kind'] == 'move' and (m1['from'], m1['to']) == ('Broker', 'Vault') and abs(m1['got'] - 0.00399) < 1e-12
+       and r['kind'] == 'in' and r['note'] == 'Bought elsewhere' and m2['kind'] == 'move' and (m2['from'], m2['to']) == ('Vault', 'Broker'),
+       'a withdrawal and the wallet deposit it became are one move, both ways; coins from elsewhere are received')
+
+
+def finder_math():
+    """Stock Finder: picks, modes and lenses over a few stocks (no network)."""
+    from fin import finder as fd
+    rows = [
+        {'sym': 'A', 'cats': ['ai', 'owned'], 'eps': 3.0, 'feps': 3.0, 'known': True, 'ps': 1.5, 'cap': 9e9, 'lot': 5000, 'off_high': -0.3, 'vol': 1e6},
+        {'sym': 'B', 'cats': ['bitcoin'], 'eps': -1.0, 'known': True, 'ps': 0.8, 'cap': 5e9, 'lot': 900, 'off_high': -0.5, 'vol': 2e6},
+        {'sym': 'C', 'cats': ['ai', 'bitcoin'], 'eps': 2.0, 'feps': 2.0, 'known': True, 'ps': 1.1, 'cap': 1e9, 'lot': 20000, 'off_high': -0.25, 'vol': 3e6},
+        {'sym': 'D', 'cats': ['oil'], 'eps': 5.0, 'feps': 5.0, 'known': True, 'ps': 0.5, 'cap': 2e10, 'lot': 7000, 'off_high': -0.05, 'vol': 5e6},
+    ]
+    syms = lambda r: [x['sym'] for x in r['rows']]
+    ok(syms(fd.query(rows, ['ai', 'bitcoin'], 'only', 'big')) == ['A', 'B', 'C'], 'any of the picks, the biggest first')
+    ok(syms(fd.query(rows, ['ai', 'bitcoin'], 'all', 'big')) == ['C'], 'all of the picks: only a stock in both')
+    ok(syms(fd.query(rows, ['bitcoin'], 'favor', 'big')) == ['B', 'C', 'D', 'A'], 'favor: the picks first, the rest after')
+    ok(syms(fd.query(rows, [], 'only', 'dip')) == ['A', 'C'], 'buy the dip: profitable companies 20% or more off their high, deepest first')
+    ok(syms(fd.query(rows, [], 'only', 'big', own='hide')) == ['D', 'B', 'C'], 'what you own can be left out')
+
+
+def finder_extras_math():
+    """Stock Finder extras: cheap for its industry, the next earnings day, your own lens, who's buying, the market
+    against GDP (no network: fixed rows)."""
+    from datetime import date as _d, datetime as _dt, timezone as _tz
+    from fin import finder as fd
+    soft = [{'sym': f'W{i}', 'industry': 'Software', 'sector': 'Technology', 'ps': 8.0 + i, 'cats': []} for i in range(8)]
+    steel = [{'sym': f'T{i}', 'industry': 'Steel', 'sector': 'Basic Materials', 'ps': 0.5 + i * 0.1, 'cats': []} for i in range(3)]
+    cheap = {'sym': 'CHEAP', 'industry': 'Software', 'sector': 'Technology', 'ps': 5.0, 'cats': []}
+    rows = soft + steel + [cheap]
+    fd.peers(rows)
+    ok(abs(cheap['ps_peer'] - 11.0) < 1e-9 and cheap['ps_rel'] < fd.PEER_BAR and 'cheapind' in cheap['cats'] and 'cheapind' not in soft[7]['cats'],
+       'cheap for its industry: 5 times sales is under 80% of software\'s median of 11')
+    ok(steel[0]['ps_peer'] == fd._median([r['ps'] for r in rows]), 'an industry with fewer than 8 stocks priced to sales falls back to everyone (its sector is thin too)')
+    ts = lambda iso: _dt(*map(int, iso.split('-')), 13, tzinfo=_tz.utc).timestamp()
+    today = _d(2026, 12, 10)
+    ok(fd.next_earnings({'earnings': ts('2026-10-30'), 'earn_next': ts('2027-01-29'), 'earn_est': True}, today) == ('2027-01-29', True)
+       and fd.next_earnings({'earnings': ts('2026-12-17'), 'earn_next': ts('2027-03-01')}, today) == ('2026-12-17', False)
+       and fd.next_earnings({'earnings': ts('2026-10-30')}, today) == (None, False),
+       'the next earnings day is the first one still to come, marked when it is Yahoo\'s estimate')
+    base = lambda sym, **kw: {'sym': sym, 'cats': [], 'known': True, **kw}
+    pool = [base('SOON', next_earn='2026-12-20', ps=1.0), base('LATER', next_earn='2027-02-10', ps=1.0), base('NONE', ps=1.0)]
+    got = [r['sym'] for r in fd.query(pool, [], 'only', 'big', earn_days=30, today=today)['rows']]
+    ok(sorted(got) == ['LATER', 'NONE'], 'Earnings: a stock reporting within the days picked is left out, one with no date stays')
+    mine = fd.clean_mine({'limits': {'ps_max': 4, 'div_min': 0.03, 'bogus': 1, 'fpe_max': 'x'}, 'sort': 'div'})
+    ok(mine == {'limits': {'ps_max': 4.0, 'div_min': 0.03}, 'sort': 'div'}, 'your own lens keeps only known limits with numbers')
+    pool = [base('A', ps=3.0, div=0.05), base('B', ps=3.5, div=0.04), base('C', ps=6.0, div=0.08), base('D', ps=2.0, div=None), base('E', ps=1.0, div=0.02)]
+    got = [r['sym'] for r in fd.query(pool, [], 'only', 'mine', mine=mine)['rows']]
+    ok(got == ['A', 'B'], 'your own lens: past every limit (a missing dividend fails one), sorted your way, highest dividend first')
+    us = [{'sym': 'GOOGL', 'long': 'Alphabet Inc.', 'country': 'United States', 'cap': 3e12}, {'sym': 'GOOG', 'long': 'Alphabet Inc.', 'country': 'United States', 'cap': 3e12},
+          {'sym': 'X', 'long': 'X Corp', 'country': 'United States', 'cap': 1e12}, {'sym': 'TSM', 'long': 'Taiwan Semi', 'country': 'Taiwan', 'cap': 2e12}]
+    g = fd.market_to_gdp(us, {'value': 2e12, 'q': '2026-07-01'})
+    ok(g['cap'] == 4e12 and g['ratio'] == 2.0 and g['companies'] == 2 and fd.market_to_gdp(us, {}) is None,
+       'market to GDP: US companies only, a company with two share classes counted once')
+    part = us + [{'sym': 'NEW', 'long': 'Not read yet', 'cap': 6e11}]
+    ok(fd.market_to_gdp(part, {'value': 2e12}) and fd.market_to_gdp(part + [{'sym': 'NEW2', 'long': 'Nor this', 'cap': 1e12}], {'value': 2e12}) is None,
+       'and there is no answer while the country of over a tenth of the market is still to be read')
+    now = _dt(2026, 12, 10, tzinfo=_tz.utc).timestamp()
+    tx = [{'startDate': {'raw': now - 10 * 86400}, 'transactionText': 'Purchase at price 12.50 per share.', 'value': {'raw': 50000}},
+          {'startDate': {'raw': now - 20 * 86400}, 'transactionText': 'Sale at price 14.00 per share.', 'value': {'raw': 90000}},
+          {'startDate': {'raw': now - 30 * 86400}, 'transactionText': 'Stock Award(Grant) at price 0.00 per share.'},
+          {'startDate': {'raw': now - 400 * 86400}, 'transactionText': 'Purchase at price 9.00 per share.', 'value': {'raw': 10000}}]
+    ins = fd.insider_buys(tx, now)
+    ok(ins['ins_buys'] == 1 and ins['ins_value'] == 50000 and ins['ins_last'] == '2026-11-30',
+       'insiders bought: open-market purchases in the last 6 months only (sales, grants and older buys left out)')
+    sl = fd.slim({'sym': 'Q', 'ps': 3.0, 'about': 'Long text'})
+    ok(sl['ps'] == 3.0 and 'about' not in sl, 'the page gets only the figures it shows')
+
+
+def core_cash():
+    """Fidelity's core money market fund is in its SnapTrade cash balance already: never counted twice."""
+    from fin.snaptrade import with_core
+    ok(with_core(85.48, 85.48) == 85.48 and with_core(100.0, 85.48) == 100.0, 'a balance that includes the core fund is not added to again')
+    ok(with_core(0.0, 85.48) == 85.48, 'a balance that leaves the core fund out gets it added')
+
+
+def glory_options_math():
+    """Glory Days: a call you bought counts at its worth on its last day with its stock back at the high-day price, and
+    the broker's list of contracts fills in the ones the activity rows don't have yet."""
+    from fin import analytics as an
+
+    class P:
+        star, now = {'IBIT': 50.0, 'QQQ': 30.0}, {'IBIT': 40.0, 'QQQ': 8.0}
+        splits = {}
+
+        def on(self, s, d):
+            return self.star.get(s) if d <= '2026-01-02' else self.now.get(s)
+
+        def px(self, s, d):
+            return self.on(s, d)
+
+        def _factor(self, s, d):
+            return 1.0
+    dates = ['2026-01-02', '2026-01-05', '2026-01-06']
+    call = ('IBIT 2027-06-18 C 30', 'IBIT', 'C', 30.0, '2027-06-18', 1.0)
+    put = ('QQQ 2027-09-17 P 40', 'QQQ', 'P', 40.0, '2027-09-17', 1.0)
+    # the high day: 10 IBIT and $100. Then the shares are sold at $40 for a call that cost $100 (and later a put for $50)
+    acct = {'dates': dates, 'value': [600.0, 500.0, 480.0], 'account': 'A', '_gflows': [],
+            '_glory': [({'IBIT': 10.0}, 100.0, 0.0, ()), ({}, 400.0, 0.0, (call + (100.0,),)),
+                       ({}, 350.0, 0.0, (call + (80.0,), put + (50.0,)))]}
+    transit = {'dates': dates, 'value': [0.0, 0.0, 0.0], 'account': 'In transit', '_gflows': [],
+               '_glory': [({}, 0.0, 0.0)] * 3}             # the older three-part days still work
+    hist = {'dates': dates, 'value': [600.0, 500.0, 480.0], 'flow': [0.0, 0.0, 0.0]}
+    g = an._glory(hist, [acct, transit], P())
+    ok(g and abs(g['raw'][1] - (400 + 100 * (50 - 30))) < 1e-6,
+       f"a call counts at what it would be worth with its stock back at the high-day price ({g and g['raw'][1]})")
+    ok(abs(g['raw'][2] - (350 + 2000 + 100 * (40 - 30))) < 1e-6 and abs(g['effect'][1] - (2400 - 600)) < 1e-6,
+       'a put counts at what it would be in the money then, and buying the call adds its worth less its cost')
+    opts = [{'key': call[0], 'underlying': 'IBIT', 'right': 'C', 'strike': 30.0, 'expiry': call[4], 'qty': 1.0, 'value': 80.0},
+            {'key': put[0], 'underlying': 'QQQ', 'right': 'P', 'strike': 40.0, 'expiry': put[4], 'qty': 1.0, 'value': 50.0}]
+    sm = an._glory_summary(g, [], P(), hist, dates[-1], opts)
+    ok([(b['expiry'], round(b['worth'])) for b in sm['calls_by']] == [('2027-06-18', 2000), ('2027-09-17', 1000)] and round(sm['calls_worth']) == 3000,
+       'what the contracts add, by the day each expires')
+    row = next(r for r in sm['rows'] if r.get('option', {}).get('key') == call[0])
+    ok(round(row['worth']) == 2000 and round(row['upside']) == 1920 and row['qty_high'] == 0, 'the call has its own row: worth back at the high, and what that adds')
+
+    class Rp:
+        def open_options(self):
+            return [{'key': 'SPY 2027-03-19 C 600', 'underlying': 'SPY', 'expiry': '2027-03-19', 'right': 'C', 'strike': 600.0,
+                     'qty': 5.0, 'cost': 1800.0}]
+
+    def opt(sym, exp, right, strike, units, price, avg):
+        return {'instrument': {'kind': 'option', 'option_type': 'CALL' if right == 'C' else 'PUT', 'strike_price': str(strike),
+                               'expiration_date': exp, 'multiplier': '100', 'underlying': {'symbol': sym}},
+                'units': str(units), 'price': str(price), 'cost_basis': str(avg)}
+    snap = [opt('SPY', '2027-03-19', 'C', 600, 7, 1.78, (1800 + 2 * 183) / 700), opt('ACME', '2028-01-21', 'C', 8, 1, 3.4, 3.65),
+            opt('XYZ', '2026-12-18', 'C', 65, -2, 0.03, 0.02), opt('OLD', '2025-01-17', 'C', 5, 1, 0.0, 1.0)]
+
+    class D:
+        def one(self, q, args=()):
+            return {'options': json.dumps(snap)}
+        def tuples(self, q, args=()):
+            return []
+    evs = {e['option']['key']: e for e in an._pending_options(D(), {'id': 1}, Rp(), '2026-12-01')}
+    ok(sorted(evs) == ['ACME 2028-01-21 C 8', 'SPY 2027-03-19 C 600', 'XYZ 2026-12-18 C 65'], f'the contracts the rows lack, none expired ({sorted(evs)})')
+    ib, asst, intc = evs['SPY 2027-03-19 C 600'], evs['ACME 2028-01-21 C 8'], evs['XYZ 2026-12-18 C 65']
+    ok(ib['qty'] == 2 and ib['code'] == 'BTO' and abs(ib['amount'] + 366) < 0.01, f"two more calls at what they cost beyond the five the rows have ({ib['amount']:.2f})")
+    ok(asst['side'] == 'buy' and abs(asst['amount'] + 365) < 0.01 and intc['code'] == 'STO' and abs(intc['amount'] - 4) < 0.01,
+       'a new call bought and a new call sold, at the broker\'s cost')
+
+
+def btc_options_math():
+    """The Bitcoin tab: calls you bought on bitcoin funds and companies count as temporary sats (bitcoin in 100 shares
+    times delta) in the stack's total, each day and each reading, and their parts add up."""
+    import tempfile as tf
+    from datetime import date, datetime, timezone
+    from fin import bitcoin as bt
+    from fin import options as optlib
+    from fin.db import DB
+    longs = [{'key': 'IBIT 2027-06-18 C 40', 'underlying': 'IBIT', 'right': 'C', 'strike': 40.0, 'expiry': '2027-06-18', 'qty': 3.0,
+              'value': 3 * 100 * 4.0, 'mark': 4.0, 'underlying_price': 38.0},
+             {'key': 'IBIT 2027-06-18 C 40', 'underlying': 'IBIT', 'right': 'C', 'strike': 40.0, 'expiry': '2027-06-18', 'qty': 2.0,
+              'value': 2 * 100 * 4.0, 'mark': 4.0, 'underlying_price': 38.0},
+             {'key': 'NVDA 2027-06-18 C 200', 'underlying': 'NVDA', 'right': 'C', 'strike': 200.0, 'expiry': '2027-06-18', 'qty': 1.0,
+              'value': 900.0, 'mark': 9.0, 'underlying_price': 180.0}]
+    bps = 0.0005
+    o = bt.option_sats(longs, lambda s: {'regularMarketPrice': 38.0} if s == 'IBIT' else {}, {'IBIT': bps}, '2026-12-01')
+    r = o and o['rows'][0]
+    ok(o and len(o['rows']) == 1 and r['qty'] == 5, 'contracts on a bitcoin fund are counted, one row across accounts; a stock with no bitcoin is not')
+    t = (date(2027, 6, 18) - date(2026, 12, 1)).days / 365
+    back = r and optlib.bs(38.0, 40.0, t, r['iv'], 0.04, 'C')[0]
+    ok(r and abs(back - 4.0) < 0.01 and 0.3 < r['delta'] < 0.8, f"the volatility its price implies prices it back (delta {r and round(r['delta'], 3)})")
+    ok(r and abs(r['sats'] - 5 * 100 * bps * 1e8 * r['delta']) < 1 and abs(o['full'] - 5 * 100 * bps * 1e8) < 1,
+       'sats now: the bitcoin in its shares times its delta; up to: all of it')
+    held = {r['key']: {'underlying': 'IBIT', 'right': 'C', 'strike': 40.0, 'expiry': '2027-06-18', 'held': [['2026-11-27', 5.0]],
+                       'px': [['2026-11-27', 30.0], ['2026-11-30', 38.0], ['2026-12-01', 38.0]]}}
+    days = ['2026-11-26', '2026-11-27', '2026-11-30', '2026-12-01']
+    key = r['key']
+    x = bt._opt_days(held, days, {'IBIT': bps}, o, {}, [None] * 4)[key]
+    ok(x['q'] == [0, 5, 5, 5] and 0 < x['one'][1] < x['one'][2] and abs(5 * x['one'][-1] - o['sats']) < 1e-6,
+       'each day of a call: none before the first, more as the stock climbs, today as now')
+    row = {'symbol': 'IBIT', 'kind': 'fund', 'qty': 100.0, 'bps': bps, 'sats': 100 * bps * bt.COIN, 'acct_qty': {'A': 100.0}}
+    m = {'btc_held': {'IBIT': [['2026-11-26', 100.0]]}, 'btc_opts': held, 'history': {'dates': days}}
+    st = bt._stack(m, {'IBIT': bps}, [row], row['sats'], opt=o)
+    ok(st['sats'][0] == round(row['sats']) and abs(st['sats'][-1] - row['sats'] - o['sats']) <= 1 and st['opt'][0] == 0 and abs(st['opt'][-1] - o['sats']) <= 1
+       and all(abs(sum(v[i] for v in st['by'].values()) - st['sats'][i]) <= 2 for i in range(4)), 'the stack is shares and calls together, and its holdings add up to it')
+    ok(all(abs(st['sats'][i] - st['sats'][i - 1] - st['from_trades'][i] - st['from_shares'][i]) <= 3 for i in (1, 2, 3))
+       and st['trades'][-1] == st['sats'][-1] and [(e['date'], e['symbol'], e['qty']) for e in st['events']][-1] == ('2026-11-27', key, 5),
+       'a day\'s change splits into buying the calls and their delta moving')
+    sold = bt._stack({**m, 'btc_opts': {key: {**held[key], 'held': [['2026-11-27', 5.0], ['2026-12-01', 0.0]]}}}, {'IBIT': bps}, [row], row['sats'])
+    ok(sold['sats'][-1] == round(row['sats']) and sold['from_shares'][-1] == 0 and sold['events'][-1]['qty'] == -5 and sold['opt'][2] > 0,
+       'calls sold come off the stack as a sale')
+    db = DB(os.path.join(tf.mkdtemp(prefix='basis-stack-'), 's.db'))
+    state = {'btc': 76000.0, 'sats': row['sats'], 'rows': [row], 'opt': o}
+    bt.record_stack(db, state)
+    by = json.dumps({'IBIT': [100.0, bps, {'A': 100.0}]})
+    t1, t0 = int(time.time()) - 600, int(datetime(2026, 11, 30, 23, 0, tzinfo=timezone.utc).timestamp())
+    db.x('INSERT INTO btc_stack VALUES (?,?,?)', (t1, row['sats'], '{"btc":76000,"by":%s,"opt":%d}' % (by, o['sats'] / 2)))
+    db.x('INSERT INTO btc_stack VALUES (?,?,?)', (t0, row['sats'], '{"btc":76000,"by":%s}' % by))
+    pts = bt.stack_points(db, 0, lambda: st)
+    ok(len(pts) == 3 and all(abs(p[1] - sum(q[0] * q[1] for q in p[3].values()) * bt.COIN) <= 2 and p[3][key][0] == 5 for p in pts)
+       and abs(pts[2][1] - row['sats'] - o['sats']) <= 1 and abs(pts[1][4] - o['sats'] / 2) <= 1 and abs(pts[0][4] - st['opt'][2]) <= 1,
+       'every reading is the whole stack, the ones from before contracts were kept too')
+    ok(bt._day_opts(st, int(datetime(2026, 11, 27, 15, 0, tzinfo=timezone.utc).timestamp())) == {}, 'before the close of the day a call was bought, none')
+
+
+def figures_math():
+    """A treasury company's own figures changing: logged once per change, and split into the bitcoin it bought, its new
+    shares and what it owes, which with Bitcoin's price add up to the day's move in a holding's sats."""
+    import tempfile as tf
+    from fin import bitcoin
+    from fin.db import DB
+    db = DB(os.path.join(tf.mkdtemp(prefix='basis-figs-'), 'f.db'))
+    bitcoin._FIG_LAST.clear()
+    co = lambda h, s, o: {'held': h, 'shares': s, 'owed': o, 'verified': True, 'source': {'by': 'Acme'}}
+    bitcoin.log_figures(db, 'ACME', co(1000.0, 1e6, 20e6), now=1_000)
+    bitcoin.log_figures(db, 'ACME', co(1000.0, 1e6 * (1 + 1e-9), 20e6), now=2_000)      # float noise: no change
+    bitcoin.log_figures(db, 'ACME', co(1010.0, 1.02e6, 18e6), now=3_000)
+    fl = bitcoin.figures(db)['ACME']
+    ok([f['ts'] for f in fl] == [1_000, 3_000], 'a company\'s figures are kept once per real change')
+    q, p0, p1 = 50.0, 40_000.0, 44_000.0
+    b0, b1 = bitcoin._co_bps(fl[0], p0), bitcoin._co_bps(fl[1], p1)
+    parts = bitcoin._fig_parts(fl[0], fl[1], q, p1)
+    price = q * (bitcoin._co_bps(fl[0], p1) - b0) * bitcoin.COIN
+    whole = q * (b1 - b0) * bitcoin.COIN
+    ok(parts['btc'] == 10 and parts['shares'] == 20_000 and parts['usd'] == -2_000_000 and parts['diluted'] < 0 < parts['bought']
+       and abs(price + parts['bought'] + parts['diluted'] + parts['owed_sats'] - whole) <= 2,
+       'bought, new shares and what it owes, with the price, add up to the move in sats')
+    model = {'btc_held': {'ACME': [['2026-01-01', q]]}, 'history': {'dates': ['2026-01-01', '2026-01-02']}}
+    fl[0]['day'], fl[1]['day'] = '2025-12-31', '2026-01-02'
+    row = {'symbol': 'ACME', 'kind': 'company', 'held': 1010.0, 'shares': 1.02e6, 'owed': 18e6, 'source': {'by': 'Acme'}, 'sats': q * b1 * bitcoin.COIN}
+    st = bitcoin._stack(model, {'ACME': b1}, [row], row['sats'], {'2026-01-01': p0, '2026-01-02': p1}, p1, {'ACME': fl})
+    ev = st['co_events']
+    ok(len(ev) == 1 and ev[0]['date'] == '2026-01-02' and ev[0]['bought'] == parts['bought'] and st['btc'] == [p0, p1]
+       and abs(st['by']['ACME'][0] - q * b0 * bitcoin.COIN) <= 1,
+       'the stack uses each day\'s figures and shows the day they changed')
 
 
 def fx_region_math():
@@ -462,284 +668,26 @@ def desk_notes_math():
     ok(len(notes) == 1 and notes[0]['title'] == 'T' and push.desk_since(db, last)[0] == [], 'the window reads what is new since its last look')
 
 
-def buyback_math():
-    """Covered calls, offline: a call-away is asked about once, a yes starts a plan, puts sold since count toward it, puts
-    assigned and 100-share buys bring the shares back; a call-away at a loss opens a wash sale window. The menu pitches
-    only puts one account's free cash secures (never with a margin loan), never above the price the shares went for or
-    today's price, and rolls a call in the money for a credit."""
-    import tempfile
-    from datetime import date, datetime, timedelta, timezone
-    from fin import buyback, db as fdb, options
-    folder = tempfile.mkdtemp(prefix='basis-buyback-')
-    d = fdb.DB(os.path.join(folder, 'b.db'))
-    d.set_setting('sells_options', True)
-    call_row = lambda k: {'date': '2026-11-20', 'key': f'ABC 2026-11-20 C {k}', 'underlying': 'ABC', 'qty': 1.0, 'pnl': 120.0,
-                          'premium': 120.0, 'how': 'assignment (in stock basis)', 'known': True, 'short': True, 'right': 'C'}
-    acct = {'id': 1, 'name': 'Brokerage', 'kind': 'taxable', 'options': [], 'opt_realized': [call_row(50), call_row(52)],
-            'trades': [{'date': '2026-11-20', 'symbol': 'ABC', 'side': 'sell', 'qty': 100, 'price': k, 'amount': 100 * k, 'sub': 'assignment'} for k in (50, 52)],
-            'realized': [{'date': '2026-11-20', 'symbol': 'ABC', 'qty': 100, 'proceeds': 100 * k + 120, 'cost': 5600, 'gain': 100 * k + 120 - 5600} for k in (50, 52)]}
-    model = {'accounts': [acct]}
-    pend = buyback.pending(d, model, '2026-11-25')
-    ok(len(pend) == 1 and pend[0]['contracts'] == 2 and pend[0]['strike'] == 50 and pend[0]['avg_strike'] == 51,
-       'two calls assigned the same day are one call-away: 200 shares, lowest strike $50, average $51')
-    ok(pend[0]['loss'] == 760 and pend[0]['wash_until'] == '2026-12-20', 'sold at a $760 loss, so a wash sale window runs to 12/20')
-    ok(not buyback.pending(d, model, '2026-12-31'), 'an old call-away is not asked about')
-    buyback.answer(d, model, pend[0]['key'], True, '2026-11-25')
-    plan = buyback.active(d, model, '2026-11-25')[0]
-    ok(not buyback.pending(d, model, '2026-11-25') and plan['mode'] == 'below' and plan['cap'] == 50 and plan['to_sell'] == 2,
-       'a yes is asked once and starts a plan: puts at or under $50, two to sell')
-    acct['options'].append({'key': 'ABC 2026-11-27 P 48', 'underlying': 'ABC', 'right': 'P', 'strike': 48.0, 'expiry': '2026-11-27',
-                            'qty': -1.0, 'cost': -90.0, 'pnl': 40.0, 'quoted': True, 'status': 'open'})
-    ok(buyback.active(d, model, '2026-11-25')[0]['to_sell'] == 1, 'an open put on it counts toward the plan')
-    acct['options'].clear()
-    acct['opt_realized'].append({'date': '2026-11-27', 'key': 'ABC 2026-11-27 P 48', 'underlying': 'ABC', 'qty': 1.0, 'pnl': 90.0,
-                                 'premium': 90.0, 'how': 'assignment (in stock basis)', 'known': True, 'short': True, 'right': 'P', 'opened': '2026-11-23'})
-    acct['trades'] += [{'date': '2026-11-27', 'symbol': 'ABC', 'side': 'buy', 'qty': 100, 'price': 48, 'amount': -4800, 'sub': 'assignment'},
-                       {'date': '2026-12-01', 'symbol': 'ABC', 'side': 'buy', 'qty': 10, 'price': 47, 'amount': -470, 'sub': None}]
-    p = buyback.plans(d, model, '2026-12-02')[0]
-    ok(p['status'] == 'part' and p['back'] == 100 and p['via_put'] == 100 and p['kept'] == 90 and p['washed'],
-       'an assigned put brings 100 back (inside the wash window); a 10-share buy does not count')
-    acct['trades'].append({'date': '2026-12-04', 'symbol': 'ABC', 'side': 'buy', 'qty': 100, 'price': 47, 'amount': -4700, 'sub': None})
-    p = buyback.plans(d, model, '2026-12-05')[0]
-    ok(p['status'] == 'back' and p['avg_back'] == 47.5 and p['round_trip'] == 790 and not buyback.active(d, model, '2026-12-05'),
-       f"a 100-share buy finishes it: back at $47.50 against $51, {p['round_trip']:+.0f} with the put premium")
-    buyback.stop(d, model, 'ABC')
-    ok(not buyback.plans(d, model, '2026-12-05') and buyback.record(d, model)[0]['round_trip'] == 790,
-       'clearing a finished plan takes it off the page and keeps it in the record')
-
-    # a call that finished in the money, then the broker's report a day later: one call-away; let go: not asked
-    acct2 = {'id': 2, 'name': 'Other', 'kind': 'taxable', 'opt_realized': [], 'trades': [], 'realized': [],
-             'options': [{'key': 'XYZ 2026-11-27 C 30', 'underlying': 'XYZ', 'right': 'C', 'strike': 30.0, 'expiry': '2026-11-27',
-                          'qty': -1.0, 'cost': -50.0, 'status': 'probably assigned'}]}
-    m2 = {'accounts': [acct2]}
-    ok([e['probable'] for e in buyback.pending(d, m2, '2026-11-28')] == [True], 'a call that finished in the money is asked about as probable')
-    acct2['opt_realized'].append({'date': '2026-11-30', 'key': 'XYZ 2026-11-27 C 30', 'underlying': 'XYZ', 'qty': 1.0, 'pnl': 50.0, 'premium': 50.0,
-                                  'how': 'assignment (in stock basis)', 'known': True, 'short': True, 'right': 'C'})
-    ev = buyback.events(m2)
-    ok(len(ev) == 1 and not ev[0]['probable'], "the broker's report three days later is the same call-away, not a second one")
-    buyback.keep_answer(d, '2:XYZ 2026-11-27 C 30', False)
-    ok(not buyback.pending(d, m2, '2026-11-30'), 'letting the shares go before expiry means no question after')
-    acct2['options'] = [{'key': 'XYZ 2026-12-04 C 30', 'underlying': 'XYZ', 'right': 'C', 'strike': 30.0, 'expiry': '2026-12-04',
-                         'qty': -1.0, 'cost': -60.0, 'status': 'open', 'underlying_price': 33.0}]
-    ok([c['symbol'] for c in buyback.itm_calls(d, m2, '2026-12-03')] == ['XYZ'] and not buyback.itm_calls(d, m2, '2026-11-30'),
-       'a covered call in the money asks whether to keep the shares in its last two days')
-    buyback.keep_answer(d, '2:XYZ 2026-12-04 C 30', True)
-    ok(not buyback.itm_calls(d, m2, '2026-12-03') and buyback.itm_calls(d, m2, '2026-12-03', every=True)[0]['answer'] == 'keep',
-       'keeping the shares is remembered: not asked again')
-    acct2['options'] = [{'key': 'XYZ 2026-12-11 C 30', 'underlying': 'XYZ', 'right': 'C', 'strike': 30.0, 'expiry': '2026-12-11',
-                         'qty': -1.0, 'cost': -70.0, 'status': 'open', 'underlying_price': 33.0}]
-    c = buyback.itm_calls(d, m2, '2026-12-10', every=True)
-    ok(not buyback.itm_calls(d, m2, '2026-12-10') and c[0]['answer'] == 'keep' and c[0]['carried'],
-       'and carries to the call it was rolled into')
-    acct2['options'][0]['key'] = 'XYZ 2027-05-07 C 30'
-    acct2['options'][0]['expiry'] = '2027-05-07'
-    ok([x['symbol'] for x in buyback.itm_calls(d, m2, '2027-05-06')] == ['XYZ'], 'but not to a call sold months later')
-
-    # the menu: puts sized to free cash, never with margin; a put after the wash window; rolls for a call in the money
-    fri = options.target_friday()
-    exps = [fri + timedelta(days=7 * i) for i in range(0, 9)]
-    stamp = lambda x: int(datetime(x.year, x.month, x.day, tzinfo=timezone.utc).timestamp())
-
-    class Chains:
-        def options(self, sym, exp=None):
-            e = exp or stamp(fri)
-            wk = max(1, (datetime.fromtimestamp(e, timezone.utc).date() - fri).days // 7 + 1)
-            puts = [{'strike': float(k), 'bid': (0.4 + (k - 45) * 0.3) * wk, 'ask': (0.5 + (k - 45) * 0.3) * wk, 'impliedVolatility': 0.5,
-                     'openInterest': 500, 'contractSymbol': f'{sym}P{k}'} for k in range(45, 56)]
-            calls = [{'strike': float(k), 'bid': max(0.05, 53 - k) + 0.6 * wk, 'ask': max(0.05, 53 - k) + 0.7 * wk, 'impliedVolatility': 0.5,
-                      'openInterest': 500, 'contractSymbol': f'{sym}C{k}'} for k in range(45, 60)]
-            return {'expirations': [stamp(x) for x in exps], 'expiration': e, 'calls': calls, 'puts': puts}
-
-    class Bars:
-        bars = {}
-    menu = options.Menu(Chains(), d)
-    cash = lambda c, margin=False: {'positions': [], 'options': {'open': []}, 'margin': [],
-                                    'accounts': [{'id': 1, 'name': 'Brokerage', 'kind': 'taxable', 'is_margin': margin, 'cash': c, 'options': []}]}
-    plan = {'symbol': 'ABC', 'mode': 'below', 'cap': 50.0, 'strike': 50.0, 'to_sell': 2, 'puts_open': [], 'price': None, 'account_id': 1}
-    rows = lambda model, px, pl: menu.build(model, {'ABC': {'regularMarketPrice': px}}, Bars(), {'watch': ['ABC']}, [pl])['buyback']['ABC']
-    r1, r2, r3 = rows(cash(20000), 53, plan)['rows'][0], rows(cash(20000), 48.6, plan)['rows'][0], rows(cash(20000), 53, {**plan, 'mode': 'any', 'cap': None})['rows'][0]
-    ok(r1['strike'] == 50 and r1['contracts'] == 2 and r2['strike'] == 48 and r3['strike'] == 53,
-       'the menu pitches the highest strike allowed: $50 at a $53 price, $48 at $48.60, $53 with any strike')
-    ok(rows(cash(7000), 53, plan)['rows'][0]['contracts'] == 1, 'with cash for one contract, it pitches one')
-    mg = lambda excess: {**cash(-3000, True), 'margin': [{'account': 'Brokerage', 'excess': excess, 'equity': 0, 'requirement': 0, 'rows': [], 'cash_confirmed': True}]}
-    rule = {'watch': ['ABC'], 'margin_floor': 2000}
-    on_margin = lambda excess: menu.build(mg(excess), {'ABC': {'regularMarketPrice': 53}}, Bars(), rule, [plan])['buyback']['ABC']
-    ok([r['contracts'] for r in on_margin(8000)['rows']][:1] == [1] and not on_margin(6000)['rows'] and 'room' in on_margin(6000)['note'],
-       'a margin account secures a put from its buffer over the alert line: $8,000 holds one $50 put, $6,000 none')
-    wash = rows(cash(20000), 53, {**plan, 'loss': 760.0, 'wash_until': (fri + timedelta(days=10)).isoformat()})['rows']
-    ok(any(r['pick'] == 'after_wash' and r['expiry'] > (fri + timedelta(days=10)).isoformat() for r in wash),
-       'inside a wash sale window it also offers a put that expires after it')
-    class NoBid(Chains):
-        def options(self, sym, exp=None):
-            ch = super().options(sym, exp)
-            for o in ch['puts']:
-                if o['strike'] == 50:
-                    o['bid'], o['ask'], o['impliedVolatility'] = 0.0, 0.9, 4.5      # an ask, nobody bidding, a wild IV
-                if o['strike'] == 49:
-                    o['bid'], o['ask'] = 0.10, 0.60                              # a wide spread
-            return ch
-    nb = options.Menu(NoBid(), d).build(cash(20000), {'ABC': {'regularMarketPrice': 53}}, Bars(), {'watch': ['ABC']}, [plan])['buyback']['ABC']['rows'][0]
-    ok(nb['strike'] == 49 and nb['premium_kind'] == 'bid' and abs(nb['premium'] - 0.10) < 1e-9,
-       'a contract nobody bids on is never pitched; a wide spread counts the bid, not the middle')
-    built = menu.build(cash(20000), {'ABC': {'regularMarketPrice': 53}}, Bars(), {'watch': ['ABC']}, [plan])
-    ok(not any(x['symbol'] == 'ABC' for x in built['puts'] + built['skips']), 'and keeps it out of the regular put list')
-    itm = cash(0)
-    itm['accounts'][0]['options'] = [{'key': 'ABC C 50', 'underlying': 'ABC', 'right': 'C', 'strike': 50.0, 'expiry': fri.isoformat(),
-                                      'qty': -1.0, 'cost': -80.0, 'status': 'open', 'underlying_price': 53.0}]
-    rl = menu.build(itm, {'ABC': {'regularMarketPrice': 53}}, Bars(), {}, [])['rolls']
-    up = next((c for c in rl[0]['choices'] if c['kind'] == 'up'), None) if rl else None
-    ok(up and up['net'] >= 0 and up['strike'] > 50 and up['expiry'] > fri.isoformat(),
-       f"a covered call in the money gets a roll up and out for a credit ({up and up['strike']} call {up and up['expiry']})")
-    ok(rl[0]['verdict'] == 'next' and rl[0]['pick']['expiry'] == (fri + timedelta(days=7)).isoformat() and rl[0]['pick']['strike'] == 50
-       and len(rl[0]['ladder']) == 8 and rl[0].get('timing') and rl[0]['pick']['order']['side'] == 'credit' and rl[0]['pick']['order']['limit'] > 0,
-       f"next week at the same strike meets a 1% weekly target ({rl[0]['pick']['yield_wk'] * 100:.1f}%), with a time to roll")
-    hi = menu.rolls(itm, {'ABC': {'regularMarketPrice': 53}}, {'target_low': 2.0})[0]
-    ok(hi['verdict'] == 'thin' and hi['pick'], 'no roll meets a 2% weekly target: it says so and names the one that pays the most a week')
-    shutil.rmtree(folder, ignore_errors=True)
-
-def theta_math():
-    """Time decay and roll timing, offline (fin/theta.py): the session clock skips nights and weekends; with the share
-    price flat, what has decayed is the time value sold less the time value left; a call near the strike pays the most to
-    roll at the end of its life, one deep in the money pays the most now; the roll ladder picks the nearest expiry that
-    meets the weekly target and says when none does."""
-    from datetime import datetime, timedelta
-    from fin import theta
-    c = theta.Clock(datetime(2026, 11, 30).date(), datetime(2026, 12, 11).date())
-    fri, mon = datetime(2026, 12, 4, 16, 0), datetime(2026, 12, 7, 9, 30)
-    ok(abs(c.at(mon) - c.at(fri)) < 1e-9 and abs(c.at(datetime(2026, 12, 7, 12, 45)) - c.at(mon) - 0.5) < 1e-9,
-       'the clock stands still from Friday close to Monday open, and half a session is half a day')
-    iv = theta.implied(theta.price(100, 105, 4, 0.6, 'C'), 100, 105, 4, 'C')
-    ok(iv and abs(iv - 0.6) < 1e-4, 'the volatility read back from a price is the one that made it')
-    # a 105 call sold Monday at the open with the price flat at 100 all week, looked at Wednesday at the close
-    sold = datetime(2026, 11, 30, 9, 30)
-    end = c.close(datetime(2026, 12, 4).date())
-    p0 = theta.price(100, 105, end - c.at(sold), 0.6, 'C')
-    now = datetime(2026, 12, 2, 16, 0)
-    mark = theta.price(100, 105, end - c.at(now), 0.6, 'C')
-    bars = []
-    t = sold
-    while t < now:
-        if t.weekday() < 5 and 570 <= t.hour * 60 + t.minute < 960:
-            bars.append((theta.unix(t), 100.0, 100.0))
-        t += timedelta(minutes=5)
-    o = {'key': 'X 2026-12-04 C 105', 'underlying': 'X', 'right': 'C', 'strike': 105.0, 'expiry': '2026-12-04', 'qty': -1.0,
-         'cost': -p0 * 100, 'lots': [{'date': '2026-11-30', 'ts': '2026-11-30T14:30:00Z', 'qty': 1.0, 'amount': p0 * 100}]}
-    tr = theta.track(o, 100.0, mark, bars, now=now)
-    want = (p0 - mark) / p0
-    ok(tr and abs(tr['decayed'] - (p0 - mark)) < 0.002 and abs(tr['harvested'] - want) < 0.005,
-       f"price flat: {tr and tr['harvested'] * 100:.0f}% of the time decay in, the time value sold less what is left ({want * 100:.0f}%)")
-    ok(tr['history'][0][1] == round(p0, 4) and abs(tr['ahead'][-1][1]) < 1e-9, 'the chart starts at the sale and reaches nothing by expiry')
-    # rolling a call just in the money two days out into next week: best at the end; deep in the money: now
-    s = 106.0
-    old = {'strike': 105.0, 'expiry': '2026-12-04', 'mid': theta.price(s, 105, 2, 0.6, 'C')}
-    new = {'strike': 105.0, 'expiry': '2026-12-11', 'mid': theta.price(s, 105, 7, 0.6, 'C')}
-    tm = theta.timing(old, new, s, new['mid'] - old['mid'] - 0.03, now=now)
-    ok(tm and tm['rec'] == len(tm['points']) - 1 and tm['points'][tm['rec']]['label'] == 'Friday 3:30 PM' and tm['gain'] > 0.3,
-       f"near the strike the credit grows to Friday: +{tm and tm['gain']:.2f} a share by 3:30 PM")
-    ok(abs(tm['points'][0]['credit'] - (new['mid'] - old['mid'] - 0.03)) < 1e-9 and tm.get('up5') is not None and tm.get('down5') is None,
-       'it starts from what the roll pays now, and says a 5% drop leaves nothing to roll')
-    deep = {'strike': 80.0, 'expiry': '2026-12-04', 'mid': 26.0}
-    later = {'strike': 80.0, 'expiry': '2026-12-11', 'mid': theta.price(s, 80, 7, 0.6, 'C')}
-    tm2 = theta.timing(deep, later, s, later['mid'] - 26.0, now=now)
-    ok(tm2 and tm2['rec'] == 0, 'deep in the money with no time value left: roll now')
-    # the price to name, and the room a thin market gets
-    easy = theta.roll_price({'bid': 1.00, 'ask': 1.04, 'openInterest': 900}, {'bid': 1.50, 'ask': 1.54, 'openInterest': 400})
-    ok(easy['tier'] == 'liquid' and easy['side'] == 'credit' and easy['limit'] == 0.49 and abs(easy['last'] - 0.46) < 1e-9,
-       'an easy roll: Credit $0.49 (a fifth of the way from the $0.50 middle to the $0.46 natural price), walked no lower than $0.46')
-    thin = theta.roll_price({'bid': 0.80, 'ask': 1.10, 'openInterest': 8}, {'bid': 0.90, 'ask': 1.40, 'openInterest': 15})
-    ok(thin['tier'] == 'thin' and thin['side'] == 'credit' and thin['limit'] == 0.01 and thin['step'] == 0.05,
-       'a thin roll starts halfway from the $0.20 middle to the $0.20 debit natural: about even, so the smallest credit, in 5-cent steps')
-    ok(theta.deadline(datetime(2026, 12, 4).date(), now, 'thin') == datetime(2026, 12, 3, 15, 30)
-       and theta.deadline(datetime(2026, 12, 4).date(), now, 'fair') == datetime(2026, 12, 4, 14, 0)
-       and theta.deadline(datetime(2026, 12, 4).date(), datetime(2026, 12, 4, 13, 0), 'thin') == datetime(2026, 12, 4, 15, 30),
-       'a thin market ends the window the day before expiry, a fair one at 2 PM on the day, and on the day itself whatever is left')
-
-
-def goal_math():
-    """The weekly premium goal, offline (fin/goal.py): the goal is the larger of today's loan and the last three months
-    of charges; a week's premium is sales less buy-backs, Monday to Sunday; the rhythm follows each expiry calendar."""
-    from datetime import date, timedelta
-    from fin import goal
-    model = {'today': '2026-12-04', 'margin': [{'interest_year': -5200.0, 'rate': 0.05}],
-             'costs': {'margin_interest_by_month': [{'month': '2026-09', 'amount': 130.0}, {'month': '2026-10', 'amount': 130.0},
-                                                    {'month': '2026-11', 'amount': 130.0}, {'month': '2026-12', 'amount': 999.0}]},
-             'accounts': [{'name': 'A', 'opt_cash': [
-                 {'date': '2026-11-30', 'amount': 40.0, 'underlying': 'XYZ', 'right': 'C', 'key': 'k1', 'qty': 1, 'how': 'sold'},
-                 {'date': '2026-12-02', 'amount': -15.0, 'underlying': 'XYZ', 'right': 'C', 'key': 'k1', 'qty': 1, 'how': 'bought back'},
-                 {'date': '2026-12-02', 'amount': 25.0, 'underlying': 'XYZ', 'right': 'P', 'key': 'k2', 'qty': 1, 'how': 'sold'},
-                 {'date': '2026-11-29', 'amount': 500.0, 'underlying': 'XYZ', 'right': 'C', 'key': 'k0', 'qty': 1, 'how': 'sold'}]}]}
-    g = goal.summary(model)
-    ok(g['loan_week'] == 100.0 and g['charges_week'] == 30.0 and g['goal'] == 100.0 and g['source'] == 'loan',
-       f"goal: today's loan $100 a week over charges $30 a week (got {g['goal']}, {g['source']})")
-    ok(g['so_far'] == 50.0 and g['weeks'][-1]['calls'] == 25.0 and g['weeks'][-2]['premium'] == 500.0 and g['left'] == 50.0,
-       f"goal: this week is sales less buy-backs from Monday, Sunday's sale in the week before (got {g['so_far']})")
-    ok(goal.summary(model, {'weekly_goal': 60})['goal'] == 60.0, 'goal: an amount you set takes the place of the interest')
-    mon = date(2026, 12, 7)
-    days = [mon + timedelta(days=i) for i in range(5)]
-    daily = goal._walk(days, mon, days[-1], False)
-    mwf = goal._walk([days[0], days[2], days[4]], mon, days[-1], False)
-    wk = goal._walk([days[4]], mon, days[-1], True)
-    ok(daily == [(d, d) for d in days], 'rhythm: calls every weekday sell each morning for that afternoon')
-    ok(mwf == [(days[0], days[0]), (days[1], days[2]), (days[3], days[4])], 'rhythm: Mon/Wed/Fri expiries sell Monday, Tuesday for Wednesday, Thursday for Friday')
-    ok(wk == [(mon, days[4])] and goal._walk([days[4]], days[1], days[-1], True) == [], 'rhythm: Friday weeklies sell Monday only')
-    late = goal._walk(days, days[1], days[1], False, today=days[1], now_min=14 * 60)
-    ok(late == [], 'rhythm: after 1:30 PM a same-day call waits for the next morning')
-    ok(goal.rhythm_text(mwf, False) == 'Monday for that afternoon, Tuesday for Wednesday, Thursday for Friday'
-       and goal.rhythm_text(daily, False) == 'Every weekday, for that afternoon', 'rhythm: in words')
-    v = goal.realized_vol([100 * (1.01 if i % 2 else 1) for i in range(30)])
-    ok(v and 0.1 < v < 0.3, f'goal: volatility from daily closes ({v})')
-    # orders for the open: the night alert's timing, and limits under what the calls are worth
-    from datetime import datetime
-    ok(goal.night_due(datetime(2026, 12, 3, 23, 0), 22) == (date(2026, 12, 4), datetime(2026, 12, 3, 22, 0))
-       and goal.night_due(datetime(2026, 12, 4, 10, 0), 22) == (date(2026, 12, 7), datetime(2026, 12, 6, 22, 0))
-       and goal.night_due(datetime(2026, 12, 4, 10, 0), 6) == (date(2026, 12, 7), datetime(2026, 12, 7, 6, 0)),
-       'open orders: the alert goes out the evening before the next market day, or that morning')
-
-    class Y:
-        def _get(self, url):
-            return {}
-
-    class M:
-        y = Y()
-    chain = {'calls': [{'strike': k, 'contractSymbol': f'X{k}'} for k in (28.5, 29.0, 29.5, 30.0, 30.5, 31.0, 32.0)]}
-    fri = date(2026, 12, 4)
-    od = goal._open(M(), 'X', chain, 28.8, fri, fri, datetime(2026, 12, 4, 4, 30), 3, {'target': 0.0014, 'goal': 0.11}, {}, None, 0.04, vol=1.2)
-    legs = od and od['orders']
-    ok(od and sum(x['n'] for x in legs) == 3 and all(x['limit'] < x['fair'] for x in legs) and od['s_low'] < 28.8
-       and od['pick']['delta'] <= goal.TOP_DELTA and legs[0]['strike'] > legs[-1]['strike'] and od['iv_from'] == 'recent moves'
-       and abs(od['iv'] - 1.2 * goal.SESSION) < 1e-6,
-       f"open orders: a ladder of 3, safest first, each limit under its value at a flat open (got {[(x['strike'], x['n'], x['limit'], x['fair']) for x in legs or ()]})")
-    pl = {'due': [{'symbol': 'X', 'expiry': '2026-12-04', 'same_day': True, 'open': od}], 'live': False, 'is_today': True,
-          'day': '2026-12-04', 'goal': 79.0, 'so_far': 46.0}
-    note = goal.night_alert(pl)
-    ok(note and note['title'] == 'Orders for Friday\u2019s open' and 'X calls for today: ' in note['body'] and f"at ${legs[-1]['limit']:.2f}" in note['body'],
-       f"open orders: the night alert ({note and note['body'][:90]})")
-
-    class DB:
-        def __init__(self):
-            self.s = {}
-
-        def setting(self, k, d=None):
-            return self.s.get(k, d)
-
-        def set_setting(self, k, v):
-            self.s[k] = v
-
-    class YO:
-        def options(self, sym, epoch):
-            return {'quote': {'regularMarketPrice': 28.9}, 'calls': [{'strike': 30.0, 'bid': 0.06, 'ask': 0.08}, {'strike': 29.5, 'bid': 0.11, 'ask': 0.13}]}
-    class YN:
-        def options(self, sym, epoch):
-            return {'quote': {'regularMarketPrice': 28.9}, 'calls': [{'strike': 30.0, 'bid': 0, 'ask': 0}, {'strike': 29.5, 'bid': 0, 'ask': 0}]}
-    db = DB()
-    goal.remember(db, pl)
-    ok(goal.check(db, YN(), '2026-12-04') is None and not db.s['open_orders']['2026-12-04'].get('checked'),
-       'open orders: no bids yet just after the open is not a miss: it is tried again')
-    e = goal.check(db, YO(), '2026-12-04')
-    r = goal.record(db)
-    filled = [o['filled'] for o in e['rows'][0]['orders']]
-    ok(filled == [True, False] and r['mornings'] == 1 and r['orders'] == 2 and r['filled'] == 1 and e['checked'] and goal.check(db, YO(), '2026-12-04') is None,
-       f'open orders: the morning check marks which limits the opening bid reached, once (got {filled}, {r})')
+def calendar_math():
+    """Holiday weeks and early closes, offline (fin/market.py): the weekly menu aims at the week's last session, and an
+    early close is one full session that ends at 1 PM."""
+    from datetime import date, datetime
+    from fin import options
+    from fin.market import close_time, session_at
+    tf = options.target_friday
+    ok(tf(datetime(2026, 12, 21, 11, 0)) == date(2026, 12, 24) and tf(datetime(2026, 12, 24, 13, 1)) == date(2026, 12, 31)
+       and tf(datetime(2026, 12, 24, 12, 59)) == date(2026, 12, 24) and tf(datetime(2026, 12, 31, 16, 0)) == date(2027, 1, 8),
+       'with Friday a holiday the menu is for Thursday, and after that close for next week')
+    ok(tf(datetime(2026, 12, 9, 11, 0)) == date(2026, 12, 11) and tf(datetime(2026, 12, 11, 16, 0)) == date(2026, 12, 18)
+       and tf(datetime(2026, 12, 12, 9, 0)) == date(2026, 12, 18) and tf(datetime(2027, 3, 22, 10, 0)) == date(2027, 3, 25),
+       'in an ordinary week it is Friday, from Friday\u2019s close the next one')
+    left = options.sessions_left
+    ok(abs(left(datetime(2026, 12, 23, 16, 0), date(2026, 12, 24)) - 1) < 1e-9 and abs(left(datetime(2026, 12, 24, 11, 15), date(2026, 12, 24)) - 0.5) < 1e-9
+       and abs(left(datetime(2026, 12, 24, 13, 0), date(2026, 12, 28)) - 1) < 1e-9 and left(datetime(2026, 12, 24, 15, 0), date(2026, 12, 24)) == 0.05,
+       'an early close counts as one full session, and a weekend and a holiday as none')
+    ok(session_at(datetime(2026, 12, 24, 13, 0)) == 'post' and session_at(datetime(2026, 12, 23, 13, 0)) == 'regular'
+       and close_time(date(2026, 12, 23)) == datetime(2026, 12, 23, 16, 0),
+       'the session ends at 1 PM that day')
 
 
 def phone_math():
@@ -814,7 +762,7 @@ def phone_math():
     ok('STANDBYIDLE 0' in sc and 'LIDACTION 0' in sc and 'NoAutoRebootWithLoggedOnUsers /t REG_DWORD /d 1' in sc and '/setactive SCHEME_CURRENT' in sc,
        "Server Mode's administrator script: never sleep or hibernate, lid does nothing, no update restarts")
     back = servermode.script({'sleep': 1800, 'hibernate': None, 'lid': 1}, None)
-    ok('STANDBYIDLE 1800' in back and 'HIBERNATEIDLE' not in back and 'reg delete' in back, 'turning it off puts back only what it read before')
+    ok('STANDBYIDLE 1800' in back and 'HIBERNATEIDLE' not in back and 'reg.exe" delete' in back and '$LASTEXITCODE' in back, 'turning it off puts back only what it read before')
     shutil.rmtree(folder, ignore_errors=True)
 
 
@@ -942,35 +890,6 @@ def briefing_math():
     shutil.rmtree(folder, ignore_errors=True)
 
 
-def sellfirst_math():
-    """What to sell first, offline: the weakest grade goes first, a sale frees its maintenance rate of cushion, the last
-    sale is only what the goal needs, a fall-it-can-take goal lands on it, covered shares stay, a wash sale saves nothing."""
-    from fin import sellfirst as sf
-    model = {'today': '2026-11-30', 'accounts': [{'id': 1, 'name': 'M', 'options': [{'status': 'open', 'right': 'C', 'qty': -1, 'underlying': 'AAA'}]}],
-             'positions': [
-                 {'symbol': 'AAA', 'name': 'A', 'price': 100, 'accounts': [{'id': 1, 'qty': 200}], 'lots': [{'account': 'M', 'qty': 200, 'cost': 10000, 'date': '2026-01-02'}]},
-                 {'symbol': 'BBB', 'name': 'B', 'price': 50, 'accounts': [{'id': 1, 'qty': 100}], 'lots': [{'account': 'M', 'qty': 100, 'cost': 8000, 'date': '2026-02-01'}]},
-                 {'symbol': 'CCC', 'name': 'C', 'price': 10, 'accounts': [{'id': 1, 'qty': 1000}], 'lots': [{'account': 'M', 'qty': 1000, 'cost': 10000, 'date': '2024-01-01'}]}]}
-    mg = {'account': 'M', 'long_value': 35000, 'debt': 20000, 'equity': 15000, 'requirement': 9500, 'excess': 5500, 'rate': 0.05,
-          'rows': [{'symbol': 'AAA', 'pct': 0.25, 'req': 5000}, {'symbol': 'BBB', 'pct': 0.4, 'req': 2000}, {'symbol': 'CCC', 'pct': 0.25, 'req': 2500}]}
-    grades = {'AAA': 'A', 'BBB': 'F', 'CCC': 'C'}
-    taxer = lambda st, lt: 0.2 * st + 0.1 * lt          # noqa: E731
-    r = sf.plan(model, mg, 'cushion', 6500, grades, taxer, set())
-    st = r['steps']
-    ok(r['met'] and len(st) == 1 and st[0]['symbol'] == 'BBB' and st[0]['shares'] == 50 and abs(st[0]['frees'] - 1000) < 0.01
-       and abs(r['after']['cushion'] - 6500) < 0.01 and abs(st[0]['tax'] + 300) < 0.01,
-       'a $1,000 cushion: 50 shares of the F stock at 40% maintenance, and its loss takes $300 off the tax')
-    r = sf.plan(model, mg, 'drop', 50, grades, taxer, set())
-    ok([x['symbol'] for x in r['steps']] == ['BBB', 'CCC'] and r['steps'][1]['shares'] == 600 and abs(r['after']['drop'] - 0.5) < 1e-6
-       and r['left_out'] == [{'symbol': 'AAA', 'shares': 100}],
-       f"to take a 50% fall: all the F stock, then 600 shares of the C stock lands on it; the 100 covered shares stay ({[(x['symbol'], x['shares']) for x in r['steps']]})")
-    r = sf.plan(model, mg, 'cushion', 6500, grades, taxer, {'BBB'})
-    ok(r['steps'][0]['wash'] and abs(r['steps'][0]['tax']) < 0.01, 'a loss inside the wash sale window saves nothing this year')
-    r = sf.plan(model, mg, 'leverage', 2.0, grades, taxer, set())
-    ok(r['met'] and len(r['steps']) == 1 and abs(r['after']['leverage'] - 2.0) < 1e-6, 'leverage down to 2x: $5,000 of holdings sold')
-    ok(sf.plan(model, mg, 'cushion', 5000, grades, taxer, set())['steps'] == [], 'a goal already met sells nothing')
-
-
 def week_math():
     """The weekly review, offline: a deposit is not a gain, the week's return chains the days, and the holdings plus the
     rest add up to the change in net worth."""
@@ -1010,48 +929,6 @@ def week_math():
        'the same money in VOO grows what you had and the deposit at its pace: what you made against it')
     ok(d['m2_gain'] is None or d['m2_gain'] >= 0, 'an M2 fund keeps up with the dollar supply')
 
-def bands_math():
-    """Bollinger bands, offline: the bands are the 20-day average plus and minus two standard deviations, a jump after
-    a run is told apart from one out of a quiet stretch, today's price counts as today's close, and the test adds up."""
-    import math
-    import random
-    from fin import bands as bd
-    px = [100 + (i % 5) for i in range(40)]
-    mid, up, lo = bd.calc(px)
-    w = px[-20:]
-    m = sum(w) / 20
-    sd = math.sqrt(sum((x - m) ** 2 for x in w) / 20)
-    ok(mid[18] is None and abs(mid[-1] - m) < 1e-9 and abs(up[-1] - m - 2 * sd) < 1e-9 and abs(lo[-1] - m + 2 * sd) < 1e-9,
-       'the bands are the 20-day average and two standard deviations each way')
-    k = bd.strike_at(100, 30 / 365, 0.5, 'C', 0.40)
-    ok(abs(bd._ncdf((math.log(100 / k) + (0.04 + 0.125) * 30 / 365) / (0.5 * math.sqrt(30 / 365))) - 0.40) < 1e-6, 'a strike is placed at the delta asked for')
-    ok(bd.kind('above', 1.4, False) == 'run' and bd.kind('above', 0.2, True) == 'quiet' and bd.kind('below', -1.2, False) == 'run'
-       and bd.kind('below', 1.2, False) == 'plain' and bd.kind(None, 2, False) is None, 'a run, a quiet stretch and neither are told apart')
-    random.seed(7)
-    dates, closes = [], []
-    d, p = __import__('datetime').date(2024, 1, 1), 50.0
-    for i in range(400):
-        while d.weekday() >= 5:
-            d += __import__('datetime').timedelta(days=1)
-        p *= math.exp(random.gauss(0.0004, 0.02))
-        dates.append(d.isoformat())
-        closes.append(p)
-        d += __import__('datetime').timedelta(days=1)
-    r = bd.reading(dates, closes, closes)
-    hi = bd.reading(dates, closes, closes, live=r['up'] * 1.1, today='2030-01-02')
-    ok(r and hi and hi['side'] == 'above' and hi['days_out'] >= 1 and hi['chart']['dates'][-1] == '2030-01-02' and hi['live'],
-       "today's price past the upper band reads as above it, as today's bar")
-    same = bd.reading(dates, closes, closes, live=closes[-1], today=dates[-1])
-    ok(same['chart']['dates'][-1] == dates[-1] and len(same['chart']['dates']) == len(r['chart']['dates']), "a price for the last bar's own day replaces that bar")
-    t = bd.test({'AAA': (dates, closes, closes, False), 'FFF': (dates, closes, closes, True)}, '2030-01-02')
-    st = t['buy']['stock']['calls']
-    ok(t['setups'] > 0 and st['all']['n'] == sum(st[x]['n'] for x in ('run', 'quiet', 'plain')) and set(t['sell']) == {'stock', 'fund'},
-       f"the test counts each setup once by kind ({t['setups']} setups)")
-    ok(bd.good({'n': 60, 'avg': 0.02, 'won': 0.5}) and not bd.good({'n': 60, 'avg': -0.01, 'won': 0.6}) and not bd.good({'n': 20, 'avg': 0.3, 'won': 0.7}),
-       'tested well needs money made on average, 45% winners and 50 trades')
-    ok(str(bd.trading_days('2026-12-04', 10)) == '2026-12-18', 'ten trading days on from a Friday is two Fridays later')
-
-
 def advice_math():
     """Basis Advising, offline: the scorecard's dollars are the same money grown another way, each take has a tone and
     numbers behind it, and a trailing, leveraged, concentrated portfolio is told so."""
@@ -1082,24 +959,80 @@ def advice_math():
     ok(ad.btc_mixes(m, btc) == [], 'Bitcoin mixes wait for a year of prices')
 
 
+def left_over(path):
+    """What an older version leaves in a data folder: switches, pages taken out of the menu, alert choices, rules and rows
+    of parts this one doesn't have."""
+    db = sqlite3.connect(path, timeout=30)
+    for k, v in {'older_on': True, 'bitcoin_on': True, 'sells_options': True, 'another_tab_on': True,
+                 'menu_hidden': ['old-page', 'old-tab', 'doom', 'another'], 'doom_watch': ['COST'],
+                 'older_notes': {'ABC': {'old': 12.5}},
+                 'option_rules': {'target_low': 1.0, 'target_high': 1.5, 'watch': ['COST'], 'other_limit': 100.0,
+                                  'symbols': {'COST': {'another': True, 'no_puts': True}}},
+                 'alerts': {'another': True, 'older_hour': 21.0, 'weekly': False},
+                 'finder_used': True, 'finder_prefs': {'cats': ['another', 'sp500'], 'lens': 'another', 'cols': ['another'], 'psmode': 'x'},
+                 'finder_mine': {'limits': {'another_min': 3.5, 'pe_max': 20}, 'sort': 'another'}}.items():
+        db.execute('INSERT OR REPLACE INTO settings(key, value) VALUES(?,?)', (k, json.dumps(v)))
+    db.execute('CREATE TABLE IF NOT EXISTS older_rows(id INTEGER PRIMARY KEY, name TEXT)')
+    db.execute("INSERT OR REPLACE INTO older_rows VALUES(1, 'Sample')")
+    db.execute('CREATE TABLE IF NOT EXISTS another_table(id INTEGER PRIMARY KEY, data TEXT)')
+    db.execute("INSERT OR REPLACE INTO another_table VALUES(1, '{}')")
+    db.commit()
+    db.close()
+
+
+def left_over_checks(path):
+    """The version that starts on it: every page answers, nothing complains and nothing of it is deleted."""
+    bad = []
+    for p in ('/api/model', '/api/options', '/api/bitcoin', '/api/advice', '/api/tax', '/api/activity', '/api/briefing', '/api/week', '/api/week-peek', '/api/market', '/api/doom', '/api/euphoria',
+              '/api/stocks', '/api/stock?s=VOO', '/api/finder', '/api/finder?lens=another&cats=another', '/api/finder/compare?syms=VOO,COST', '/api/finder/extras?doom=', '/api/moves', '/api/setup', '/api/push',
+              '/api/notes', '/api/snaptrade', '/api/update', '/api/whatsnew', '/api/agent', '/api/phone', '/api/intraday?range=1d', '/api/first-run'):
+        code, d = call(p, timeout=240)
+        if code != 200 or isinstance(d, dict) and str(d.get('error') or '').startswith(('no such', "name '", 'Key')):
+            bad.append((p, code, str(d)[:120]))
+    ok(not bad, f'with an older version\'s switches, alerts, rules and rows left over, every page answers {bad or ""}')
+    m = call('/api/model', timeout=120)[1]
+    ok(m['bitcoin_on'] is True and m['sells_options'] is True and m['menu_hidden'] == ['doom'], 'the Bitcoin tab stays on for someone who had it on, and only the pages there are stay hidden')
+    d = call('/api/finder', timeout=60)[1]
+    ok(d['lens'] == 'big' and d['mine'] == {'limits': {'pe_max': 20.0}, 'sort': 'cap'}, 'a way to sort that is gone falls back to the usual one')
+    code, saved = call('/api/alerts', {'weekly': True})
+    ok(code == 200 and saved['weekly'] and 'older_hour' not in saved, 'only current alert choices are shown')
+    rules = call('/api/setup')[1]['option_rules']
+    ok('other_limit' not in rules and rules['symbols']['COST'] == {'no_puts': True}, 'only current rules are shown')
+    pages = []
+    for p in ('/old-page', '/old-tab', '/another-page', '/positions', '/bitcoin'):
+        with urllib.request.urlopen(urllib.request.Request(f'http://127.0.0.1:{APP}{p}', headers={'Host': f'127.0.0.1:{APP}'}), timeout=30) as r:
+            pages.append((r.status, urllib.parse.urlparse(r.geturl()).path))
+    ok(pages == [(200, '/')] * 3 + [(200, '/positions'), (200, '/bitcoin')], f'the address of a page that is gone opens the dashboard ({pages})')
+    ok(call('/api/nothing')[0] == 404 and call('/static/nothing.js')[0] == 404, 'an unknown data address or file is still not found')
+    ok(call('/api/status')[1].get('errors') == [], 'and the background work has no errors')
+    db = sqlite3.connect(path, timeout=30)
+    kept = [db.execute(f'SELECT COUNT(*) FROM {t}').fetchone()[0] for t in ('older_rows', 'another_table')] + [db.execute("SELECT COUNT(*) FROM settings WHERE key IN ('older_on', 'older_notes', 'another_tab_on')").fetchone()[0]]
+    db.close()
+    ok(kept == [1, 1, 3], 'old rows and settings are kept')
+
+
 def main():
     estimates()
     stocks()
-    congress_math()
-    congress_filings_math()
-    crystal_math()
+    split_math()
+    wallet_math()
+    figures_math()
+    core_cash()
+    finder_math()
+    finder_extras_math()
+    glory_options_math()
+    btc_options_math()
     fx_region_math()
     desk_notes_math()
-    buyback_math()
-    theta_math()
-    goal_math()
+    calendar_math()
     phone_math()
     tax_math()
     briefing_math()
-    sellfirst_math()
     week_math()
-    bands_math()
     advice_math()
+    for area in ('fear', 'bitcoin', 'options', 'stocks', 'report'):              # tools/smoke_<area>.py
+        if os.path.exists(os.path.join(os.path.dirname(os.path.abspath(__file__)), f'smoke_{area}.py')):
+            __import__(f'smoke_{area}').run(ok)
     stage = os.path.abspath(sys.argv[sys.argv.index('--stage') + 1]) if '--stage' in sys.argv else None
     if not stage:                                       # no built files handed over: build them now
         from tools import build_release
@@ -1108,11 +1041,13 @@ def main():
     tmp = tempfile.mkdtemp(prefix='basis-smoke-')
     app = os.path.join(tmp, 'app')
     shutil.copytree(stage, app)
+    start_free(app)
     ts_state = os.path.join(tmp, 'tailscale.json')
     env = dict(os.environ, FIN_MODE='desktop', FIN_DATA=os.path.join(tmp, 'data'), FIN_BACKUPS=os.path.join(tmp, 'backups'),
                BASIS_TAILSCALE=os.path.join(ROOT, 'tools', 'mock_tailscale.py'), BASIS_TAILSCALE_STATE=ts_state,
                FIN_LOGS=os.path.join(tmp, 'logs'), SNAPTRADE_BASE=f'http://127.0.0.1:{MOCK}', BASIS_TEST='1',
-               BASIS_UPDATE_API=f'http://127.0.0.1:{GH}/latest')
+               BASIS_UPDATE_API=f'http://127.0.0.1:{GH}/latest', BASIS_PREMIUM_BASE=f'http://127.0.0.1:{GH}/premium/',
+               BASIS_PREMIUM_KEY=p256.encode(p256.mul(SIGNER)).hex())
     env.pop('FIN_CONFIG', None)
     print('python:', PY, '| folder:', tmp, flush=True)
     mock = subprocess.Popen([PY, '-B', '-X', 'utf8', os.path.join(ROOT, 'tools', 'mock_snaptrade.py'), '--port', str(MOCK)], stdout=subprocess.DEVNULL)
@@ -1166,6 +1101,10 @@ def main():
         ok(bool(fr) and fr['connections'][0]['broker'] == 'Demo Brokerage', 'the linked brokerage is noticed')
         ok(call('/api/first-run', {'action': 'sync'})[0] == 200, 'the first sync starts')
         fr = wait(lambda: (lambda d: d if not d['job']['running'] and (d['job']['done'] or d['job']['error']) else None)(call('/api/first-run')[1]), 420, 'the first sync to finish')
+        if not (fr and fr['job']['done']):               # where it stands, and what the program says
+            print('job:', call('/api/first-run')[1].get('job'))
+            with open(os.path.join(tmp, 'logs', 'server.log'), encoding='utf-8', errors='replace') as f:
+                print(f.read()[-6000:])
         ok(bool(fr) and fr['job']['done'] and fr['ready'], f"the first sync finishes ({fr and fr['job'].get('error')})")
         code, m = call('/api/model', timeout=90)
         ok(code == 200 and len(m['accounts']) == 3 and len(m['positions']) >= 14, f"3 accounts and {len(m.get('positions', []))} holdings are read")
@@ -1175,27 +1114,17 @@ def main():
         ok(all(not a['gaps']['shares'] for a in m['accounts']), 'share counts match the broker')
         types = {p.get('type') for p in m['positions']}
         ok('Bitcoin & Equivalents' in types and 'Crypto & Equivalents' in types, 'Bitcoin and crypto are grouped on their own')
-        for p in ('/api/setup', '/api/snaptrade', '/api/agent', '/api/update', '/api/doom?brief=1', '/api/euphoria?brief=1', '/api/dip', '/api/activity', '/api/stocks', '/api/buyback', '/api/tax', '/api/briefing', '/api/briefing?s=VOO'):
+        for p in ('/api/setup', '/api/snaptrade', '/api/agent', '/api/update', '/api/doom?brief=1', '/api/euphoria?brief=1', '/api/doom', '/api/activity', '/api/stocks', '/api/tax', '/api/briefing', '/api/briefing?s=VOO'):
             ok(call(p, timeout=120)[0] == 200, f'{p} answers')
-        code, sfp = call('/api/sellfirst?goal=drop&target=30', timeout=120)
-        ok(code == 200 and sfp.get('before') and isinstance(sfp.get('steps'), list), f"what to sell first answers ({len(sfp.get('steps') or [])} sales)")
         code, wkp = call('/api/week', timeout=120)
         ok(code == 200 and wkp.get('weeks') and 'ret' in wkp, 'the weekly review answers')
         mm = call('/api/model', timeout=90)[1]
         ok(mm['margin_on'] and mm['margin_how'].startswith('found: ') and mm['margin'], f"margin is on by itself for an account that borrows ({mm['margin_how']})")
         ok(call('/api/margin-on', {'on': False}, timeout=120)[1].get('on') is False, 'margin is switched off')
         mm = call('/api/model', timeout=90)[1]
-        ok(mm['margin'] == [] and mm['leverage'] is None and 'margin' not in mm['grades']['items'] and call('/api/sellfirst', timeout=60)[1].get('none'),
-           'off, no page sees a margin account, leverage, a margin grade or What to sell first')
+        ok(mm['margin'] == [] and mm['leverage'] is None and 'margin' not in mm['grades']['items'],
+           'off, no page sees a margin account, leverage or a margin grade')
         ok(call('/api/margin-on', {'on': None}, timeout=120)[1].get('on') is True, 'back to reading it from the accounts')
-        ok(call('/api/crystal')[1] == {'on': False}, 'the Crystal Ball starts off and fetches nothing')
-        ok(call('/api/crystal-on', {'on': True})[0] == 200 and call('/api/crystal')[1].get('on') is True, 'the Crystal Ball is switched on')
-        ok(call('/api/trades', timeout=60)[1].get('on') is False, 'trading options starts off, with no Option trades page')
-        ok(call('/api/trades-options', {'on': True})[0] == 200, 'trading options is switched on')
-        code, trp = call('/api/trades', timeout=180)
-        ok(code == 200 and trp.get('on') and isinstance(trp.get('setups'), list) and trp.get('test') is not None,
-           f"the Option trades page answers ({len(trp.get('setups') or [])} setups, {trp.get('covered')} holdings with bands)")
-        call('/api/trades-options', {'on': False})
         ok(call('/api/advice', timeout=60)[1].get('on') is False, 'Basis Advising reads start off')
         ok(call('/api/nfa-advising', {'on': True})[0] == 200, 'Basis Advising reads are switched on')
         code, adv = call('/api/advice', timeout=180)
@@ -1208,11 +1137,6 @@ def main():
         ok(code == 200 and btp.get('on') is not False and (isinstance(btp.get('rows'), list) or btp.get('error')),
            f"the Bitcoin page answers ({len(btp.get('rows') or [])} holdings{', ' + btp['error'] if btp.get('error') else ''})")
         ok(call('/api/bitcoin-on', {'on': False})[0] == 200 and call('/api/bitcoin')[1] == {'on': False}, 'and is switched off again')
-        # Congress's trades: on by default; off, nothing is downloaded or shown and the grade is the insiders alone
-        ok(call('/api/model', timeout=90)[1].get('congress_on') is True, 'Congress trades start on')
-        ok(call('/api/congress-on', {'on': False})[0] == 200 and call('/api/congress', timeout=60)[1] == {'off': True}, 'Congress trades are switched off')
-        ok(call('/api/stocks', timeout=120)[0] == 200, 'the graded list answers without them')
-        call('/api/congress-on', {'on': True})
         # pages taken out of the menu: only the ones that may be
         ok(call('/api/menu-pages', {'hidden': ['doom', 'settings', 'nope']})[1].get('hidden') == ['doom']
            and call('/api/model', timeout=90)[1].get('menu_hidden') == ['doom'], 'a page comes out of the menu, core pages stay')
@@ -1222,7 +1146,6 @@ def main():
         if pk.get('show'):
             call('/api/week-seen', {'week': pk['week']})
             ok(call('/api/week-peek', timeout=60)[1].get('show') is False, 'and is gone once seen')
-        ok(call('/api/congress', timeout=60)[0] == 200, '/api/congress answers')
         # Basis on a phone, through the stand-in Tailscale: the address, Basis answering at it, what only this computer may do
         code, ph = call('/api/phone', timeout=60)
         ok(code == 200 and ph['local'] and ph['tailscale'].get('installed') and not ph['tailscale'].get('running'), 'the phone setup finds Tailscale, not signed in yet')
@@ -1250,7 +1173,7 @@ def main():
         code, m2 = call('/api/model', timeout=90)
         held = {x['id'] for p in m2.get('positions', []) for x in p['accounts']}
         ok(code == 200 and len(m2['accounts']) == 2 and [a['id'] for a in m2['hidden_accounts']] == [cr['id']] and cr['id'] not in held,
-           'it is left out of the accounts and holdings')
+           f"it is left out of the accounts and holdings ({code}, {len(m2.get('accounts') or [])} accounts, {len(m2.get('hidden_accounts') or [])} hidden, {'still' if cr['id'] in held else 'not'} in holdings)")
         acts = call('/api/activity?limit=3000')[1]['rows']
         ok(bool(acts) and all(r['account'] != cr['name'] for r in acts), 'and out of the activity list')
         ok(not call('/api/snaptrade')[1]['diffs'], 'the broker check shows no differences for it')
@@ -1258,10 +1181,8 @@ def main():
         code, m3 = call('/api/model', timeout=90)
         ok(code == 200 and len(m3['accounts']) == 3 and len(m3['positions']) == len(m['positions']) and not m3['hidden_accounts'],
            'every account and holding is back')
-        # selling options starts off; on adds the weekly menu, wheel trades and projected premium, and it switches back
+        # selling options starts off; on adds the weekly menu and projected premium, and it switches back
         ok(not m3['sells_options'] and not m3['income']['next12']['options_pace'], 'selling options starts off, with no premium projected')
-        code, w = call('/api/wheel', timeout=90)
-        ok(code == 200 and isinstance(w.get('trades'), list) and 'closed' in w, f"wheel trades are worked out ({len(w.get('trades') or [])})")
         ok(call('/api/sells-options', {'on': True})[0] == 200 and call('/api/model', timeout=90)[1]['sells_options'], 'selling options switches on')
         t0 = time.time()
         off = call('/api/sells-options', {'on': False}, timeout=90)
@@ -1275,6 +1196,7 @@ def main():
         code, u = call('/api/update', {'action': 'check'})
         ok(code == 200 and u['available'] and u['latest'] == '9.9.9', 'a newer version is found')
         ok(u['customized'] == ['README.md'], 'the file the user changed is listed')
+        left_over(os.path.join(tmp, 'data', 'finance.db'))
         before = call('/api/status')[1].get('started')
         ok(call('/api/update', {'action': 'apply'})[0] == 200, 'the update starts')
         # a new process on 9.9.9: the old one reads the new VERSION file in the moment before it exits
@@ -1288,6 +1210,7 @@ def main():
             ok(b'/* 9.9.9 */' in f.read(), 'the new files are in place')
         code, m = call('/api/model', timeout=90)
         ok(code == 200 and len(m['positions']) >= 14, 'the data is untouched by the update')
+        left_over_checks(os.path.join(tmp, 'data', 'finance.db'))
         # an update that cannot start: the old version must come back
         publish(app, '9.9.10', lambda files: files.update({'server.py': b'raise SystemExit(3)\n'}))
         call('/api/update', {'action': 'check'})
@@ -1298,6 +1221,7 @@ def main():
         ok(bool(st) and st.get('version') == '9.9.9', f"the broken update is undone (running {st and st.get('version')})")
         with open(os.path.join(app, 'server.py'), 'rb') as f:
             ok(len(f.read()) > 1000, 'server.py is the working one again')
+        upgrade(app)
         log_path = os.path.join(tmp, 'logs', 'server.log')
         with open(log_path, encoding='utf-8', errors='replace') as f:
             log_text = f.read()
