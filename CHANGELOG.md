@@ -1,5 +1,16 @@
 # Changes
 
+## 1.0.11
+
+- Customize works with Codex (your ChatGPT account), Antigravity (Google) and Grok Build (xAI) as well as Claude Code. Sign in to any of them
+  from step 3 of the setup or from the Customize page, and switch whenever you want.
+- Before Codex answers, Basis checks on a dummy file that its sandbox keeps it out of your data folder. If it can't, Codex isn't started.
+
+## 1.0.10
+
+- Fixed the value of a holding after a stock split when Basis has no market price for it and uses your own trades. A 10-for-1
+  split could show it at ten times its value.
+
 ## 1.0.9
 
 - Simplified Basis and took out its experimental features: the Crystal Ball, the war chest, Option trades, Congress trades,

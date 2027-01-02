@@ -2978,7 +2978,9 @@
     page.append(h('div', { class: 'adash' }, glory, assetsCard(m, { page: true })), h('div', { style: 'margin-top:14px' }, holdCard));
   }
 
-  // ---- Customize: a chat where Claude changes the program (fin/agent.py) -------------------------------------------
+  // ---- Customize: a chat where an AI changes the program (fin/agent.py, fin/helpers.py) ----------------------------
+  let conn = null;
+  const connect = () => (conn = conn || window.basisConnect({ h, fill, api, codeBox }));                            // web/connect.js
   const ci = (d) => { const v = s('svg', { viewBox: '0 0 24 24', class: 'ci', 'aria-hidden': 'true' }); v.append(s('path', { d })); return v; };
   const CI = { clip: 'M20 11.5l-8.2 8.2a5 5 0 0 1-7.1-7.1l8.5-8.5a3.5 3.5 0 0 1 5 5l-8.5 8.4a2 2 0 0 1-2.8-2.8l7.8-7.8', copy: 'M9 9h11v12H9zM5 15V4h10',
     check: 'M5 12.5l4.5 4.5L19 7.5', x: 'M6 6l12 12M18 6L6 18', up: 'M12 19V5M6 11l6-6 6 6', stop: 'M7 7h10v10H7z', down: 'M12 5v14M6 13l6 6 6-6', plus: 'M12 5v14M5 12h14',
@@ -3118,10 +3120,12 @@
   const bytes = (n) => (n >= 1e6 ? (n / 1e6).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1e3)) + ' KB');
   const agoText = (ts) => { const sec = Date.now() / 1000 - ts; return sec < 90 ? 'now' : sec < 3600 ? Math.round(sec / 60) + 'm' : sec < 86400 ? Math.round(sec / 3600) + 'h' : sec < 86400 * 14 ? Math.round(sec / 86400) + 'd' : new Date(ts * 1000).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }); };
 
-  function chatNotice() {
-    return h('p', { class: 'dim', style: 'font-size:12.5px;margin:0 0 8px' },
-      'When you send or retry, Claude Code sends Anthropic your message, attachment names and contents, and the Basis instructions. ',
-      'Claude can use earlier messages in this chat, program files it reads and tool results. Basis sends nothing to Claude otherwise.');
+  const AI = { claude: ['Claude', 'Claude Code', 'Anthropic'], codex: ['Codex', 'Codex', 'OpenAI'], agy: ['Antigravity', 'Antigravity', 'Google'], grok: ['Grok', 'Grok Build', 'xAI'] };
+  function chatNotice(key) {
+    const [who, name, company] = AI[key] || AI.claude;
+    return [`When you send or retry, ${name} sends ${company} your message, attachment names and contents, and the Basis instructions. `,
+      `${who} can use earlier messages in this chat, program files it reads and tool results. Basis sends nothing to ${company} otherwise.`,
+      key === 'agy' ? ' Google says people may review these chats unless you turn that off in Antigravity\u2019s own settings.' : ''].join('');
   }
   async function customizePage(page) {
     page.classList.add('wide');
@@ -3257,14 +3261,34 @@
       ['Security check', 'Run a security check of this program: read every file and report anything that sends data out, writes a secret to a log or the page, or skips the request checks. Change nothing.'],
       ['Add a Bitcoin stock', 'Count the symbol ____ as Bitcoin & Equivalents.'],
       ['Fix what is in my screenshot', 'Here is a screenshot of something that looks wrong. Find the cause and fix it.']];
+    const toolOf = (st) => (st.tools || []).find((t) => t.key === st.tool) || { key: 'claude', who: 'Claude', name: 'Claude Code', company: 'Anthropic' };
+    const ready = (st) => st.available && toolOf(st).signed !== false;
+    // the list of tools, with the one that answers; made once, it looks after itself
+    let listBox = null;
+    const connectBox = (st) => {
+      if (!listBox) {
+        listBox = h('div', { class: 'cn-box' });
+        listBox._opts = { windows: APP().platform === 'windows', using: st.tool, onUse: useTool,
+          onReady: (ts) => { const was = C.st && JSON.stringify(C.st.tools.map((t) => t.signed)); if (C.st) { C.st.tools = ts; if (was !== JSON.stringify(ts.map((t) => t.signed))) { paintBar(); C.nodes.clear(); paintMsgs(); } } } };
+        queueMicrotask(() => { if (listBox.isConnected) listBox._list = connect().list(listBox, listBox._opts); });
+      }
+      return listBox;
+    };
+    // a chat stays with the one it started with, so another one starts a new chat
+    async function useTool(key) {
+      if (!await act({ tool: key })) return;
+      if (listBox) { listBox._opts.using = key; }
+      closeSheet(); listBox = null; openChat(null);
+    }
+    const showTools = () => { listBox = null; const el = connectBox(C.st); openSheet(h('div', {}, h('h2', { text: 'Who answers' }), h('p', { class: 'dim', text: 'Each one runs on this computer, on your own account with them. A chat stays with the one it started with.' }), el)); };
     const paintMsgs = () => {
       const st = C.st, wasEnd = stick || !C.nodes.size;
       if (!C.order.length) {
         C.nodes.clear();
         fill(msgs, h('div', { class: 'cempty' },
-          h('h2', { text: st && !st.available ? 'Claude Code was not found' : 'What should change?' }),
-          h('p', { class: 'dim', text: st && !st.available ? 'The claude command is not on this machine. Install Claude Code and sign in, then reload.' : 'Ask for a change, a fix or an explanation. Paste a screenshot, drop in a file, or start from one of these.' }),
-          h('div', { class: 'chips', style: 'justify-content:center' }, QUICK.map(([l, t]) => h('button', { class: 'chip', type: 'button', text: l, onclick: () => { box.value = t; grow(); saveDraft(); box.focus(); } })))));
+          h('h2', { text: st && !ready(st) ? 'Connect an AI' : 'What should change?' }),
+          st && !ready(st) ? connectBox(st) : h('p', { class: 'dim', text: 'Ask for a change, a fix or an explanation. Paste a screenshot, drop in a file, or start from one of these.' }),
+          st && !ready(st) ? null : h('div', { class: 'chips', style: 'justify-content:center' }, QUICK.map(([l, t]) => h('button', { class: 'chip', type: 'button', text: l, onclick: () => { box.value = t; grow(); saveDraft(); box.focus(); } })))));
         return;
       }
       const lastAi = [...C.order].reverse().find((id) => (C.msgs.get(id) || {}).role === 'assistant');
@@ -3289,7 +3313,7 @@
     };
 
     // ---- composer ----
-    const box = h('textarea', { rows: 1, placeholder: 'Ask for a change, or paste a screenshot', 'aria-label': 'Message to Claude' });
+    const box = h('textarea', { rows: 1, placeholder: 'Ask for a change, or paste a screenshot', 'aria-label': 'Message' });
     box.value = C.draft || '';
     const saveDraft = () => { C.draft = box.value; try { localStorage.setItem('basis.chatDraft', box.value.slice(0, 20000)); } catch (e) { /* no storage */ } };
     const grow = () => { box.style.height = 'auto'; box.style.height = Math.min(box.scrollHeight + 2, Math.round(window.innerHeight * 0.38)) + 'px'; };
@@ -3325,24 +3349,28 @@
     const attachBtn = h('button', { class: 'cbtn', type: 'button', title: 'Attach images or files', 'aria-label': 'Attach', onclick: () => pick.click() }, ci(CI.clip));
     const sendBtn = h('button', { class: 'cbtn primary', type: 'button', title: 'Send', 'aria-label': 'Send' }, ci(CI.up));
     const stopBtn = h('button', { class: 'cbtn stop', type: 'button', title: 'Stop', 'aria-label': 'Stop', hidden: true, onclick: () => act({ action: 'stop' }) }, ci(CI.stop));
+    const toolBtn = h('button', { class: 'chip tog', type: 'button', title: 'Who answers', onclick: () => showTools() });
     const modelSel = h('select', { 'aria-label': 'Model', title: 'Model' });
-    const effortSel = h('select', { 'aria-label': 'Effort', title: 'How hard Claude thinks before it answers' });
-    const webBtn = h('button', { class: 'chip tog', type: 'button', title: 'Let Claude search the web and read pages' }, ci(CI.globe), 'Web');
-    const shellBtn = h('button', { class: 'chip tog', type: 'button', title: 'Let Claude run commands on this machine' }, ci(CI.term), 'Commands');
+    const effortSel = h('select', { 'aria-label': 'Effort', title: 'How hard it thinks before it answers' });
+    const webBtn = h('button', { class: 'chip tog', type: 'button', title: 'Let it search the web and read pages' }, ci(CI.globe), 'Web');
+    const shellBtn = h('button', { class: 'chip tog', type: 'button', title: 'Let it run commands on this machine' }, ci(CI.term), 'Commands');
     modelSel.addEventListener('change', () => act({ model: modelSel.value }));
     effortSel.addEventListener('change', () => act({ effort: effortSel.value }));
     webBtn.addEventListener('click', async () => { const on = !(C.st && C.st.web); if (await act({ web: on })) { C.st.web = on; paintBar(); } });
     shellBtn.addEventListener('click', async () => {
       const on = !(C.st && C.st.shell);
-      if (on && !window.confirm('Turn commands on?\n\nClaude gets a shell on this machine. A shell is not held back by the file rules: it can run anything your user account can, and that includes reading the data folder (your database and brokerage key). Its rules tell it not to, but nothing else stops it.\n\nLeave this off unless a job needs it.')) return;
+      if (on && !window.confirm(`Turn commands on?\n\n${C.st ? toolOf(C.st).who : 'It'} gets a shell on this machine. A shell is not held back by the file rules: it can run anything your user account can, and that includes reading the data folder (your database and brokerage key). Its rules tell it not to, but nothing else stops it.\n\nLeave this off unless a job needs it.`)) return;
       if (await act({ shell: on })) { C.st.shell = on; paintBar(); }
     });
     const hint = h('div', { class: 'faint cx-hint' });
     const paintBar = () => {
       const st = C.st;
       if (!st) return;
-      const names = { haiku: 'Haiku (fastest)', sonnet: 'Sonnet', opus: 'Opus', fable: 'Fable (most capable)' };
-      if (modelSel.dataset.sig !== st.models.join()) { fill(modelSel, ...st.models.map((k) => h('option', { value: k, text: names[k] || k }))); modelSel.dataset.sig = st.models.join(); }
+      const me = toolOf(st), sig = JSON.stringify(st.models);
+      toolBtn.textContent = me.name; toolBtn.hidden = !st.available;
+      if (modelSel.dataset.sig !== sig) { fill(modelSel, ...st.models.map(([k, t]) => h('option', { value: k, text: t }))); modelSel.dataset.sig = sig; }
+      const said = chatNotice(st.tool);
+      if (notice.textContent !== said) notice.textContent = said;
       if (!effortSel.options.length) fill(effortSel, ...[['', 'Effort: default'], ['low', 'Effort: low'], ['medium', 'Effort: medium'], ['high', 'Effort: high']].map(([v, t]) => h('option', { value: v, text: t })));
       if (document.activeElement !== modelSel) modelSel.value = st.model;
       if (document.activeElement !== effortSel) effortSel.value = st.effort || '';
@@ -3351,8 +3379,8 @@
       const here = st.busy && st.running === C.id, elsewhere = st.busy && !here;
       stopBtn.hidden = !here;
       sendBtn.disabled = !st.available || !st.enabled || elsewhere;
-      sendBtn.title = here ? 'Send when Claude finishes this one' : 'Send';
-      hint.textContent = elsewhere ? 'Claude is working in another chat.' : here ? 'Claude is working. A message sent now waits its turn.'
+      sendBtn.title = here ? `Send when ${me.who} finishes this one` : 'Send';
+      hint.textContent = elsewhere ? 'Another chat is still working.' : here ? `${me.who} is working. A message sent now waits its turn.`
         : window.matchMedia('(pointer: coarse)').matches ? 'Paste or attach screenshots.' : 'Enter sends, Shift+Enter makes a new line. Paste or drop screenshots.';
     };
     const send = async () => {
@@ -3451,21 +3479,22 @@
         for (const id of [...C.msgs.keys()]) if (!st.order.includes(id)) C.msgs.delete(id);
         paintMsgs(); paintBar();
         if (!was || JSON.stringify([was.chats, was.usage, was.chat, was.busy]) !== JSON.stringify([st.chats, st.usage, st.chat, st.busy])) paintSide();
-        if (was && was.busy && !st.busy && document.hidden) { CHAT.title = CHAT.title || document.title; document.title = 'Claude is done · Basis'; }
+        if (was && was.busy && !st.busy && document.hidden) { CHAT.title = CHAT.title || document.title; document.title = `${toolOf(st).who} is done · Basis`; }
       }
     }
 
     // ---- the page ----
+    const notice = h('p', { class: 'dim', style: 'font-size:12.5px;margin:0 0 8px', text: chatNotice('claude') });
     const drop = h('div', { class: 'cx-drop', hidden: true }, h('div', {}, ci(CI.clip), 'Drop to attach'));
     const compose = h('div', { class: 'cx-compose' }, tray, box, pick);
     // on a phone the model and effort pickers fold behind this button
     const optBtn = h('button', { class: 'cbtn cx-opt', type: 'button', title: 'Model and effort', 'aria-label': 'Model and effort', 'aria-expanded': 'false',
       onclick: () => { const on = compose.classList.toggle('opts'); optBtn.setAttribute('aria-expanded', String(on)); optBtn.classList.toggle('on', on); } }, ci(CI.tune));
-    compose.append(h('div', { class: 'cx-row' }, attachBtn, webBtn, shellBtn, optBtn, modelSel, effortSel, h('span', { class: 'sp' }), stopBtn, sendBtn));
+    compose.append(h('div', { class: 'cx-row' }, attachBtn, toolBtn, webBtn, shellBtn, optBtn, modelSel, effortSel, h('span', { class: 'sp' }), stopBtn, sendBtn));
     const main = h('div', { class: 'card cx-main' },
       h('div', { class: 'cx-bar' }, title, chatSel, newBtn),
       h('div', { class: 'cx-scroll' }, msgs, jump),
-      h('div', { class: 'cx-foot' }, chatNotice(), note, compose, hint),
+      h('div', { class: 'cx-foot' }, notice, note, compose, hint),
       drop);
     let depth = 0;
     const hasFiles = (e) => e.dataTransfer && [...(e.dataTransfer.types || [])].includes('Files');
@@ -3475,15 +3504,15 @@
     main.addEventListener('drop', (e) => { if (!hasFiles(e)) return; e.preventDefault(); depth = 0; drop.hidden = true; addFiles(e.dataTransfer.files); });
     const how = h('details', { class: 'card cx-side-card cx-how' }, h('summary', {}, h('h2', { text: 'How this works' })),
       h('ul', { class: 'chow' },
-        h('li', { text: 'Each message runs Claude Code on this machine, signed in as you, on your own Claude subscription.' }),
-        h('li', { text: 'Anything visible in a screenshot, PDF or text file goes to Claude. Remove private details first. Basis scales down large images.' }),
-        h('li', { text: 'Basis does not attach your portfolio, database or brokerage key. Claude can read and edit the program files, including your local notes. The file rules exclude data, backups and logs.' }),
-        h('li', { text: 'Web is on by default and allows searches and page visits. Commands is off by default. Turning it on allows commands to read anything your computer account can, including your database and brokerage key. Their output can go to Claude.' }),
+        h('li', { text: 'Each message runs Claude Code, Codex, Antigravity or Grok Build on this machine, signed in as you, on your own account with them. You pick which one.' }),
+        h('li', { text: 'Anything visible in a screenshot, PDF or text file goes to the one you picked. Remove private details first. Basis scales down large images.' }),
+        h('li', { text: 'Basis does not attach your portfolio, database or brokerage key. The AI can read and edit the program files, including your local notes. Data, backups and logs are closed to it. Before Codex answers, Basis checks on a dummy file that its sandbox really keeps it out.' }),
+        h('li', { text: 'Web is on by default and allows searches and page visits. Commands is off by default. Turning it on allows commands to read anything your computer account can, including your database and brokerage key. Their output can go to the company behind it. Antigravity can search the web through Google even with Web off.' }),
         h('li', { text: 'Before every message the program’s files are copied aside. Each change shows its diff and has an Undo button.' }),
-        h('li', { text: 'If a change Claude made has a syntax error, Basis sends the error back so Claude can repair it. If you undo a change or Basis rolls it back, your next message includes a note about that.' }),
+        h('li', { text: 'If a change has a syntax error, Basis sends the error back to be repaired. If you undo a change or Basis rolls it back, your next message includes a note about that.' }),
         h('li', { text: 'Changes to the page show after a reload. Changes to server code need Restart to apply; if the server does not come back, the change is undone.' }),
         h('li', {}, 'If a change breaks this page, open ', h('a', { href: '/recover', text: '/recover' }), ' to undo it.')),
-      h('p', { class: 'faint', style: 'font-size:12.5px;margin:10px 0 0', text: 'The rules Claude follows are in agent/RULES.md. You can ask it to show them.' }));
+      h('p', { class: 'faint', style: 'font-size:12.5px;margin:10px 0 0', text: 'The rules it follows are in agent/RULES.md. You can ask it to show them.' }));
     how.open = (function () { try { return localStorage.getItem('basis.chatHow') === 'open'; } catch (e) { return false; } })();
     how.addEventListener('toggle', () => { try { localStorage.setItem('basis.chatHow', how.open ? 'open' : 'closed'); } catch (e) { /* no storage */ } });
     const root = h('div', { class: 'cx' }, main,
@@ -3491,7 +3520,7 @@
         h('div', { class: 'card cx-side-card' }, h('div', { class: 'panel-head' }, h('h2', { text: 'Chats' }), h('button', { class: 'btn small', type: 'button', onclick: () => openChat(null) }, 'New chat')), chatList),
         limits, how));
     page.append(h('div', { class: 'head cx-head' }, h('div', {}, h('h1', { text: 'Customize' }),
-      h('p', { class: 'sub', text: 'Ask Claude to change, fix or explain this program. It works on the program’s own files, on your Claude subscription.' }))), root);
+      h('p', { class: 'sub', text: 'Ask an AI to change, fix or explain this program. It works on the program’s own files, on your own subscription.' }))), root);
     paintTray(); grow();
     loop();
   }
@@ -3582,29 +3611,29 @@
           h('div', { class: 'cbtns', style: 'margin-top:12px' }, job.running ? null : connect,
             (linked.length || job.error) && !job.running ? h('button', { class: 'btn primary', type: 'button', text: job.error ? 'Try again' : 'Continue', onclick: async () => { await post('/api/first-run', { action: 'sync' }); tick(); } }) : null), msg);
       }
-      // 3. Claude, optional
+      // 3. an AI for the Customize page, optional (web/connect.js)
       let s3;
-      if (!synced) s3 = stepCard(3, 3, st.local && !st.service && st.platform === 'windows' ? 'Connect Claude (optional)' : 'Open Basis', 'wait');
+      if (!synced) s3 = stepCard(3, 3, st.local && !st.service ? 'Connect an AI (optional)' : 'Open Basis', 'wait');
       else {
         const done = async (value) => { await post('/api/first-run', { action: 'agent', value }); ST.welcome = false; ST.wz = null; document.body.classList.remove('setup'); await load(true); go('/'); };
-        const cmd = 'irm https://claude.ai/install.ps1 | iex';
-        if (!st.local || st.service || st.platform !== 'windows') {
+        if (!st.local || st.service) {
           s3 = stepCard(3, 3, 'Open Basis', 'now',
-            h('p', { class: 'dim', text: 'Claude Code is optional. You can set it up later on the computer running Basis.' }),
+            h('p', { class: 'dim', text: 'An AI for the Customize page is optional. You can connect one later on the computer running Basis.' }),
             h('button', { class: 'btn primary', type: 'button', text: 'Open Basis', onclick: () => done('skipped') }));
-        } else s3 = stepCard(3, 3, 'Connect Claude (optional)', 'now',
-          h('p', { text: 'Basis has a Customize page where Claude changes the program for you: add a metric, fix something, recolor a chart. It runs Claude Code on this computer, on your own Claude subscription. Basis sends nothing to Claude unless you send or retry a message. Claude receives your message and attachments, and can see the code it reads and results from tools you allow.' }),
-          st.agent.available
-            ? h('div', { class: 'wlinked' }, h('div', {}, ci(CI.check), h('span', { text: `Claude Code is installed${st.agent.version ? ' (' + st.agent.version + ')' : ''}. If it is signed in, Customize is ready.` })))
-            : h('div', {},
-              h('ol', { class: 'wlist' },
-                h('li', {}, 'Install Claude Code. In PowerShell:', codeBox(cmd, 'PowerShell')),
-                h('li', {}, 'Run ', h('code', { text: 'claude' }), ' once in a terminal and sign in. It needs a paid Claude plan or a Console account.'),
-                h('li', { text: 'Come back and press Check again.' })),
-              h('button', { class: 'btn small', type: 'button', text: 'Check again', onclick: tick })),
-          h('div', { class: 'cbtns', style: 'margin-top:14px' },
-            h('button', { class: 'btn primary', type: 'button', text: 'Open Basis', onclick: () => done(st.agent.available ? 'ready' : 'skipped') }),
-            st.agent.available ? null : h('span', { class: 'faint', style: 'font-size:12.5px;align-self:center', text: 'You can do this later from the Customize page.' })));
+        } else {
+          // the list keeps its own state, so it is made once and not again with every look at the setup
+          if (!W.connect) {
+            W.connect = h('div');
+            W.openLater = h('span', { class: 'faint', style: 'font-size:12.5px;align-self:center', text: 'You can do this later from the Customize page.' });
+          }
+          s3 = stepCard(3, 3, 'Connect an AI (optional)', 'now',
+            h('p', { text: 'The Customize page is a chat that changes Basis for you: add a metric, fix something, recolor a chart. Sign in to whichever one you already use. It runs on this computer, on your own account with them.' }),
+            W.connect,
+            h('p', { class: 'faint', style: 'font-size:12.5px', text: 'Basis sends them nothing until you send a message. Then they get your message, what you attach, and the program\u2019s code they read.' }),
+            h('div', { class: 'cbtns', style: 'margin-top:14px' },
+              h('button', { class: 'btn primary', type: 'button', text: 'Open Basis', onclick: () => done(W.signed ? 'ready' : 'skipped') }), W.openLater));
+          if (!W.list) queueMicrotask(() => { if (!W.list && W.connect.isConnected) W.list = connect().list(W.connect, { windows: st.platform === 'windows', onReady: (ts) => { W.signed = ts.some((t) => t.signed); W.openLater.hidden = W.signed; } }); });
+        }
       }
       const check = h('details', { class: 'wcheck' }, h('summary', { text: 'Want to check the program before you give it a key?' }),
         h('p', { class: 'dim', text: 'Basis is plain source code on your computer, and nothing in it is hidden. Open its folder in Claude Code or another coding agent and paste this:' }),
@@ -3761,7 +3790,7 @@
           u.current_notes ? h('div', { class: 'md', style: 'margin:4px 0 12px' }, md(u.current_notes)) : null,
           files.length ? h('div', { class: 'cfiles', style: 'margin-bottom:10px' }, files.map((f) => h('span', { class: 'tag', text: f }))) : null,
           h('div', { class: 'cbtns' },
-            files.length ? h('button', { class: 'btn small primary', type: 'button', text: 'Ask Claude to bring them back', onclick: async () => {
+            files.length ? h('button', { class: 'btn small primary', type: 'button', text: 'Ask for them back in Customize', onclick: async () => {
               CHAT.draft = `Basis was just updated from ${u.last.from} to ${u.last.to}. The update replaced these files I had changed: ${files.join(', ')}. My versions are saved in ${u.last.kept}/. Compare each with the new file and bring my changes back where they still make sense, without undoing what the update fixed. Tell me what you did.`;
               try { localStorage.setItem('basis.chatDraft', CHAT.draft); } catch (e) { /* no storage */ }
               await api('/api/update', { json: { action: 'dismiss' } }).catch(() => null); closeSheet(); checkUpdate(); go('/customize');

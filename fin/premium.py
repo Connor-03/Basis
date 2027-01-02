@@ -97,7 +97,7 @@ def find(get, c=None):
         b = read(get(f'{BASE}{want}.json', 200_000, (HOST,)), want)
     except urllib.error.HTTPError as e:
         if e.code in (404, 410):
-            raise Off('This code does not open Basis Premium. Check it for a typo, or it may have been turned off.') from e
+            raise Off('This code does not open Basis Premium. Check it for a typo. A code works once, so it may have been used already.') from e
         raise ValueError(f'Basis Premium could not be reached ({e.code}). Try again in a few minutes.') from e
     except OSError as e:                                     # no internet, a timeout, a refused connection
         raise ValueError('Basis Premium could not be reached. Check your internet connection and try again.') from e

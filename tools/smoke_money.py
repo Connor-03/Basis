@@ -416,6 +416,20 @@ def split_snapshot():
 
 
 @test
+def split_fill_price():
+    # no market price at all: the owner's own fill is the only price, from before the split
+    d = fresh()
+    rh(d, day(-9), 'ACH', '', 0, 0, 10000)
+    rh(d, day(-8), q=100, px=100, amt=-10000)
+    d.x("INSERT INTO splits VALUES('XYZ',?,10)", (day(-4),))
+    p = an.Prices(d, ['XYZ'])
+    p.add_trade_prices([dict(kind='trade', symbol='XYZ', date=day(-8), price=100)])
+    ok(p.px('XYZ', day(-6)) == 100 and abs(p.px('XYZ', day(-1)) - 10) < 1e-9 and p.px('XYZ', day(-9)) == 100,
+       'a fill from before a split is carried over in the new shares')
+    ok(abs(model(d)['net_worth'] - 10000) < 0.01, 'a 10-for-1 split without market prices adds no money')
+
+
+@test
 def split_match():
     d = fresh()
     rh(d, day(-8), 'ACH', '', 0, 0, 2000)

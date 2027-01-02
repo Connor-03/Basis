@@ -73,7 +73,7 @@ window.basisUpgrade = (K) => {
       if (premium) {
         const back = h('button', { type: 'button', class: 'linkish', text: 'Go back to free Basis' });
         back.addEventListener('click', () => {
-          if (confirm('Go back to free Basis? Your accounts, history and settings stay, and your code still works if you change your mind.')) move('free', back);
+          if (confirm('Go back to free Basis? Your accounts, history and settings stay. Your code only works once, so coming back to Premium takes a new one.')) move('free', back);
         });
         fill(top, h('h2', { text: 'Basis Premium' }),
           h('p', { class: 'dim', text: saved.off ? 'Your code was turned off. Everything here keeps working, but it won\u2019t get updates anymore.' : saved.code ? `Opened with ${saved.code}. Updates come to you like before.` : 'Everything below is yours to use.' }),

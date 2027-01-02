@@ -732,6 +732,17 @@ body.setup .content { padding-bottom: 40px; }
 .wbody { margin: 14px 0 0 46px; font-size: 14.5px; color: var(--body); min-width: 0; }
 .wbody p { margin: 0 0 12px; }
 .wbody .dim { margin: 0 0 6px; }
+.cns { list-style: none; margin: 4px 0 12px; padding: 0; display: grid; gap: 8px; text-align: left; }
+.cn { border: 1px solid var(--line); border-radius: 10px; padding: 11px 14px; }
+.cn-head { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.cn-head > div { flex: 1 1 200px; display: grid; gap: 2px; }
+.cn-head .faint { font-size: 12.5px; }
+.cn-state { font-size: 12.5px; color: var(--dim); }
+.cn.ok .cn-state { color: var(--up); }
+.cn-more { margin-top: 10px; font-size: 13.5px; }
+.cn-more p { margin: 0 0 8px; }
+.cn-code { display: flex; gap: 8px; } .cn-code input { flex: 1; }
+.cn-box { max-width: 640px; margin: 0 auto 16px; }
 .wlist { margin: 0 0 14px; padding-left: 20px; display: grid; gap: 9px; }
 .wlist .btn { margin-left: 4px; }
 .wlist .codebox { margin: 8px 0 0; }

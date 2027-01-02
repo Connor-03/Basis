@@ -1610,6 +1610,8 @@ class H(BaseHTTPRequestHandler):
                 return self._file('index.html')
             if p == '/recover':
                 return self._file('recover.html')
+            if p == '/api/agent/tools':
+                return self._send(200, {'tools': agent.helpers.info(wait=True, fresh='fresh' in qs)})
             if p == '/api/agent':
                 return self._send(200, agent.state(db.setting('agent', {}) or {}, qs.get('chat') or None,
                                                    int(qs.get('rev') or 0), qs.get('wait') == '1'))
@@ -2101,8 +2103,15 @@ def _post_action(p, b):
             raise ValueError('Wait for the update or restart to finish.')
         cfg = db.setting('agent', {}) or {}
         new = dict(cfg)
-        if b.get('model') in agent.MODELS:
-            new['model'] = b['model']
+        if b.get('tool') in agent.helpers.TOOLS:
+            new['tool'] = b['tool']
+        if 'model' in b:                                      # each one has its own models
+            tool = new.get('tool') if new.get('tool') in agent.helpers.TOOLS else agent.helpers.pick(new)
+            if agent.helpers.known(tool, b['model']):
+                if tool == 'claude':
+                    new['model'] = b['model']
+                else:
+                    new['models'] = {**(new.get('models') or {}), tool: b['model']}
         if b.get('effort') in agent.EFFORTS:
             new['effort'] = b['effort']
         for k in ('enabled', 'web', 'shell'):
@@ -2112,6 +2121,16 @@ def _post_action(p, b):
             cfg = new
             db.set_setting('agent', cfg)
         act, chat = b.get('action'), b.get('chat') or None
+        if act in ('login', 'login-code', 'login-stop'):
+            tool = b.get('which')
+            if tool not in agent.helpers.TOOLS:
+                raise ValueError('Pick one of the four.')
+            if act == 'login':
+                return agent.helpers.login(tool)
+            if act == 'login-code':
+                return agent.helpers.paste(tool, b.get('code'))
+            agent.helpers.cancel(tool)
+            return {'ok': True}
         if act == 'send':
             return agent.send(cfg, b.get('message'), b.get('files'), chat)
         if act == 'stop':

@@ -125,7 +125,8 @@ class Prices:
         t = self.trade_px.get(s)
         if t:
             i = bisect_right([x[0] for x in t], d) - 1
-            return t[i][1] if i >= 0 else t[0][1]
+            day, price = t[max(0, i)]
+            return price * (self._factor(s, d) / self._factor(s, day))   # a fill from before a split, in today's shares
         if b and b[0]:
             return b[1][0] * self._factor(s, d)
         return None

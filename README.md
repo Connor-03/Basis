@@ -21,7 +21,7 @@ with read-only access. The dashboard starts with net worth, positions, projected
 2. Run it. Windows may say it does not recognize the publisher, because the installer is not code-signed: choose
    "More info", then "Run anyway". It installs for your user only and needs no administrator rights.
 3. Basis opens in its own window and walks you through three steps: a SnapTrade key, linking a brokerage, and
-   (optional) connecting Claude.
+   (optional) signing in to an AI for the Customize page.
 
 Nothing else to install: Python is bundled, and the program uses only its standard library.
 
@@ -85,7 +85,7 @@ also deletes your data and backups.
   Basis. Basis asks SnapTrade for read-only access: it cannot trade or move money. Read the note on SnapTrade's terms
   under Limits below.
 - **At least one brokerage linked through SnapTrade.** Without one there is nothing to show.
-- **Optional: Claude Code**, for the Customize page.
+- **Optional: Claude Code, Codex, Antigravity or Grok Build**, for the Customize page.
 
 ## What it shows
 
@@ -150,7 +150,7 @@ also deletes your data and backups.
   - A new version: GitHub, twice a day. You can turn that off in Data and Settings, About.
   - Basis Premium, only after you enter a code: finance.connoraherne.com. It gets a SHA-256 of the code, never the code.
 - Only if you use them: phone alerts go through your browser's own push service, encrypted, and Customize talks to
-  Claude.
+  the AI you picked.
 
 ## Check it yourself
 
@@ -164,9 +164,10 @@ Basis is plain source code on your computer, before and after you install it. Op
 
 The same prompt is on the welcome page and on the Customize page.
 
-## Customize with Claude (optional)
+## Customize with an AI (optional)
 
-The Customize page is a chat with Claude Code running on your computer, on your own Claude subscription. Ask it to
+The Customize page is a chat with Claude Code, Codex, Antigravity or Grok Build running on your computer, on your own account with
+them. Ask it to
 add a metric, fix a bug or change a color, and it edits the program's files.
 
 - Customize can read and edit program files. Its file rules exclude the data folder. The Commands switch gives it
@@ -176,8 +177,13 @@ add a metric, fix a bug or change a color, and it edits the program's files.
   your computer is not held to the program folder.
 - You can paste screenshots into the chat.
 
-Install Claude Code with `irm https://claude.ai/install.ps1 | iex` in PowerShell, run `claude` once to sign in, and
-the page is ready. It needs a paid Claude plan or a Console account.
+Step 3 of the setup and the Customize page list all four, with how to install each one and a Sign in button that opens its maker's
+own page. Basis never sees your password. Claude Code needs a paid Claude plan or a Console account, Codex a ChatGPT account (Plus or
+higher), Antigravity any Google account, Grok Build an X or Grok account.
+
+With Commands off, each one is kept out of the data, backup and log folders in its own way: Claude Code, Antigravity and Grok have no
+shell and are refused those folders, and Codex runs in its own sandbox, which Basis tries on a dummy file first. That sandbox can still
+read other files on some Windows computers. Antigravity can search the web through Google even with Web off.
 
 ## Updates
 

@@ -1,7 +1,7 @@
 // Basis keeps one complete copy for offline use. A failed install leaves the old copy active.
-const CACHE = 'basis-v9';
+const CACHE = 'basis-v10';
 const SHELL = [
-  '/', '/static/app.css', '/static/menu.js', '/static/upgrade.js', '/static/app.js', '/static/whatsnew.js',
+  '/', '/static/app.css', '/static/menu.js', '/static/upgrade.js', '/static/connect.js', '/static/app.js', '/static/whatsnew.js',
   '/static/apple-touch-icon.png', '/static/icon.svg', '/static/icon-192.png', '/static/icon-512.png',
   '/static/manifest.webmanifest', '/static/fonts/fonts.css',
   '/static/fonts/IBMPlexMono-400.woff2', '/static/fonts/IBMPlexMono-500.woff2', '/static/fonts/IBMPlexMono-600.woff2',

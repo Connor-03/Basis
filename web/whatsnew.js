@@ -11,6 +11,26 @@
 //          (the browser can show notifications), 'desktop' (the program, not a server copy), 'servermode' (Windows)
 // small: one-line changes listed at the bottom, no buttons.
 export const NOTES = {
+  '1.0.11': {
+    from: '1.0.10',
+    groups: [
+      {
+        title: 'New',
+        items: [
+          { title: 'ChatGPT, Google and Grok in Customize', href: '/customize', label: 'Pick one',
+            text: 'The chat that changes Basis for you now works with Codex on your ChatGPT account, Antigravity on your Google account and Grok Build, next to Claude Code. Sign in to the one you already use.' },
+        ],
+      },
+    ],
+    small: ['The setup has a Sign in button for each of them, so there is no terminal to open once it is installed.'],
+  },
+  '1.0.10': {
+    from: '1.0.9',
+    groups: [],
+    small: [
+      'Fixed what a stock was worth after a split when Basis had no market price for it and used your own trades instead. A 10-for-1 split could make the holding look ten times too big in your totals and charts.',
+    ],
+  },
   '1.0.9': {
     from: '1.0.8',
     groups: [

@@ -781,7 +781,7 @@ class PublicPages(Portfolio):
         self.assertTrue((ROOT / 'web/fonts/OFL.txt').is_file())
         history = (ROOT / 'CHANGELOG.md').read_text(encoding='utf-8')
         self.assertEqual([x for x in history.splitlines() if x.startswith('## ')],
-                         [f'## 1.0.{i}' for i in range(9, -1, -1)])
+                         [f'## 1.0.{i}' for i in range(11, -1, -1)])
         self.assertNotIn('docs/img/home.png', (ROOT / 'README.md').read_text(encoding='utf-8'))
 
 

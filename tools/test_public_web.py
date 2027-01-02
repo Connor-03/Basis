@@ -110,10 +110,13 @@ assert.match(actTable([{missing_fx:'EURUSD=X'}]).textContent, /No exchange rate/
 
     def test_chat_notice(self):
         self.page(r'''
-const notice = chatNotice().textContent;
-assert.match(notice, /Anthropic.*message.*attachment names and contents/);
-assert.match(notice, /program files.*tool results/);
-assert.match(notice, /nothing to Claude otherwise/);
+for (const [key, company] of [['claude', 'Anthropic'], ['codex', 'OpenAI'], ['agy', 'Google'], ['grok', 'xAI']]) {
+  const notice = chatNotice(key);
+  assert.match(notice, new RegExp(company + '.*message.*attachment names and contents'));
+  assert.match(notice, /program files.*tool results/);
+  assert.match(notice, new RegExp('nothing to ' + company + ' otherwise'));
+}
+assert.match(chatNotice('agy'), /people may review/);
 ''')
 
     def test_account_choices_and_posts(self):

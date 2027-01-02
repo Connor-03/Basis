@@ -49,7 +49,8 @@ old copies. `fin/maintenance.py` handles installer cleanup.
 | `fin/macro.py` | FOMC meeting dates |
 | `fin/moves.py` | The Moves log: decisions and how they played out |
 | `fin/imports.py`, `fin/robinhood.py` | CSV uploads (Robinhood activity exports, positions files from any broker) |
-| `fin/agent.py` | The Customize chat: runs Claude Code in the program folder, attachments, snapshots, diffs, undo |
+| `fin/agent.py` | The Customize chat: runs the AI you picked in the program folder, attachments, snapshots, diffs, undo |
+| `fin/helpers.py` | Claude Code, Codex, Antigravity and Grok Build: where each one is, signing in, its limits, how to ask it and read its answer |
 | `fin/update.py` | Looks for and installs new versions, and moves between free Basis and Basis Premium |
 | `fin/premium.py`, `fin/edition.py` | The Premium code, the signed answer for it, and which Basis this copy is |
 | `fin/proc.py` | Starts and stops other programs the same way on Windows and Linux |
@@ -61,6 +62,7 @@ old copies. `fin/maintenance.py` handles installer cleanup.
 | `web/app.js`, `web/app.css`, `web/index.html` | The page. No framework; every element is built by the `h()` helper |
 | `web/menu.js` | The side menu, the tabs across the top and the phone's bottom bar: which pages belong together |
 | `web/upgrade.js` | Settings, Upgrade: what Premium has, and the box for a code |
+| `web/connect.js` | The list of AI tools with their Sign in buttons (setup step 3 and Customize) |
 | `web/recover.html`, `web/recover.js` | A separate small page that can undo a Customize change when the main page is broken |
 | `agent/RULES.md` | The rules the Customize chat follows |
 | `tools/` | `mock_snaptrade.py` and `demo_data.json` (a made-up portfolio for tests), `mock_tailscale.py` (a stand-in tailscale command), `build_release.py`, `smoke.py` |

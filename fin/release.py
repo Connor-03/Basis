@@ -2,7 +2,7 @@
 from pathlib import Path
 
 DASHBOARD = (
-    'web/index.html', 'web/app.js', 'web/menu.js', 'web/upgrade.js', 'web/whatsnew.js', 'web/app.css',
+    'web/index.html', 'web/app.js', 'web/menu.js', 'web/upgrade.js', 'web/connect.js', 'web/whatsnew.js', 'web/app.css',
     'web/sw.js', 'web/manifest.webmanifest', 'web/recover.html', 'web/recover.js',
     'web/icon.svg', 'web/icon-192.png', 'web/icon-512.png', 'web/apple-touch-icon.png',
     'web/fonts/fonts.css',
